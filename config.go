@@ -16,47 +16,64 @@ type AccountCred struct {
 	Password string `json:"password"`
 }
 
+// AmountTier defines one linked recharge & dual-RMB amount combination randomly picked when sending.
+type AmountTier struct {
+	Recharge string `json:"recharge"` // 充值金额，例如 20000 / 16000 / 12000
+	RMB1     string `json:"rmb1"`     // 第 1 个人民币金额，例如 3300 / 2500 / 2000
+	RMB2     string `json:"rmb2"`     // 第 2 个人民币金额，例如 200 / 160 / 120
+}
+
+func DefaultAmountTiers() []AmountTier {
+	return []AmountTier{
+		{Recharge: "20000", RMB1: "3300", RMB2: "200"},
+		{Recharge: "16000", RMB1: "2500", RMB2: "160"},
+		{Recharge: "12000", RMB1: "2000", RMB2: "120"},
+	}
+}
+
 // Config holds all user-editable settings persisted ONLY locally in config.json next to AutoChat.exe.
 // No real credentials are ever hardcoded in the binary or uploaded to GitHub.
 type Config struct {
-	URL                 string   `json:"url"`
-	AccountsText        string   `json:"accounts_text"`         // batch list: one "account password" per line
-	Account             string   `json:"account,omitempty"`     // legacy single-account fallback
-	Password            string   `json:"password,omitempty"`    // legacy single-account fallback
-	TargetMode          string   `json:"target_mode"`           // "group_id" or "chat_name"
-	GroupID             string   `json:"group_id"`              // e.g. "1231231"
-	TargetChat          string   `json:"target_chat"`           // e.g. "我的收藏"
-	MessageText         string   `json:"message_text"`          // custom built-in text to copy/paste & send
-	AutoReplaceReferrer bool     `json:"auto_replace_referrer"` // auto-replace "推荐人：xxx" with current account nickname
-	AutoChangeAvatar    bool     `json:"auto_change_avatar"`    // auto-change avatar from local ./avatars pool before joining group
-	AutoAvatarProb      int      `json:"auto_avatar_prob"`      // probability (0-100, default 30) to change avatar per account
-	AvatarKeyword       string   `json:"avatar_keyword"`        // search keyword or search URL for collecting local avatars
-	AvatarFetchCount    int      `json:"avatar_fetch_count"`    // number of avatars to fetch per collect run
-	AvatarCursor        int      `json:"avatar_cursor"`         // next avatar index in sequential scan
-	AvatarCollectPage   int      `json:"avatar_collect_page"`   // next pagination offset for manual avatar collection
-	UsedAvatarHashes    []string `json:"used_avatar_hashes"`    // SHA-256 short hashes of already-used avatars (never reused)
-	AutoChangeNick      bool     `json:"auto_change_nick"`      // auto-rename account from NickPoolText before joining group
-	NickPoolText        string   `json:"nick_pool_text"`        // manually pasted referrer nickname pool (cycles automatically)
-	NickCursor          int      `json:"nick_cursor"`           // next referrer nickname index in cycling rotation
-	AutoReplaceNewbie   bool     `json:"auto_replace_newbie"`   // auto-replace newbie/partner nickname in message text from NewbieNickPoolText
-	NewbieNickPoolText  string   `json:"newbie_nick_pool_text"` // manually pasted newbie nickname pool (cycles automatically)
-	NewbieNickCursor    int      `json:"newbie_nick_cursor"`    // next newbie nickname index in cycling rotation
-	SplitByLine         bool     `json:"split_by_line"`         // false = paste whole text; true = send line by line
-	Messages            []string `json:"messages"`              // computed list of messages per account
-	SendMode            string   `json:"send_mode"`             // "once", "loop", "random"
-	IntervalMin         float64  `json:"interval_min"`          // delay between messages (seconds)
-	IntervalMax         float64  `json:"interval_max"`          // delay between messages (seconds)
-	MaxCount            int      `json:"max_count"`             // max messages per account in loop/random mode (0 = unlimited)
-	AccountSwitchDelay  float64  `json:"account_switch_delay"`  // delay before switching to next account (seconds)
-	LoopAccounts        bool     `json:"loop_accounts"`         // automatically loop back to account #1 after finishing all accounts until manually stopped
-	SkipOnError         bool     `json:"skip_on_error"`         // continue to next account if one account fails
-	ForceRelogin        bool     `json:"force_relogin"`         // always clear session before first account
-	RememberLogin       bool     `json:"remember_login"`        // tick "记住登录状态"
-	AutoStart           bool     `json:"auto_start"`            // auto-start task on launch
-	BrowserPath         string   `json:"browser_path"`          // optional custom Chrome/Edge path
-	KeepBrowser         bool     `json:"keep_browser"`          // kept for CLI compatibility
-	UpdateURL           string   `json:"update_url"`            // GitHub Releases API or latest.json URL
-	AutoCheckUpdate     bool     `json:"auto_check_update"`     // silent update check on launch
+	URL                 string       `json:"url"`
+	AccountsText        string       `json:"accounts_text"`         // batch list: one "account password" per line
+	Account             string       `json:"account,omitempty"`     // legacy single-account fallback
+	Password            string       `json:"password,omitempty"`    // legacy single-account fallback
+	TargetMode          string       `json:"target_mode"`           // "group_id" or "chat_name"
+	GroupID             string       `json:"group_id"`              // e.g. "1231231"
+	TargetChat          string       `json:"target_chat"`           // e.g. "我的收藏"
+	MessageText         string       `json:"message_text"`          // custom built-in text to copy/paste & send
+	AutoReplaceReferrer bool         `json:"auto_replace_referrer"` // auto-replace "推荐人：xxx" with current account nickname
+	AutoRandomAmount    bool         `json:"auto_random_amount"`    // auto-recognize "充值金额" + "人民币" and randomly pick one of the 3 tiers
+	AmountTiers         []AmountTier `json:"amount_tiers"`          // linked tiers: 20000->3300/200, 16000->2500/160, 12000->2000/120
+	AutoChangeAvatar    bool         `json:"auto_change_avatar"`    // auto-change avatar from local ./avatars pool before joining group
+	AutoAvatarProb      int          `json:"auto_avatar_prob"`      // probability (0-100, default 30) to change avatar per account
+	AvatarKeyword       string       `json:"avatar_keyword"`        // search keyword or search URL for collecting local avatars
+	AvatarFetchCount    int          `json:"avatar_fetch_count"`    // number of avatars to fetch per collect run
+	AvatarCursor        int          `json:"avatar_cursor"`         // next avatar index in sequential scan
+	AvatarCollectPage   int          `json:"avatar_collect_page"`   // next pagination offset for manual avatar collection
+	UsedAvatarHashes    []string     `json:"used_avatar_hashes"`    // SHA-256 short hashes of already-used avatars (never reused)
+	AutoChangeNick      bool         `json:"auto_change_nick"`      // auto-rename account from NickPoolText before joining group
+	NickPoolText        string       `json:"nick_pool_text"`        // manually pasted referrer nickname pool (cycles automatically)
+	NickCursor          int          `json:"nick_cursor"`           // next referrer nickname index in cycling rotation
+	AutoReplaceNewbie   bool         `json:"auto_replace_newbie"`   // auto-replace newbie/partner nickname in message text from NewbieNickPoolText
+	NewbieNickPoolText  string       `json:"newbie_nick_pool_text"` // manually pasted newbie nickname pool (cycles automatically)
+	NewbieNickCursor    int          `json:"newbie_nick_cursor"`    // next newbie nickname index in cycling rotation
+	SplitByLine         bool         `json:"split_by_line"`         // false = paste whole text; true = send line by line
+	Messages            []string     `json:"messages"`              // computed list of messages per account
+	SendMode            string       `json:"send_mode"`             // "once", "loop", "random"
+	IntervalMin         float64      `json:"interval_min"`          // delay between messages (seconds)
+	IntervalMax         float64      `json:"interval_max"`          // delay between messages (seconds)
+	MaxCount            int          `json:"max_count"`             // max messages per account in loop/random mode (0 = unlimited)
+	AccountSwitchDelay  float64      `json:"account_switch_delay"`  // delay before switching to next account (seconds)
+	LoopAccounts        bool         `json:"loop_accounts"`         // automatically loop back to account #1 after finishing all accounts until manually stopped
+	SkipOnError         bool         `json:"skip_on_error"`         // continue to next account if one account fails
+	ForceRelogin        bool         `json:"force_relogin"`         // always clear session before first account
+	RememberLogin       bool         `json:"remember_login"`        // tick "记住登录状态"
+	AutoStart           bool         `json:"auto_start"`            // auto-start task on launch
+	BrowserPath         string       `json:"browser_path"`          // optional custom Chrome/Edge path
+	KeepBrowser         bool         `json:"keep_browser"`          // kept for CLI compatibility
+	UpdateURL           string       `json:"update_url"`            // GitHub Releases API or latest.json URL
+	AutoCheckUpdate     bool         `json:"auto_check_update"`     // silent update check on launch
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
@@ -71,6 +88,8 @@ func DefaultConfig() Config {
 		TargetChat:          "我的收藏",
 		MessageText:         defaultText,
 		AutoReplaceReferrer: true,
+		AutoRandomAmount:    true,
+		AmountTiers:         DefaultAmountTiers(),
 		AutoChangeAvatar:    true,
 		AutoAvatarProb:      30,
 		AvatarKeyword:       "头像",
@@ -173,6 +192,20 @@ func (c *Config) Normalize() {
 	if c.NewbieNickCursor < 0 {
 		c.NewbieNickCursor = 0
 	}
+	cleanTiers := make([]AmountTier, 0, len(c.AmountTiers))
+	for _, t := range c.AmountTiers {
+		t.Recharge = strings.TrimSpace(t.Recharge)
+		t.RMB1 = strings.TrimSpace(t.RMB1)
+		t.RMB2 = strings.TrimSpace(t.RMB2)
+		if t.Recharge == "" && t.RMB1 == "" && t.RMB2 == "" {
+			continue
+		}
+		cleanTiers = append(cleanTiers, t)
+	}
+	if len(cleanTiers) == 0 {
+		cleanTiers = DefaultAmountTiers()
+	}
+	c.AmountTiers = cleanTiers
 	if c.SendMode != "once" && c.SendMode != "loop" && c.SendMode != "random" {
 		c.SendMode = "once"
 	}
@@ -214,12 +247,93 @@ func (c *Config) BuildMessageList() []string {
 }
 
 var (
-	labeledPairRe  = regexp.MustCompile(`(?i)(?:账号|帐号|用户名?|user(?:name)?|account)\s*[:：=]\s*(\S+)\s+(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*(\S+)`)
-	multiSepRe     = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
-	referrerLineRe = regexp.MustCompile(`(?m)(^|[^被])(推荐人(?:昵称)?\s*[:：]\s*)([^\r\n]*)`)
-	newbieLineRe   = regexp.MustCompile(`(?m)((?:新伙伴|新人(?:昵称)?|新成员|新朋友|新同学|新会员|新用户|新同事|新加入|新进群|被推荐人|受邀人|伙伴)\s*[:：]\s*)([^\r\n]*)`)
-	nickSplitRe    = regexp.MustCompile(`[,，、;；|\t]+`)
+	labeledPairRe    = regexp.MustCompile(`(?i)(?:账号|帐号|用户名?|user(?:name)?|account)\s*[:：=]\s*(\S+)\s+(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*(\S+)`)
+	multiSepRe       = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
+	referrerLineRe   = regexp.MustCompile(`(?m)(^|[^被])(推荐人(?:昵称)?\s*[:：]\s*)([^\r\n]*)`)
+	newbieLineRe     = regexp.MustCompile(`(?m)((?:新伙伴|新人(?:昵称)?|新成员|新朋友|新同学|新会员|新用户|新同事|新加入|新进群|被推荐人|受邀人|伙伴)\s*[:：]\s*)([^\r\n]*)`)
+	rechargeAmountRe = regexp.MustCompile(`(?m)(充值金额\s*[:：]\s*)(\d[\d,\.]*)?`)
+	rmbAmountRe      = regexp.MustCompile(`(?m)(人民币\s*[:：]\s*)(\d[\d,\.]*)?`)
+	nickSplitRe      = regexp.MustCompile(`[,，、;；|\t]+`)
 )
+
+// HasAmountFields reports whether raw message text contains recognizable "充值金额" / "人民币" fields or placeholders.
+func HasAmountFields(raw string) bool {
+	if rechargeAmountRe.MatchString(raw) || rmbAmountRe.MatchString(raw) {
+		return true
+	}
+	for _, tok := range []string{"{recharge}", "{充值金额}", "{rmb1}", "{人民币1}", "{rmb2}", "{人民币2}"} {
+		if strings.Contains(raw, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceAmountField(text string, re *regexp.Regexp, valueForMatch func(matchIndex int) string) (string, int) {
+	locs := re.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return text, 0
+	}
+	var b strings.Builder
+	b.Grow(len(text) + 16)
+	lastEnd := 0
+	replaced := 0
+	for _, loc := range locs {
+		mStart, mEnd := loc[0], loc[1]
+		labelStart, labelEnd := loc[2], loc[3]
+		// If immediately followed by an explicit '{...}' placeholder (e.g. "充值金额：{充值金额}"), leave for token replace.
+		if mEnd < len(text) && text[mEnd] == '{' {
+			b.WriteString(text[lastEnd:mEnd])
+			lastEnd = mEnd
+			continue
+		}
+		val := strings.TrimSpace(valueForMatch(replaced))
+		if val == "" {
+			b.WriteString(text[lastEnd:mEnd])
+			lastEnd = mEnd
+			continue
+		}
+		b.WriteString(text[lastEnd:mStart])
+		b.WriteString(text[labelStart:labelEnd])
+		b.WriteString(val)
+		lastEnd = mEnd
+		replaced++
+	}
+	b.WriteString(text[lastEnd:])
+	return b.String(), replaced
+}
+
+// ApplyAmountTier replaces "充值金额：..." and sequential "人民币：..." lines (1st -> RMB1, 2nd -> RMB2)
+// plus explicit placeholders ({recharge}/{充值金额}, {rmb1}/{人民币1}, {rmb2}/{人民币2}) using the chosen tier.
+// rmbOffset supports line-by-line split sending across multiple lines of the same logical message.
+func ApplyAmountTier(raw string, tier AmountTier, rmbOffset int) (string, int) {
+	msg := raw
+	if tier.Recharge != "" {
+		msg, _ = replaceAmountField(msg, rechargeAmountRe, func(_ int) string { return tier.Recharge })
+		msg = strings.ReplaceAll(msg, "{recharge}", tier.Recharge)
+		msg = strings.ReplaceAll(msg, "{充值金额}", tier.Recharge)
+	}
+	var rmbConsumed int
+	msg, rmbConsumed = replaceAmountField(msg, rmbAmountRe, func(idx int) string {
+		pos := rmbOffset + idx
+		if pos == 0 {
+			return tier.RMB1
+		}
+		if tier.RMB2 != "" {
+			return tier.RMB2
+		}
+		return tier.RMB1
+	})
+	if tier.RMB1 != "" {
+		msg = strings.ReplaceAll(msg, "{rmb1}", tier.RMB1)
+		msg = strings.ReplaceAll(msg, "{人民币1}", tier.RMB1)
+	}
+	if tier.RMB2 != "" {
+		msg = strings.ReplaceAll(msg, "{rmb2}", tier.RMB2)
+		msg = strings.ReplaceAll(msg, "{人民币2}", tier.RMB2)
+	}
+	return msg, rmbConsumed
+}
 
 // ParseNickPool parses manually pasted nicknames (one per line or comma/semicolon/顿号 separated).
 func ParseNickPool(raw string) []string {

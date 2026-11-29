@@ -2065,6 +2065,14 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	referrerPool := ParseNickPool(cfg.NickPoolText)
 	newbiePool := ParseNickPool(cfg.NewbieNickPoolText)
+	tiers := cfg.AmountTiers
+	if len(tiers) == 0 {
+		tiers = DefaultAmountTiers()
+	}
+	var activeTier AmountTier
+	hasActiveTier := false
+	rmbOffset := 0
+	tierLogged := false
 	sent := 0
 	idx := 0
 
@@ -2090,6 +2098,15 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 		case "random":
 			msgSlot = rng.Intn(len(cfg.Messages))
 			rawMsg = cfg.Messages[msgSlot]
+		}
+
+		// Pick a fresh random recharge/RMB tier at the start of each logical message block
+		// so split-by-line sends keep 充值金额 + 人民币1 + 人民币2 100% consistent.
+		if cfg.AutoRandomAmount && len(tiers) > 0 && (!cfg.SplitByLine || msgSlot == 0 || !hasActiveTier) {
+			activeTier = tiers[rand.Intn(len(tiers))]
+			hasActiveTier = true
+			rmbOffset = 0
+			tierLogged = false
 		}
 
 		// In loop/random mode, on subsequent logical rounds (sent > 0), also cycle the referrer
@@ -2138,6 +2155,16 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 			cfg.AutoReplaceReferrer,
 			cfg.AutoReplaceNewbie && usedNewbiePool,
 		)
+
+		if cfg.AutoRandomAmount && hasActiveTier && HasAmountFields(rawMsg) {
+			var consumed int
+			msg, consumed = ApplyAmountTier(msg, activeTier, rmbOffset)
+			rmbOffset += consumed
+			if !tierLogged {
+				tierLogged = true
+				b.Log("info", "已随机匹配充值档位：充值金额 %s → 人民币 %s / %s", activeTier.Recharge, activeTier.RMB1, activeTier.RMB2)
+			}
+		}
 
 		if err := b.sendSingleMessage(runCtx, browserCtx, msg); err != nil {
 			return sent, err

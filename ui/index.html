@@ -668,6 +668,55 @@
       padding: 4px 8px;
       font-size: 11.5px;
     }
+    .amount-tiers-box {
+      margin-top: 7px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    .amount-tiers-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+    }
+    .amount-tier-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .amount-tier-row {
+      display: grid;
+      grid-template-columns: 36px 1fr 1fr 1fr;
+      gap: 4px;
+      align-items: center;
+      font-size: 11px;
+      color: #475569;
+    }
+    .amount-tier-row span {
+      font-weight: 600;
+      color: #64748b;
+    }
+    .amount-tier-row input {
+      padding: 3px 5px;
+      font-size: 11.5px;
+      text-align: center;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      background: #fff;
+      min-width: 0;
+    }
+    .amount-tier-header {
+      display: grid;
+      grid-template-columns: 36px 1fr 1fr 1fr;
+      gap: 4px;
+      font-size: 10.5px;
+      color: #64748b;
+      text-align: center;
+      margin-bottom: 2px;
+    }
 
     details.adv-card summary {
       cursor: pointer;
@@ -847,7 +896,7 @@
           <span class="mini-badge">自动采集昵称并粘贴发送</span>
         </div>
         <div class="field">
-          <textarea id="message_text" placeholder="👤 推荐人：鱼&#10;👤 新伙伴：杜&#10;（发言时自动替换「推荐人：...」与「新伙伴/新人：...」并粘贴发送）"></textarea>
+          <textarea id="message_text" placeholder="👤 推荐人：鱼&#10;👤 新伙伴：杜&#10;充值金额：20000&#10;人民币：3300&#10;人民币：200"></textarea>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;">
           <label class="check-item" style="color:#1d4ed8;font-weight:600;">
@@ -861,6 +910,39 @@
             </label>
             <span class="hint" style="margin:0;">变量：<code>{nick}</code> <code>{新人}</code> <code>{time}</code></span>
           </div>
+        </div>
+        <div class="amount-tiers-box">
+          <div class="amount-tiers-head">
+            <label class="check-item" style="color:#b45309;font-weight:600;">
+              <input type="checkbox" id="auto_random_amount" checked />
+              💰 充值金额 / 人民币三档随机发
+            </label>
+            <button class="btn btn-outline btn-sm" type="button" style="padding:2px 6px;font-size:10.5px;" onclick="resetDefaultAmountTiers()">恢复默认</button>
+          </div>
+          <div class="amount-tier-header">
+            <span></span><span>充值金额</span><span>人民币①</span><span>人民币②</span>
+          </div>
+          <div class="amount-tier-grid">
+            <div class="amount-tier-row">
+              <span>档位1</span>
+              <input type="text" id="tier0_recharge" value="20000" />
+              <input type="text" id="tier0_rmb1" value="3300" />
+              <input type="text" id="tier0_rmb2" value="200" />
+            </div>
+            <div class="amount-tier-row">
+              <span>档位2</span>
+              <input type="text" id="tier1_recharge" value="16000" />
+              <input type="text" id="tier1_rmb1" value="2500" />
+              <input type="text" id="tier1_rmb2" value="160" />
+            </div>
+            <div class="amount-tier-row">
+              <span>档位3</span>
+              <input type="text" id="tier2_recharge" value="12000" />
+              <input type="text" id="tier2_rmb1" value="2000" />
+              <input type="text" id="tier2_rmb2" value="120" />
+            </div>
+          </div>
+          <div class="hint" style="margin-top:4px;">自动识别文本中的「充值金额：...」与两行「人民币：...」，每次发送随机选 1 档联动替换。</div>
         </div>
       </div>
 
@@ -1513,6 +1595,41 @@
       }
     }
 
+    const DEFAULT_AMOUNT_TIERS = [
+      { recharge: '20000', rmb1: '3300', rmb2: '200' },
+      { recharge: '16000', rmb1: '2500', rmb2: '160' },
+      { recharge: '12000', rmb1: '2000', rmb2: '120' }
+    ];
+
+    function readAmountTiers() {
+      const tiers = [];
+      for (let i = 0; i < 3; i++) {
+        const recharge = (document.getElementById('tier' + i + '_recharge').value || '').trim();
+        const rmb1 = (document.getElementById('tier' + i + '_rmb1').value || '').trim();
+        const rmb2 = (document.getElementById('tier' + i + '_rmb2').value || '').trim();
+        if (recharge || rmb1 || rmb2) {
+          tiers.push({ recharge, rmb1, rmb2 });
+        }
+      }
+      return tiers.length > 0 ? tiers : DEFAULT_AMOUNT_TIERS;
+    }
+
+    function applyAmountTiers(tiers) {
+      const list = (Array.isArray(tiers) && tiers.length > 0) ? tiers : DEFAULT_AMOUNT_TIERS;
+      for (let i = 0; i < 3; i++) {
+        const t = list[i] || DEFAULT_AMOUNT_TIERS[i] || { recharge: '', rmb1: '', rmb2: '' };
+        document.getElementById('tier' + i + '_recharge').value = t.recharge || '';
+        document.getElementById('tier' + i + '_rmb1').value = t.rmb1 || '';
+        document.getElementById('tier' + i + '_rmb2').value = t.rmb2 || '';
+      }
+    }
+
+    function resetDefaultAmountTiers() {
+      applyAmountTiers(DEFAULT_AMOUNT_TIERS);
+      document.getElementById('auto_random_amount').checked = true;
+      showToast('已恢复默认三档（20000 / 16000 / 12000）');
+    }
+
     function collectConfig() {
       const parsedProb = parseInt(document.getElementById('auto_avatar_prob').value, 10);
       const avatarProb = Number.isFinite(parsedProb) ? Math.max(0, Math.min(100, parsedProb)) : 30;
@@ -1525,6 +1642,8 @@
         browser_path: document.getElementById('browser_path').value.trim(),
         message_text: document.getElementById('message_text').value,
         auto_replace_referrer: document.getElementById('auto_replace_referrer').checked,
+        auto_random_amount: document.getElementById('auto_random_amount').checked,
+        amount_tiers: readAmountTiers(),
         auto_change_avatar: document.getElementById('auto_change_avatar').checked,
         auto_avatar_prob: avatarProb,
         avatar_keyword: document.getElementById('avatar_keyword').value.trim() || '头像',
@@ -1557,6 +1676,8 @@
       document.getElementById('browser_path').value = cfg.browser_path || '';
       document.getElementById('message_text').value = cfg.message_text || (cfg.messages || []).join('\n');
       document.getElementById('auto_replace_referrer').checked = cfg.auto_replace_referrer !== false;
+      document.getElementById('auto_random_amount').checked = cfg.auto_random_amount !== false;
+      applyAmountTiers(cfg.amount_tiers);
       document.getElementById('auto_change_avatar').checked = cfg.auto_change_avatar !== false;
       document.getElementById('auto_avatar_prob').value = (typeof cfg.auto_avatar_prob === 'number') ? cfg.auto_avatar_prob : 30;
       document.getElementById('avatar_keyword').value = cfg.avatar_keyword || '头像';

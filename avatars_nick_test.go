@@ -430,7 +430,8 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 	cfg.NickPoolText = "林深\n阿鱼"
 	cfg.AutoReplaceNewbie = true
 	cfg.NewbieNickPoolText = "小杜\n小明"
-	cfg.MessageText = "👤 推荐人：鱼\n👤 新伙伴：杜"
+	cfg.AutoRandomAmount = true
+	cfg.MessageText = "👤 推荐人：鱼\n👤 新伙伴：杜\n充值金额：20000\n人民币：3300\n人民币：200"
 	cfg.SendMode = "loop"
 	cfg.IntervalMin = 0.05
 	cfg.IntervalMax = 0.05
@@ -524,9 +525,24 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 		{"推荐人：阿鱼", "新伙伴：小明"},
 		{"推荐人：林深", "新伙伴：小杜"}, // Both pools wrapped back to #1!
 	}
+	validAmountBlocks := []string{
+		"充值金额：20000\n人民币：3300\n人民币：200",
+		"充值金额：16000\n人民币：2500\n人民币：160",
+		"充值金额：12000\n人民币：2000\n人民币：120",
+	}
 	for i, wp := range wantPairs {
 		if sent[i].Chat != "新加目标群" || !strings.Contains(sent[i].Text, wp[0]) || !strings.Contains(sent[i].Text, wp[1]) {
 			t.Fatalf("msg #%d = %+v, want %q and %q", i+1, sent[i], wp[0], wp[1])
+		}
+		matchedTier := false
+		for _, vb := range validAmountBlocks {
+			if strings.Contains(sent[i].Text, vb) {
+				matchedTier = true
+				break
+			}
+		}
+		if !matchedTier {
+			t.Fatalf("msg #%d amount block did not match any valid linked tier: %q", i+1, sent[i].Text)
 		}
 	}
 	if savedNickCur != 1 || savedNewbieCur != 1 {
