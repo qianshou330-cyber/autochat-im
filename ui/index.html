@@ -635,19 +635,13 @@
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <img src="/avatar.png" alt="作者头像" class="author-avatar" />
-      <div class="brand-title-row">
-        <h1>算力IM 自动登录发言助手</h1>
-        <span id="versionTag" class="version-tag">v1.0.0</span>
-        <span id="authorTag" class="author-tag">作者：新一</span>
-      </div>
-    </div>
+  <header style="padding:6px 14px;">
     <div class="header-right">
       <span id="statusPill" class="pill idle"><span class="dot"></span><span id="statusText">就绪，等待启动</span></span>
       <span class="stat-badge">账号：<b id="acctProgress">0/0</b></span>
       <span class="stat-badge">已发送：<b id="sentCount">0</b> 条</span>
+    </div>
+    <div class="header-right">
       <button id="btnCheckUpdate" class="btn btn-outline btn-sm update-btn" onclick="openUpdateModal(true)">
         检查更新
         <span class="update-dot"></span>
@@ -1370,11 +1364,8 @@
       const res = await fetch('/api/state');
       const data = await res.json();
       currentVersion = data.version || '1.0.0';
-      document.getElementById('versionTag').textContent = 'v' + currentVersion;
+      document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
       document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
-      if (data.author) {
-        document.getElementById('authorTag').textContent = '作者：' + data.author;
-      }
       applyConfig(data.config);
       applyStatus(data.status);
       const box = document.getElementById('logBox');
