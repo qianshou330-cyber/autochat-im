@@ -15,6 +15,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 )
 
 type LogEntry struct {
@@ -48,7 +49,8 @@ type BotStatus struct {
 }
 
 type Bot struct {
-	mu sync.Mutex
+	mu             sync.Mutex
+	browserStartMu sync.Mutex
 
 	appDir          string
 	embeddedView    bool // true in GUI split-screen mode (runs headless Chrome streamed into left pane)
@@ -326,6 +328,9 @@ func (b *Bot) closeBrowserLocked() {
 }
 
 func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, error) {
+	b.browserStartMu.Lock()
+	defer b.browserStartMu.Unlock()
+
 	b.mu.Lock()
 	existing := b.browserCtx
 	b.mu.Unlock()
@@ -349,59 +354,90 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 	}
 	b.Log("info", "内置 Chrome 引擎路径: %s", browserPath)
 
-	profileDir, err := os.MkdirTemp(GetProfileBaseDir(b.appDir), "chrome-*")
-	if err != nil {
-		profileDir, err = os.MkdirTemp("", "autochat-chrome-*")
-		if err != nil {
-			return nil, false, fmt.Errorf("创建浏览器临时配置目录失败: %w", err)
-		}
+	type launchMode struct {
+		name         string
+		headlessVal  any
+		useWebSocket bool
+	}
+	modes := []launchMode{
+		{name: "websocket", headlessVal: "new", useWebSocket: true},
+		{name: "pipe", headlessVal: "new", useWebSocket: false},
+		{name: "websocket-compat", headlessVal: true, useWebSocket: true},
 	}
 
-	var capturedCmd *exec.Cmd
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(browserPath),
-		chromedp.UserDataDir(profileDir),
-		chromedp.Flag("headless", "new"),
-		chromedp.Flag("disable-gpu", true),
-		chromedp.Flag("no-sandbox", true),
-		chromedp.Flag("no-first-run", true),
-		chromedp.Flag("no-default-browser-check", true),
-		chromedp.Flag("disable-background-mode", true),
-		chromedp.Flag("disable-blink-features", "AutomationControlled"),
-		chromedp.WindowSize(1024, 780),
-		chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
-			hideConsole(cmd)
-			capturedCmd = cmd
-		}),
-	)
-
-	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
-	browserCtx, browserDone := chromedp.NewContext(allocCtx, chromedp.WithListener(b.Viewport.HandleCDPEvent))
-
-	if err := chromedp.Do(browserCtx); err != nil {
-		browserDone()
-		allocCancel()
-		if capturedCmd != nil && capturedCmd.Process != nil {
-			killProcessTree(capturedCmd.Process.Pid)
+	var lastErr error
+	for i, mode := range modes {
+		profileDir, perr := os.MkdirTemp(GetProfileBaseDir(b.appDir), "chrome-*")
+		if perr != nil {
+			profileDir, perr = os.MkdirTemp("", "autochat-chrome-*")
+			if perr != nil {
+				return nil, false, fmt.Errorf("创建浏览器临时配置目录失败: %w", perr)
+			}
 		}
-		_ = os.RemoveAll(profileDir)
-		return nil, false, fmt.Errorf("启动内置浏览器失败: %w", err)
+
+		var capturedCmd *exec.Cmd
+		opts := append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.ExecPath(browserPath),
+			chromedp.UserDataDir(profileDir),
+			chromedp.Flag("headless", mode.headlessVal),
+			chromedp.Flag("disable-gpu", true),
+			chromedp.Flag("no-sandbox", true),
+			chromedp.Flag("no-first-run", true),
+			chromedp.Flag("no-default-browser-check", true),
+			chromedp.Flag("disable-background-mode", true),
+			chromedp.Flag("disable-blink-features", "AutomationControlled"),
+			chromedp.WindowSize(1024, 780),
+			chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
+				hideConsole(cmd)
+				capturedCmd = cmd
+			}),
+		)
+		if mode.useWebSocket {
+			opts = append(opts, remote.WebSocket)
+		}
+
+		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
+		browserCtx, browserDone := chromedp.NewContext(allocCtx, chromedp.WithListener(b.Viewport.HandleCDPEvent))
+
+		// Guard startup with a 15s timeout so a hung mode fails fast and falls back cleanly.
+		startTimer := time.AfterFunc(15*time.Second, func() {
+			browserDone()
+			allocCancel()
+		})
+		startErr := chromedp.Do(browserCtx)
+		startTimer.Stop()
+
+		if startErr != nil {
+			browserDone()
+			allocCancel()
+			if capturedCmd != nil && capturedCmd.Process != nil {
+				killProcessTree(capturedCmd.Process.Pid)
+			}
+			_ = os.RemoveAll(profileDir)
+			lastErr = startErr
+			if i+1 < len(modes) {
+				b.Log("warn", "内置浏览器 %s 模式启动失败，自动切换下一兼容模式重试...", mode.name)
+				continue
+			}
+			return nil, false, fmt.Errorf("启动内置浏览器失败: %w", lastErr)
+		}
+
+		b.mu.Lock()
+		b.allocCtx = allocCtx
+		b.allocCancel = allocCancel
+		b.browserCtx = browserCtx
+		b.browserDone = browserDone
+		b.chromeCmd = capturedCmd
+		b.botProfileDir = profileDir
+		b.status.BrowserOpen = true
+		snap := b.cloneStatusLocked()
+		b.mu.Unlock()
+		b.broadcast("status", snap)
+
+		b.Viewport.AttachBrowser(browserCtx)
+		return browserCtx, false, nil
 	}
-
-	b.mu.Lock()
-	b.allocCtx = allocCtx
-	b.allocCancel = allocCancel
-	b.browserCtx = browserCtx
-	b.browserDone = browserDone
-	b.chromeCmd = capturedCmd
-	b.botProfileDir = profileDir
-	b.status.BrowserOpen = true
-	snap := b.cloneStatusLocked()
-	b.mu.Unlock()
-	b.broadcast("status", snap)
-
-	b.Viewport.AttachBrowser(browserCtx)
-	return browserCtx, false, nil
+	return nil, false, fmt.Errorf("启动内置浏览器失败: %w", lastErr)
 }
 
 func clearCookiesAction() chromedp.Action[chromedp.Void] {
