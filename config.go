@@ -1,0 +1,220 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// AccountCred represents one parsed account/password pair from the batch list.
+type AccountCred struct {
+	Account  string `json:"account"`
+	Password string `json:"password"`
+}
+
+// Config holds all user-editable settings persisted ONLY locally in config.json next to AutoChat.exe.
+// No real credentials are ever hardcoded in the binary or uploaded to GitHub.
+type Config struct {
+	URL                string   `json:"url"`
+	AccountsText       string   `json:"accounts_text"`        // batch list: one "account password" per line
+	Account            string   `json:"account,omitempty"`    // legacy single-account fallback
+	Password           string   `json:"password,omitempty"`   // legacy single-account fallback
+	TargetMode         string   `json:"target_mode"`          // "group_id" or "chat_name"
+	GroupID            string   `json:"group_id"`             // e.g. "1231231"
+	TargetChat         string   `json:"target_chat"`          // e.g. "我的收藏"
+	MessageText        string   `json:"message_text"`         // custom built-in text to copy/paste & send
+	SplitByLine        bool     `json:"split_by_line"`        // false = paste whole text; true = send line by line
+	Messages           []string `json:"messages"`             // computed list of messages per account
+	SendMode           string   `json:"send_mode"`            // "once", "loop", "random"
+	IntervalMin        float64  `json:"interval_min"`         // delay between messages (seconds)
+	IntervalMax        float64  `json:"interval_max"`         // delay between messages (seconds)
+	MaxCount           int      `json:"max_count"`            // max messages per account in loop/random mode (0 = unlimited)
+	AccountSwitchDelay float64  `json:"account_switch_delay"` // delay before switching to next account (seconds)
+	SkipOnError        bool     `json:"skip_on_error"`        // continue to next account if one account fails
+	ForceRelogin       bool     `json:"force_relogin"`        // always clear session before first account
+	RememberLogin      bool     `json:"remember_login"`       // tick "记住登录状态"
+	AutoStart          bool     `json:"auto_start"`           // auto-start task on launch
+	BrowserPath        string   `json:"browser_path"`         // optional custom Chrome/Edge path
+	KeepBrowser        bool     `json:"keep_browser"`         // kept for CLI compatibility
+	UpdateURL          string   `json:"update_url"`           // GitHub Releases API or latest.json URL
+	AutoCheckUpdate    bool     `json:"auto_check_update"`    // silent update check on launch
+}
+
+const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
+
+func DefaultConfig() Config {
+	defaultText := "你好，这是自定义内置文本，可在右侧工具栏随时修改。"
+	return Config{
+		URL:                "https://web.jasyqm.com/home",
+		AccountsText:       "",
+		TargetMode:         "group_id",
+		GroupID:            "",
+		TargetChat:         "我的收藏",
+		MessageText:        defaultText,
+		SplitByLine:        false,
+		Messages:           []string{defaultText},
+		SendMode:           "once",
+		IntervalMin:        2,
+		IntervalMax:        4,
+		MaxCount:           0,
+		AccountSwitchDelay: 2,
+		SkipOnError:        true,
+		ForceRelogin:       false,
+		RememberLogin:      true,
+		AutoStart:          false,
+		BrowserPath:        "",
+		KeepBrowser:        true,
+		UpdateURL:          DefaultUpdateURL,
+		AutoCheckUpdate:    true,
+	}
+}
+
+func (c *Config) Normalize() {
+	c.URL = strings.TrimSpace(c.URL)
+	if c.URL == "" {
+		c.URL = "https://web.jasyqm.com/home"
+	}
+	c.UpdateURL = strings.TrimSpace(c.UpdateURL)
+	if c.UpdateURL == "" {
+		c.UpdateURL = DefaultUpdateURL
+	}
+	// Migrate legacy single account/password into AccountsText if AccountsText is empty
+	if strings.TrimSpace(c.AccountsText) == "" && strings.TrimSpace(c.Account) != "" && c.Password != "" {
+		c.AccountsText = strings.TrimSpace(c.Account) + " " + c.Password
+	}
+	c.Account = ""
+	c.Password = ""
+
+	c.GroupID = strings.TrimSpace(c.GroupID)
+	c.TargetChat = strings.TrimSpace(c.TargetChat)
+	if c.TargetChat == "" {
+		c.TargetChat = "我的收藏"
+	}
+	if c.TargetMode != "group_id" && c.TargetMode != "chat_name" {
+		if c.GroupID != "" {
+			c.TargetMode = "group_id"
+		} else {
+			c.TargetMode = "chat_name"
+		}
+	}
+	if c.SendMode != "once" && c.SendMode != "loop" && c.SendMode != "random" {
+		c.SendMode = "once"
+	}
+	if c.IntervalMin < 0.5 {
+		c.IntervalMin = 0.5
+	}
+	if c.IntervalMax < c.IntervalMin {
+		c.IntervalMax = c.IntervalMin
+	}
+	if c.AccountSwitchDelay < 0.5 {
+		c.AccountSwitchDelay = 0.5
+	}
+	if c.MaxCount < 0 {
+		c.MaxCount = 0
+	}
+
+	if strings.TrimSpace(c.MessageText) == "" && len(c.Messages) > 0 {
+		c.MessageText = strings.Join(c.Messages, "\n")
+	}
+	c.Messages = c.BuildMessageList()
+}
+
+func (c *Config) BuildMessageList() []string {
+	text := strings.TrimSpace(c.MessageText)
+	if text == "" {
+		return nil
+	}
+	if !c.SplitByLine {
+		return []string{text}
+	}
+	rawLines := strings.Split(strings.ReplaceAll(c.MessageText, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+var (
+	labeledPairRe = regexp.MustCompile(`(?i)(?:账号|帐号|用户名?|user(?:name)?|account)\s*[:：=]\s*(\S+)\s+(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*(\S+)`)
+	multiSepRe    = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
+)
+
+// ParseAccounts parses batch-pasted account/password lines supporting spaces, tabs, ----, :, ,, |.
+func ParseAccounts(raw string) []AccountCred {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	out := make([]AccountCred, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		if m := labeledPairRe.FindStringSubmatch(line); len(m) == 3 {
+			out = append(out, AccountCred{Account: strings.TrimSpace(m[1]), Password: strings.TrimSpace(m[2])})
+			continue
+		}
+		parts := multiSepRe.Split(line, 2)
+		if len(parts) == 2 {
+			acc := strings.TrimSpace(parts[0])
+			pwd := strings.TrimSpace(parts[1])
+			// Strip optional trailing separator remnants if user typed "acc ---- pwd"
+			pwd = strings.TrimLeft(pwd, "-:：|,， \t")
+			pwd = strings.TrimSpace(pwd)
+			if acc != "" && pwd != "" {
+				out = append(out, AccountCred{Account: acc, Password: pwd})
+			}
+		}
+	}
+	return out
+}
+
+func GetAppDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		wd, _ := os.Getwd()
+		return wd
+	}
+	realPath, err := filepath.EvalSymlinks(exe)
+	if err == nil {
+		exe = realPath
+	}
+	return filepath.Dir(exe)
+}
+
+func ConfigPath(customPath string) string {
+	if customPath != "" {
+		return customPath
+	}
+	return filepath.Join(GetAppDir(), "config.json")
+}
+
+func LoadConfig(path string) (Config, error) {
+	cfg := DefaultConfig()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			cfg.Normalize()
+			_ = SaveConfig(path, cfg)
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return DefaultConfig(), err
+	}
+	cfg.Normalize()
+	return cfg, nil
+}
+
+func SaveConfig(path string, cfg Config) error {
+	cfg.Normalize()
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
+}

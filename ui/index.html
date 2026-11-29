@@ -1,0 +1,1458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>算力IM 自动登录发言助手 · 作者：新一</title>
+  <link rel="icon" type="image/png" href="/avatar.png" />
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --success: #16a34a;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      overflow: hidden;
+      font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ---- Top Bar ---- */
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .author-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 2px solid #bfdbfe;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.22);
+      flex-shrink: 0;
+    }
+    .brand-title-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+    .version-tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }
+    .author-tag {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #1e293b, #334155);
+      color: #f8fafc;
+      letter-spacing: 0.3px;
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: #334155;
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+    .pill.idle { background: #e2e8f0; color: #475569; }
+    .pill.running { background: #dbeafe; color: #1d4ed8; }
+    .pill.running .dot { animation: pulse 1.2s infinite; }
+    .pill.waiting_verify { background: #fef3c7; color: #b45309; }
+    .pill.done { background: #dcfce7; color: #15803d; }
+    .pill.error { background: #fee2e2; color: #b91c1c; }
+    .pill.stopping { background: #fef3c7; color: #b45309; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+    .stat-badge {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 12px;
+      color: #334155;
+    }
+    .stat-badge b { color: var(--primary); }
+
+    .update-btn { position: relative; }
+    .update-dot {
+      display: none;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ef4444;
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      box-shadow: 0 0 0 2px #fff;
+      animation: pulse 1.2s infinite;
+    }
+    .update-btn.has-update {
+      border-color: #3b82f6;
+      background: #eff6ff;
+      color: #1d4ed8;
+    }
+    .update-btn.has-update .update-dot { display: block; }
+
+    /* ---- Update Notification Banner ---- */
+    .update-banner {
+      display: none;
+      background: linear-gradient(90deg, #1d4ed8, #2563eb, #4f46e5);
+      color: #fff;
+      padding: 7px 16px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+      flex-shrink: 0;
+    }
+    .update-banner.show { display: flex; }
+    .btn-banner {
+      background: #fff;
+      color: #1d4ed8;
+      border: none;
+      border-radius: 6px;
+      padding: 4px 11px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-banner-ghost {
+      background: rgba(255,255,255,0.16);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.35);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    /* ---- Split Workspace: Left Chrome + Right Toolbar ---- */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 415px;
+    }
+    @media (max-width: 960px) {
+      .workspace { grid-template-columns: 1fr 360px; }
+    }
+
+    /* LEFT: Live Visual Chrome Browser Pane */
+    .browser-pane {
+      display: flex;
+      flex-direction: column;
+      background: #0f172a;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .chrome-bar {
+      height: 40px;
+      background: #1e293b;
+      border-bottom: 1px solid #334155;
+      padding: 5px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .chrome-nav-btn {
+      width: 28px;
+      height: 28px;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      background: #0f172a;
+      color: #cbd5e1;
+      cursor: pointer;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .chrome-nav-btn:hover { background: #334155; color: #fff; }
+    .chrome-url-input {
+      flex: 1;
+      height: 28px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 7px;
+      padding: 0 10px;
+      color: #e2e8f0;
+      font-size: 12px;
+      font-family: "Consolas", monospace;
+    }
+    .chrome-url-input:focus { outline: none; border-color: #3b82f6; }
+    .live-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #4ade80;
+      background: rgba(22, 163, 74, 0.14);
+      border: 1px solid rgba(74, 222, 128, 0.3);
+      padding: 3px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .live-chip.off {
+      color: #fbbf24;
+      background: rgba(217, 119, 6, 0.14);
+      border-color: rgba(251, 191, 36, 0.3);
+    }
+    .live-chip .ldot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .chrome-restart-btn {
+      height: 28px;
+      padding: 0 9px;
+      border: 1px solid #475569;
+      border-radius: 6px;
+      background: #0f172a;
+      color: #cbd5e1;
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .chrome-restart-btn:hover { background: #334155; color: #fff; }
+
+    .browser-stage {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+      overflow: hidden;
+      background: #0f172a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #browserCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: default;
+      outline: none;
+    }
+    #browserCanvas:focus {
+      box-shadow: inset 0 0 0 2px rgba(59, 130, 246, 0.55);
+    }
+    /* Hidden input for capturing Chinese IME composition when typing in the left Chrome pane */
+    #imeProxy {
+      position: fixed;
+      left: -9999px;
+      top: 0;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+    }
+    .browser-loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      color: #94a3b8;
+      font-size: 13px;
+      background: #0f172a;
+      z-index: 5;
+    }
+    .browser-loading.hidden { display: none; }
+    .spinner {
+      width: 28px;
+      height: 28px;
+      border: 3px solid #334155;
+      border-top-color: #3b82f6;
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* RIGHT: Custom Toolbar Sidebar */
+    .toolbar-pane {
+      background: #f1f5f9;
+      border-left: 1px solid #cbd5e1;
+      overflow-y: auto;
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 11px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      flex-shrink: 0;
+    }
+    .card-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #1e293b;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .mini-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+    }
+    .field { margin-bottom: 6px; }
+    .field:last-child { margin-bottom: 0; }
+    label.field-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: #475569;
+      margin-bottom: 3px;
+    }
+    input[type="text"],
+    input[type="number"],
+    select,
+    textarea {
+      width: 100%;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      padding: 6px 9px;
+      font-size: 12.5px;
+      font-family: inherit;
+      color: var(--text);
+      background: #fff;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.14);
+    }
+    textarea { resize: vertical; line-height: 1.45; }
+    #message_text { min-height: 62px; }
+    #accounts_text {
+      min-height: 68px;
+      font-family: "Consolas", "Cascadia Mono", monospace;
+      font-size: 12px;
+    }
+    .group-id-input {
+      font-size: 15px !important;
+      font-weight: 700;
+      border: 1.5px solid #93c5fd !important;
+      background: #f8fbff !important;
+    }
+    .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+    .mode-tab {
+      border: 1.5px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 6px 8px;
+      background: #f8fafc;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+    }
+    .mode-tab strong { display: block; font-size: 12px; color: #1e293b; }
+    .mode-tab span { display: block; font-size: 10.5px; color: #64748b; }
+    .mode-tab.active {
+      border-color: var(--primary);
+      background: #eff6ff;
+    }
+    .mode-tab.active strong { color: #1d4ed8; }
+    .hidden { display: none !important; }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .row-3 { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; }
+
+    .check-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #334155;
+      cursor: pointer;
+      user-select: none;
+    }
+    .check-item input[type="checkbox"] {
+      width: 14px;
+      height: 14px;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    /* Account Queue Status List */
+    .acct-queue {
+      margin-top: 8px;
+      max-height: 116px;
+      overflow-y: auto;
+      border: 1px solid #e2e8f0;
+      border-radius: 7px;
+      background: #f8fafc;
+      padding: 4px;
+      display: none;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .acct-queue.show { display: flex; }
+    .acct-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 7px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+    }
+    .acct-row.running { border-color: #93c5fd; background: #eff6ff; }
+    .acct-row.done { border-color: #bbf7d0; background: #f0fdf4; }
+    .acct-row.error { border-color: #fecaca; background: #fef2f2; }
+    .acct-name { font-weight: 600; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acct-detail { font-size: 11px; color: #64748b; white-space: nowrap; max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+    .acct-row.running .acct-detail { color: #1d4ed8; font-weight: 600; }
+    .acct-row.done .acct-detail { color: #15803d; font-weight: 600; }
+    .acct-row.error .acct-detail { color: #b91c1c; }
+
+    /* Buttons */
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: all 0.15s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; flex: 1; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
+    .btn-outline { background: #fff; border-color: #cbd5e1; color: #334155; }
+    .btn-outline:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; }
+
+    .log-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-family: "Consolas", "Cascadia Mono", monospace;
+      font-size: 11.5px;
+      height: 145px;
+      overflow-y: auto;
+      line-height: 1.55;
+    }
+    .log-line { word-break: break-all; margin-bottom: 2px; }
+    .log-time { color: #64748b; margin-right: 5px; }
+    .log-info { color: #e2e8f0; }
+    .log-ok { color: #4ade80; }
+    .log-warn { color: #fbbf24; }
+    .log-error { color: #f87171; }
+
+    details.adv-card summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: #475569;
+      user-select: none;
+    }
+    details.adv-card[open] summary { margin-bottom: 8px; }
+
+    /* Update Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(3px);
+      z-index: 60;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.show { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 14px;
+      width: 100%;
+      max-width: 500px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-head h2 { font-size: 15px; font-weight: 700; }
+    .modal-close {
+      border: none;
+      background: #f1f5f9;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 16px;
+      color: #475569;
+    }
+    .modal-body { padding: 16px 18px; }
+    .ver-compare {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+    }
+    .ver-pill { font-size: 13px; font-weight: 700; }
+    .ver-pill.new { color: #16a34a; }
+    .update-notes {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      color: #334155;
+      white-space: pre-wrap;
+      max-height: 150px;
+      overflow-y: auto;
+      margin-bottom: 12px;
+    }
+    .progress-wrap { display: none; margin: 12px 0; }
+    .progress-wrap.show { display: block; }
+    .progress-track { height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #2563eb, #3b82f6, #16a34a);
+      border-radius: 999px;
+      transition: width 0.2s ease;
+    }
+    .progress-msg { font-size: 12px; color: #334155; font-weight: 500; }
+    .modal-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: #f8fafc;
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    details.source-cfg { margin-top: 10px; border-top: 1px dashed #e2e8f0; padding-top: 10px; }
+    details.source-cfg summary { font-size: 12px; color: #64748b; cursor: pointer; margin-bottom: 8px; }
+
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(10px);
+      background: #0f172a;
+      color: #fff;
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.25);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="/avatar.png" alt="作者头像" class="author-avatar" />
+      <div class="brand-title-row">
+        <h1>算力IM 自动登录发言助手</h1>
+        <span id="versionTag" class="version-tag">v1.0.0</span>
+        <span id="authorTag" class="author-tag">作者：新一</span>
+      </div>
+    </div>
+    <div class="header-right">
+      <span id="statusPill" class="pill idle"><span class="dot"></span><span id="statusText">就绪，等待启动</span></span>
+      <span class="stat-badge">账号：<b id="acctProgress">0/0</b></span>
+      <span class="stat-badge">已发送：<b id="sentCount">0</b> 条</span>
+      <button id="btnCheckUpdate" class="btn btn-outline btn-sm update-btn" onclick="openUpdateModal(true)">
+        检查更新
+        <span class="update-dot"></span>
+      </button>
+      <button class="btn btn-outline btn-sm" onclick="quitApp()">退出程序</button>
+    </div>
+  </header>
+
+  <div id="updateBanner" class="update-banner">
+    <div>
+      <strong>🎉 发现新版本 <span id="bannerVersion">v1.0.1</span></strong>
+      <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号与内置文本自动保留。</span>
+    </div>
+    <div style="display:flex;gap:8px;flex-shrink:0;">
+      <button class="btn-banner" onclick="openUpdateModal(false)">查看并立即更新</button>
+      <button class="btn-banner-ghost" onclick="dismissBanner()">稍后</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <!-- LEFT: Visual Embedded Chrome Browser -->
+    <section class="browser-pane">
+      <div class="chrome-bar">
+        <button class="chrome-nav-btn" title="后退" onclick="browserNav('back')">←</button>
+        <button class="chrome-nav-btn" title="刷新" onclick="browserNav('reload')">↻</button>
+        <input id="chromeUrlBar" class="chrome-url-input" type="text" value="https://web.jasyqm.com/home"
+          onkeydown="if(event.key==='Enter'){browserGo(this.value);}" />
+        <span id="liveChip" class="live-chip off"><span class="ldot"></span><span id="liveChipText">连接中</span></span>
+        <button class="chrome-restart-btn" onclick="restartBrowser()">重启浏览器</button>
+      </div>
+      <div id="browserStage" class="browser-stage">
+        <div id="browserLoading" class="browser-loading">
+          <div class="spinner"></div>
+          <div>正在启动左侧可视化 Chrome 浏览器...</div>
+        </div>
+        <canvas id="browserCanvas" tabindex="0"></canvas>
+        <input id="imeProxy" type="text" autocomplete="off" />
+      </div>
+    </section>
+
+    <!-- RIGHT: Control Toolbar -->
+    <aside class="toolbar-pane">
+      <!-- 1. Built-in Custom Text -->
+      <div class="card">
+        <div class="card-title">
+          <span>📝 自定义内置文本</span>
+          <span class="mini-badge">左侧自动复制粘贴发送</span>
+        </div>
+        <div class="field">
+          <textarea id="message_text" placeholder="在这里自定义填写要发送的内置文本，左侧浏览器会自动复制粘贴并发送..."></textarea>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+          <label class="check-item">
+            <input type="checkbox" id="split_by_line" />
+            按每行拆成多条发送
+          </label>
+          <span class="hint" style="margin:0;">变量：<code>{time}</code> <code>{account}</code> <code>{index}</code></span>
+        </div>
+      </div>
+
+      <!-- 2. Target Group / Favorites -->
+      <div class="card">
+        <div class="card-title">
+          <span>🎯 发言目标</span>
+          <span id="activeChatBadge" class="mini-badge" style="background:#f1f5f9;color:#475569;">当前：-</span>
+        </div>
+        <div class="mode-tabs">
+          <button type="button" id="tabGroupId" class="mode-tab active" onclick="setTargetMode('group_id')">
+            <strong>① 指定群号</strong>
+            <span>+ → 加好友/群 → 查看</span>
+          </button>
+          <button type="button" id="tabChatName" class="mode-tab" onclick="setTargetMode('chat_name')">
+            <strong>② 收藏夹 / 会话名</strong>
+            <span>默认“我的收藏”</span>
+          </button>
+        </div>
+        <div id="groupIdBox" class="field">
+          <input type="text" id="group_id" class="group-id-input" placeholder="输入目标群号，例如：1231231"
+            onkeydown="if(event.key==='Enter'){startBot();}" />
+        </div>
+        <div id="chatNameBox" class="field hidden">
+          <input type="text" id="target_chat" placeholder="我的收藏" />
+        </div>
+      </div>
+
+      <!-- 3. Batch Accounts & Auto-Switch -->
+      <div class="card">
+        <div class="card-title">
+          <span>👥 批量账号密码（自动轮切）</span>
+          <span id="acctCountBadge" class="mini-badge">已识别 0 个账号</span>
+        </div>
+        <div class="field">
+          <textarea id="accounts_text" oninput="updateAccountCount()"
+            placeholder="每行粘贴一个账号和密码，支持空格 / Tab / ---- / : / , 分隔&#10;例如：&#10;user001 123456&#10;user002----abcdef&#10;发完内置文本后自动切换下一个账号"></textarea>
+          <div class="hint">仅保存在你本地 config.json，不会上传到网络。</div>
+        </div>
+        <div class="row-2" style="align-items:center;">
+          <div>
+            <label class="field-label">切号间隔 (秒)</label>
+            <input type="number" id="account_switch_delay" min="0.5" step="0.5" value="2" />
+          </div>
+          <label class="check-item" style="margin-top:16px;">
+            <input type="checkbox" id="skip_on_error" checked />
+            单号出错跳过继续下个号
+          </label>
+        </div>
+        <div id="acctQueue" class="acct-queue"></div>
+      </div>
+
+      <!-- 4. Run Controls -->
+      <div class="card">
+        <div class="row-3" style="margin-bottom:9px;">
+          <div>
+            <label class="field-label">单号发送模式</label>
+            <select id="send_mode">
+              <option value="once">发一遍即切号</option>
+              <option value="loop">顺序循环</option>
+              <option value="random">随机循环</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">最小间隔(秒)</label>
+            <input type="number" id="interval_min" min="0.5" step="0.5" value="2" />
+          </div>
+          <div>
+            <label class="field-label">最大间隔(秒)</label>
+            <input type="number" id="interval_max" min="0.5" step="0.5" value="4" />
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btnStart" class="btn btn-primary" onclick="startBot()">▶ 开始自动运行并轮切</button>
+          <button id="btnStop" class="btn btn-danger" onclick="stopBot()" disabled>■ 停止</button>
+          <button class="btn btn-outline" onclick="saveConfig()">保存</button>
+        </div>
+      </div>
+
+      <!-- 5. Real-time Logs -->
+      <div class="card">
+        <div class="card-title">
+          <span>📋 实时运行日志</span>
+          <button class="btn btn-outline btn-sm" onclick="clearLogs()">清空</button>
+        </div>
+        <div id="logBox" class="log-box"></div>
+      </div>
+
+      <!-- 6. Collapsible Advanced Settings -->
+      <div class="card">
+        <details class="adv-card">
+          <summary>⚙️ 高级设置（网址 / 浏览器路径 / 自动检查更新）</summary>
+          <div class="field">
+            <label class="field-label">目标登录网址</label>
+            <input type="text" id="url" placeholder="https://web.jasyqm.com/home" />
+          </div>
+          <div class="field">
+            <label class="field-label">自定义 Chrome / Edge 路径（可留空自动检测）</label>
+            <input type="text" id="browser_path" placeholder="留空自动检测本机 Chrome / Edge" />
+          </div>
+          <div class="field">
+            <label class="field-label">循环模式单号上限条数（0 = 不限）</label>
+            <input type="number" id="max_count" min="0" step="1" value="0" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+            <label class="check-item"><input type="checkbox" id="remember_login" /> 登录时勾选“记住登录状态”</label>
+            <label class="check-item"><input type="checkbox" id="force_relogin" /> 单账号模式下也强制重新登录</label>
+            <label class="check-item"><input type="checkbox" id="auto_start" /> 打开软件时自动开始批量运行</label>
+            <label class="check-item"><input type="checkbox" id="auto_check_update" /> 启动软件时自动检查在线更新</label>
+          </div>
+        </details>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Online Update Modal -->
+  <div id="updateModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>在线更新系统</h2>
+        <button class="modal-close" onclick="closeUpdateModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="ver-compare">
+          <div>
+            <div style="font-size:11.5px;color:#64748b;">当前版本</div>
+            <div id="modalCurVer" class="ver-pill">v1.0.0</div>
+          </div>
+          <div style="color:#94a3b8;font-weight:700;">→</div>
+          <div style="text-align:right;">
+            <div style="font-size:11.5px;color:#64748b;">最新在线版本</div>
+            <div id="modalNewVer" class="ver-pill">检测中...</div>
+          </div>
+        </div>
+
+        <div id="updateStatusMsg" style="font-size:13px;color:#334155;margin-bottom:10px;">正在连接更新服务器...</div>
+        <div id="updateNotesBox" class="update-notes hidden"></div>
+
+        <div id="progressWrap" class="progress-wrap">
+          <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+          <div id="progressMsg" class="progress-msg">准备下载...</div>
+        </div>
+
+        <details class="source-cfg">
+          <summary>高级：在线更新源地址（默认 GitHub Releases，仅托管程序不含账号密码）</summary>
+          <div class="field">
+            <input type="text" id="update_url" placeholder="https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest" />
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline btn-sm" onclick="checkUpdateNow()">重新检查</button>
+        <button class="btn btn-outline btn-sm" onclick="closeUpdateModal()">稍后提醒</button>
+        <button id="btnApplyUpdate" class="btn btn-primary btn-sm" style="flex:0 0 auto;min-width:150px;" onclick="applyUpdateNow()" disabled>立即更新并自动重启</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let currentTargetMode = 'group_id';
+    let currentVersion = '1.0.0';
+    let latestUpdateInfo = null;
+    let isUpdating = false;
+    let toastTimer = null;
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    function setTargetMode(mode) {
+      currentTargetMode = mode === 'chat_name' ? 'chat_name' : 'group_id';
+      document.getElementById('tabGroupId').classList.toggle('active', currentTargetMode === 'group_id');
+      document.getElementById('tabChatName').classList.toggle('active', currentTargetMode === 'chat_name');
+      document.getElementById('groupIdBox').classList.toggle('hidden', currentTargetMode !== 'group_id');
+      document.getElementById('chatNameBox').classList.toggle('hidden', currentTargetMode !== 'chat_name');
+    }
+
+    function countParsedAccounts(raw) {
+      const lines = (raw || '').split(/\r?\n/);
+      let count = 0;
+      for (const l of lines) {
+        const s = l.trim();
+        if (!s || s.startsWith('#') || s.startsWith('//')) continue;
+        const parts = s.split(/----|--|\t|\||,|，|：|:|\s+/).filter(Boolean);
+        if (parts.length >= 2) count++;
+      }
+      return count;
+    }
+
+    function updateAccountCount() {
+      const n = countParsedAccounts(document.getElementById('accounts_text').value);
+      document.getElementById('acctCountBadge').textContent = '已识别 ' + n + ' 个账号';
+    }
+
+    function collectConfig() {
+      return {
+        url: document.getElementById('url').value.trim(),
+        accounts_text: document.getElementById('accounts_text').value,
+        target_mode: currentTargetMode,
+        group_id: document.getElementById('group_id').value.trim(),
+        target_chat: document.getElementById('target_chat').value.trim(),
+        browser_path: document.getElementById('browser_path').value.trim(),
+        message_text: document.getElementById('message_text').value,
+        split_by_line: document.getElementById('split_by_line').checked,
+        send_mode: document.getElementById('send_mode').value,
+        interval_min: parseFloat(document.getElementById('interval_min').value) || 2,
+        interval_max: parseFloat(document.getElementById('interval_max').value) || 4,
+        max_count: parseInt(document.getElementById('max_count').value, 10) || 0,
+        account_switch_delay: parseFloat(document.getElementById('account_switch_delay').value) || 2,
+        skip_on_error: document.getElementById('skip_on_error').checked,
+        force_relogin: document.getElementById('force_relogin').checked,
+        remember_login: document.getElementById('remember_login').checked,
+        auto_start: document.getElementById('auto_start').checked,
+        auto_check_update: document.getElementById('auto_check_update').checked,
+        update_url: document.getElementById('update_url').value.trim()
+      };
+    }
+
+    function applyConfig(cfg) {
+      document.getElementById('url').value = cfg.url || 'https://web.jasyqm.com/home';
+      document.getElementById('accounts_text').value = cfg.accounts_text || '';
+      document.getElementById('group_id').value = cfg.group_id || '';
+      document.getElementById('target_chat').value = cfg.target_chat || '我的收藏';
+      document.getElementById('browser_path').value = cfg.browser_path || '';
+      document.getElementById('message_text').value = cfg.message_text || (cfg.messages || []).join('\n');
+      document.getElementById('split_by_line').checked = !!cfg.split_by_line;
+      document.getElementById('send_mode').value = cfg.send_mode || 'once';
+      document.getElementById('interval_min').value = cfg.interval_min ?? 2;
+      document.getElementById('interval_max').value = cfg.interval_max ?? 4;
+      document.getElementById('max_count').value = cfg.max_count ?? 0;
+      document.getElementById('account_switch_delay').value = cfg.account_switch_delay ?? 2;
+      document.getElementById('skip_on_error').checked = cfg.skip_on_error !== false;
+      document.getElementById('force_relogin').checked = !!cfg.force_relogin;
+      document.getElementById('remember_login').checked = cfg.remember_login !== false;
+      document.getElementById('auto_start').checked = !!cfg.auto_start;
+      document.getElementById('auto_check_update').checked = cfg.auto_check_update !== false;
+      document.getElementById('update_url').value = cfg.update_url || '';
+      setTargetMode(cfg.target_mode || 'group_id');
+      updateAccountCount();
+    }
+
+    function applyStatus(st) {
+      const pill = document.getElementById('statusPill');
+      pill.className = 'pill ' + (st.state || 'idle');
+      document.getElementById('statusText').textContent = st.state_text || '就绪';
+      document.getElementById('sentCount').textContent = st.sent_count || 0;
+      document.getElementById('acctProgress').textContent = (st.account_index || 0) + '/' + (st.account_total || 0);
+      document.getElementById('activeChatBadge').textContent = '当前：' + (st.active_chat || '-');
+
+      const running = st.state === 'running' || st.state === 'waiting_verify' || st.state === 'stopping';
+      document.getElementById('btnStart').disabled = running || isUpdating;
+      document.getElementById('btnStop').disabled = !running;
+
+      const queueEl = document.getElementById('acctQueue');
+      const list = st.account_statuses || [];
+      if (list.length > 0) {
+        queueEl.classList.add('show');
+        queueEl.innerHTML = '';
+        for (const item of list) {
+          const row = document.createElement('div');
+          row.className = 'acct-row ' + (item.state || 'pending');
+          const left = document.createElement('span');
+          left.className = 'acct-name';
+          const icon = item.state === 'done' ? '✅ ' : item.state === 'error' ? '❌ ' : item.state === 'running' ? '▶ ' : '⏳ ';
+          left.textContent = icon + item.index + '. ' + item.account;
+          const right = document.createElement('span');
+          right.className = 'acct-detail';
+          right.title = item.detail || '';
+          right.textContent = item.detail || '';
+          row.appendChild(left);
+          row.appendChild(right);
+          queueEl.appendChild(row);
+        }
+      } else {
+        queueEl.classList.remove('show');
+      }
+    }
+
+    function appendLog(entry) {
+      const box = document.getElementById('logBox');
+      const div = document.createElement('div');
+      div.className = 'log-line log-' + (entry.level || 'info');
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'log-time';
+      timeSpan.textContent = '[' + entry.time + ']';
+      div.appendChild(timeSpan);
+      div.appendChild(document.createTextNode(entry.message));
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    // ---- Live Visual Chrome Browser WebSocket Stream + Interactive Input ----
+    let browserWS = null;
+    const canvas = document.getElementById('browserCanvas');
+    const ctx2d = canvas.getContext('2d');
+    const stage = document.getElementById('browserStage');
+    const loadingEl = document.getElementById('browserLoading');
+    const imeProxy = document.getElementById('imeProxy');
+    let viewW = 960, viewH = 740;
+    let resizeTimer = null;
+    let mouseButtonsMask = 0;
+
+    function sendBrowserCmd(obj) {
+      if (browserWS && browserWS.readyState === WebSocket.OPEN) {
+        browserWS.send(JSON.stringify(obj));
+      }
+    }
+
+    function syncViewportSize() {
+      const rect = stage.getBoundingClientRect();
+      const w = Math.max(420, Math.floor(rect.width));
+      const h = Math.max(360, Math.floor(rect.height));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      viewW = w;
+      viewH = h;
+      sendBrowserCmd({ type: 'resize', width: w, height: h });
+    }
+
+    function connectBrowserWS() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(proto + '//' + location.host + '/ws/browser');
+      ws.binaryType = 'blob';
+      browserWS = ws;
+
+      ws.onopen = () => {
+        document.getElementById('liveChip').classList.remove('off');
+        document.getElementById('liveChipText').textContent = 'Chrome 实时可视化';
+        syncViewportSize();
+      };
+
+      ws.onmessage = async (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const m = JSON.parse(ev.data);
+            if (m.type === 'url' && m.url) {
+              const bar = document.getElementById('chromeUrlBar');
+              if (document.activeElement !== bar) {
+                bar.value = m.url;
+              }
+            }
+          } catch (e) {}
+          return;
+        }
+        try {
+          const bmp = await createImageBitmap(ev.data);
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+          }
+          ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+          bmp.close();
+          loadingEl.classList.add('hidden');
+        } catch (e) {}
+      };
+
+      ws.onclose = () => {
+        document.getElementById('liveChip').classList.add('off');
+        document.getElementById('liveChipText').textContent = '重连中...';
+        if (!isUpdating) {
+          setTimeout(connectBrowserWS, 1200);
+        }
+      };
+    }
+
+    function mapCanvasCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = (canvas.width || viewW) / Math.max(1, rect.width);
+      const scaleY = (canvas.height || viewH) / Math.max(1, rect.height);
+      return {
+        x: Math.round((e.clientX - rect.left) * scaleX),
+        y: Math.round((e.clientY - rect.top) * scaleY)
+      };
+    }
+
+    function getModifiers(e) {
+      let m = 0;
+      if (e.altKey) m |= 1;
+      if (e.ctrlKey) m |= 2;
+      if (e.metaKey) m |= 4;
+      if (e.shiftKey) m |= 8;
+      return m;
+    }
+
+    function mapMouseBtn(btn) {
+      if (btn === 0) return 'left';
+      if (btn === 1) return 'middle';
+      if (btn === 2) return 'right';
+      return 'none';
+    }
+
+    canvas.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      canvas.focus();
+      const pt = mapCanvasCoords(e);
+      mouseButtonsMask = e.buttons || 1;
+      sendBrowserCmd({
+        type: 'mouse',
+        action: 'mousePressed',
+        x: pt.x, y: pt.y,
+        button: mapMouseBtn(e.button),
+        buttons: mouseButtonsMask,
+        clickCount: e.detail || 1,
+        modifiers: getModifiers(e)
+      });
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (!mouseButtonsMask) return;
+      const pt = mapCanvasCoords(e);
+      mouseButtonsMask = e.buttons || 0;
+      sendBrowserCmd({
+        type: 'mouse',
+        action: 'mouseReleased',
+        x: pt.x, y: pt.y,
+        button: mapMouseBtn(e.button),
+        buttons: mouseButtonsMask,
+        clickCount: 1,
+        modifiers: getModifiers(e)
+      });
+    });
+
+    let lastMoveSent = 0;
+    canvas.addEventListener('mousemove', (e) => {
+      const now = performance.now();
+      if (now - lastMoveSent < 22) return;
+      lastMoveSent = now;
+      const pt = mapCanvasCoords(e);
+      sendBrowserCmd({
+        type: 'mouse',
+        action: 'mouseMoved',
+        x: pt.x, y: pt.y,
+        button: mouseButtonsMask ? 'left' : 'none',
+        buttons: e.buttons || 0,
+        modifiers: getModifiers(e)
+      });
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const pt = mapCanvasCoords(e);
+      sendBrowserCmd({
+        type: 'mouse',
+        action: 'mouseWheel',
+        x: pt.x, y: pt.y,
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        modifiers: getModifiers(e)
+      });
+    }, { passive: false });
+
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    canvas.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      e.preventDefault();
+      const text = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey ? e.key : '';
+      sendBrowserCmd({
+        type: 'key',
+        action: text ? 'keyDown' : 'rawKeyDown',
+        key: e.key,
+        code: e.code,
+        keyCode: e.keyCode,
+        text: text,
+        modifiers: getModifiers(e)
+      });
+    });
+
+    canvas.addEventListener('keyup', (e) => {
+      if (e.isComposing) return;
+      e.preventDefault();
+      sendBrowserCmd({
+        type: 'key',
+        action: 'keyUp',
+        key: e.key,
+        code: e.code,
+        keyCode: e.keyCode,
+        modifiers: getModifiers(e)
+      });
+    });
+
+    imeProxy.addEventListener('compositionend', (e) => {
+      if (e.data) {
+        sendBrowserCmd({ type: 'insert_text', text: e.data });
+      }
+      imeProxy.value = '';
+    });
+
+    new ResizeObserver(() => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(syncViewportSize, 220);
+    }).observe(stage);
+
+    function browserNav(action) {
+      sendBrowserCmd({ type: action });
+    }
+    function browserGo(url) {
+      sendBrowserCmd({ type: 'navigate', url });
+    }
+    async function restartBrowser() {
+      loadingEl.classList.remove('hidden');
+      await fetch('/api/browser/restart', { method: 'POST' });
+      showToast('正在重启内置可视化浏览器...');
+    }
+
+    // ---- Online Update UI ----
+    function renderUpdateInfo(info, autoPopup) {
+      latestUpdateInfo = info;
+      document.getElementById('modalCurVer').textContent = 'v' + (info.current_version || currentVersion);
+      const newVerEl = document.getElementById('modalNewVer');
+      const msgEl = document.getElementById('updateStatusMsg');
+      const notesEl = document.getElementById('updateNotesBox');
+      const applyBtn = document.getElementById('btnApplyUpdate');
+      const checkBtn = document.getElementById('btnCheckUpdate');
+
+      if (info.error) {
+        newVerEl.textContent = '检查失败';
+        newVerEl.className = 'ver-pill';
+        msgEl.textContent = info.error;
+        notesEl.classList.add('hidden');
+        applyBtn.disabled = true;
+        return;
+      }
+
+      newVerEl.textContent = 'v' + info.latest_version;
+      if (info.has_update) {
+        newVerEl.className = 'ver-pill new';
+        msgEl.textContent = '发现新版本 v' + info.latest_version + '！点击下方按钮即可自动下载、替换安装并重启软件。';
+        if (info.notes) {
+          notesEl.textContent = info.notes;
+          notesEl.classList.remove('hidden');
+        } else {
+          notesEl.classList.add('hidden');
+        }
+        applyBtn.disabled = !info.download_url || isUpdating;
+        checkBtn.classList.add('has-update');
+        document.getElementById('bannerVersion').textContent = 'v' + info.latest_version;
+        document.getElementById('updateBanner').classList.add('show');
+        if (autoPopup) {
+          document.getElementById('updateModal').classList.add('show');
+        }
+      } else {
+        newVerEl.className = 'ver-pill';
+        msgEl.textContent = '当前已是最新版本（v' + currentVersion + '），无需更新。';
+        notesEl.classList.add('hidden');
+        applyBtn.disabled = true;
+        checkBtn.classList.remove('has-update');
+        document.getElementById('updateBanner').classList.remove('show');
+      }
+    }
+
+    function handleUpdateProgress(prog) {
+      const wrap = document.getElementById('progressWrap');
+      const bar = document.getElementById('progressBar');
+      const msg = document.getElementById('progressMsg');
+      const applyBtn = document.getElementById('btnApplyUpdate');
+
+      if (!prog || prog.stage === 'idle') return;
+      wrap.classList.add('show');
+      bar.style.width = Math.max(0, Math.min(100, prog.percent || 0)) + '%';
+      msg.textContent = prog.message || '';
+
+      if (prog.stage === 'downloading' || prog.stage === 'verifying' || prog.stage === 'installing') {
+        isUpdating = true;
+        applyBtn.disabled = true;
+        applyBtn.textContent = '正在更新中...';
+      } else if (prog.stage === 'restarting') {
+        isUpdating = true;
+        applyBtn.disabled = true;
+        applyBtn.textContent = '正在自动重启...';
+        showToast('更新完成，正在自动重启新版本...');
+        setTimeout(() => { window.close(); }, 700);
+      } else if (prog.stage === 'error') {
+        isUpdating = false;
+        applyBtn.disabled = false;
+        applyBtn.textContent = '重试更新并重启';
+        showToast('更新失败：' + (prog.message || '未知错误'));
+      }
+    }
+
+    function openUpdateModal(triggerCheck) {
+      document.getElementById('updateModal').classList.add('show');
+      if (triggerCheck || !latestUpdateInfo) {
+        checkUpdateNow();
+      } else {
+        renderUpdateInfo(latestUpdateInfo, false);
+      }
+    }
+    function closeUpdateModal() {
+      if (isUpdating) return;
+      document.getElementById('updateModal').classList.remove('show');
+    }
+    function dismissBanner() {
+      document.getElementById('updateBanner').classList.remove('show');
+    }
+
+    async function checkUpdateNow() {
+      document.getElementById('modalNewVer').textContent = '检测中...';
+      document.getElementById('updateStatusMsg').textContent = '正在连接更新服务器检查最新版本...';
+      document.getElementById('btnApplyUpdate').disabled = true;
+      const uurl = document.getElementById('update_url').value.trim();
+      try {
+        const res = await fetch('/api/update/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ update_url: uurl })
+        });
+        const info = await res.json();
+        renderUpdateInfo(info, false);
+      } catch (e) {
+        renderUpdateInfo({ current_version: currentVersion, error: '请求失败：' + e.message }, false);
+      }
+    }
+
+    async function applyUpdateNow() {
+      if (!latestUpdateInfo || !latestUpdateInfo.download_url) {
+        showToast('未获取到有效下载地址');
+        return;
+      }
+      isUpdating = true;
+      document.getElementById('btnApplyUpdate').disabled = true;
+      document.getElementById('btnApplyUpdate').textContent = '准备下载...';
+      document.getElementById('progressWrap').classList.add('show');
+      document.getElementById('progressBar').style.width = '0%';
+      document.getElementById('progressMsg').textContent = '正在启动在线更新...';
+
+      const res = await fetch('/api/update/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          download_url: latestUpdateInfo.download_url,
+          version: latestUpdateInfo.latest_version,
+          sha256: latestUpdateInfo.sha256 || ''
+        })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        isUpdating = false;
+        document.getElementById('btnApplyUpdate').disabled = false;
+        document.getElementById('btnApplyUpdate').textContent = '立即更新并自动重启';
+        showToast('启动更新失败：' + (data.error || '未知错误'));
+      }
+    }
+
+    async function loadState() {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      currentVersion = data.version || '1.0.0';
+      document.getElementById('versionTag').textContent = 'v' + currentVersion;
+      document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
+      if (data.author) {
+        document.getElementById('authorTag').textContent = '作者：' + data.author;
+      }
+      applyConfig(data.config);
+      applyStatus(data.status);
+      const box = document.getElementById('logBox');
+      box.innerHTML = '';
+      (data.logs || []).forEach(appendLog);
+      if (data.update_info && data.update_info.has_update) {
+        renderUpdateInfo(data.update_info, true);
+      }
+      if (data.update_progress && data.update_progress.stage && data.update_progress.stage !== 'idle') {
+        handleUpdateProgress(data.update_progress);
+      }
+      if (data.just_updated) {
+        showToast('🎉 软件已自动更新并重启至 v' + currentVersion + '！');
+      }
+    }
+
+    async function saveConfig() {
+      const cfg = collectConfig();
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        applyConfig(data.config);
+        showToast('配置已保存到本地 config.json');
+      } else {
+        showToast('保存失败：' + (data.error || '未知错误'));
+      }
+    }
+
+    async function startBot() {
+      const cfg = collectConfig();
+      const res = await fetch('/api/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        showToast(data.error || '启动失败');
+      } else {
+        showToast('已开始批量自动运行');
+      }
+    }
+
+    async function stopBot() {
+      await fetch('/api/stop', { method: 'POST' });
+      showToast('已发送停止指令');
+    }
+
+    async function clearLogs() {
+      await fetch('/api/clear-logs', { method: 'POST' });
+    }
+
+    async function quitApp() {
+      try { await fetch('/api/quit', { method: 'POST' }); } catch (e) {}
+      window.close();
+    }
+
+    function connectSSE() {
+      const es = new EventSource('/api/events');
+      es.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'log') appendLog(msg.data);
+          else if (msg.type === 'status') applyStatus(msg.data);
+          else if (msg.type === 'clear_logs') document.getElementById('logBox').innerHTML = '';
+          else if (msg.type === 'update_available') renderUpdateInfo(msg.data, true);
+          else if (msg.type === 'update_progress') handleUpdateProgress(msg.data);
+        } catch (err) {}
+      };
+      es.onerror = () => {
+        es.close();
+        if (!isUpdating) setTimeout(connectSSE, 2000);
+      };
+    }
+
+    setInterval(() => {
+      fetch('/api/ping', { method: 'POST' }).catch(() => {});
+    }, 2500);
+
+    loadState().then(() => {
+      connectSSE();
+      connectBrowserWS();
+    });
+  </script>
+</body>
+</html>

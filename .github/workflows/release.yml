@@ -1,0 +1,84 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - name: Run unit tests
+        run: go test -v ./...
+
+      - name: Determine release version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build Windows AutoChat.exe
+        id: build
+        env:
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          go build -ldflags="-s -w -H=windowsgui -X main.AppVersion=${{ steps.ver.outputs.ver }}" -o AutoChat.exe .
+          SHA=$(sha256sum AutoChat.exe | awk '{print $1}')
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          python3 -c '
+          import zipfile
+          with zipfile.ZipFile("AutoChat-Windows.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              zf.write("AutoChat.exe", "AutoChat.exe")
+              zf.write("README.md", "使用说明.txt")
+          '
+          ls -lh AutoChat.exe AutoChat-Windows.zip
+          echo "SHA256=$SHA"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          SHA="${{ steps.build.outputs.sha256 }}"
+          cat > release_notes.md <<EOF
+          ### 算力IM 自动登录发言助手 ${TAG}（作者：新一）
+
+          - **左屏实时可视化 Chrome 浏览器**：打开软件即显示实时 Chrome 页面，支持直接点击/滚动/打字，并实时观看软件全自动操作
+          - **右屏自定义工具栏**：自定义内置发言文本，运行时左侧浏览器自动复制粘贴到输入栏并发送
+          - **批量账号自动轮切**：每行粘贴多组账号密码（兼容空格 / Tab / \`----\` / \`:\` / \`,\` / \`|\`），发完文本自动切换下一个账号
+          - **双模式发言目标**：支持指定群号自动查找进入（\`+\` → \`加好友/群\` → 输入群号 → \`查找\` → 点击 \`查看\`）以及「我的收藏」/ 会话名进入
+          - **在线更新与自动重启**：启动自动提示新版本，一键下载、校验 SHA-256 并自动重启，本地 \`config.json\` 配置 100% 保留
+
+          > 隐私说明：本仓库与 Release 不包含任何个人账号或密码。
+
+          SHA256: ${SHA}
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" AutoChat.exe AutoChat-Windows.zip --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" AutoChat.exe AutoChat-Windows.zip \
+              --title "${TAG}（作者：新一）" \
+              --notes-file release_notes.md
+          fi

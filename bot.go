@@ -1,0 +1,1343 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
+)
+
+type LogEntry struct {
+	Time    string `json:"time"`
+	Level   string `json:"level"` // info, ok, warn, error
+	Message string `json:"message"`
+}
+
+type AccountStatus struct {
+	Index   int    `json:"index"`
+	Account string `json:"account"`
+	State   string `json:"state"` // pending, running, done, error
+	Detail  string `json:"detail"`
+}
+
+type BotStatus struct {
+	State           string          `json:"state"`      // idle, running, waiting_verify, stopping, done, error
+	StateText       string          `json:"state_text"` // human readable Chinese state
+	CurrentAccount  string          `json:"current_account"`
+	AccountIndex    int             `json:"account_index"`
+	AccountTotal    int             `json:"account_total"`
+	SuccessCount    int             `json:"success_count"`
+	FailCount       int             `json:"fail_count"`
+	SentCount       int             `json:"sent_count"`
+	ActiveChat      string          `json:"active_chat"`
+	BrowserOpen     bool            `json:"browser_open"`
+	LastError       string          `json:"last_error"`
+	AccountStatuses []AccountStatus `json:"account_statuses"`
+}
+
+type Bot struct {
+	mu sync.Mutex
+
+	appDir          string
+	embeddedView    bool // true in GUI split-screen mode (runs headless Chrome streamed into left pane)
+	loggedInAccount string
+
+	Viewport *ViewportBridge
+
+	status BotStatus
+	logs   []LogEntry
+
+	allocCtx      context.Context
+	allocCancel   context.CancelFunc
+	browserCtx    context.Context
+	browserDone   context.CancelFunc
+	botProfileDir string
+
+	runCancel context.CancelFunc
+
+	subsMu sync.Mutex
+	subs   map[chan string]struct{}
+}
+
+func NewBot(appDir string, embeddedView bool) *Bot {
+	b := &Bot{
+		appDir:       appDir,
+		embeddedView: embeddedView,
+		status: BotStatus{
+			State:     "idle",
+			StateText: "就绪，等待启动",
+		},
+		logs: make([]LogEntry, 0, 250),
+		subs: make(map[chan string]struct{}),
+	}
+	b.Viewport = NewViewportBridge(b)
+	return b
+}
+
+func (b *Bot) Subscribe() chan string {
+	ch := make(chan string, 64)
+	b.subsMu.Lock()
+	b.subs[ch] = struct{}{}
+	b.subsMu.Unlock()
+	return ch
+}
+
+func (b *Bot) Unsubscribe(ch chan string) {
+	b.subsMu.Lock()
+	delete(b.subs, ch)
+	b.subsMu.Unlock()
+	close(ch)
+}
+
+func (b *Bot) broadcast(eventType string, payload any) {
+	raw, err := json.Marshal(map[string]any{
+		"type": eventType,
+		"data": payload,
+	})
+	if err != nil {
+		return
+	}
+	msg := string(raw)
+	b.subsMu.Lock()
+	for ch := range b.subs {
+		select {
+		case ch <- msg:
+		default:
+		}
+	}
+	b.subsMu.Unlock()
+}
+
+func (b *Bot) Log(level, format string, args ...any) {
+	entry := LogEntry{
+		Time:    time.Now().Format("15:04:05"),
+		Level:   level,
+		Message: fmt.Sprintf(format, args...),
+	}
+	b.mu.Lock()
+	b.logs = append(b.logs, entry)
+	if len(b.logs) > 400 {
+		b.logs = b.logs[len(b.logs)-400:]
+	}
+	b.mu.Unlock()
+
+	fmt.Printf("[%s] [%s] %s\n", entry.Time, strings.ToUpper(entry.Level), entry.Message)
+	b.broadcast("log", entry)
+}
+
+func (b *Bot) setStatus(fn func(*BotStatus)) {
+	b.mu.Lock()
+	fn(&b.status)
+	snap := b.cloneStatusLocked()
+	b.mu.Unlock()
+	b.broadcast("status", snap)
+}
+
+func (b *Bot) cloneStatusLocked() BotStatus {
+	cp := b.status
+	if len(b.status.AccountStatuses) > 0 {
+		cp.AccountStatuses = make([]AccountStatus, len(b.status.AccountStatuses))
+		copy(cp.AccountStatuses, b.status.AccountStatuses)
+	}
+	return cp
+}
+
+func (b *Bot) Snapshot() (BotStatus, []LogEntry) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	logsCopy := make([]LogEntry, len(b.logs))
+	copy(logsCopy, b.logs)
+	return b.cloneStatusLocked(), logsCopy
+}
+
+func (b *Bot) ClearLogs() {
+	b.mu.Lock()
+	b.logs = b.logs[:0]
+	b.mu.Unlock()
+	b.broadcast("clear_logs", nil)
+}
+
+// BootEmbeddedBrowser starts the visual Chrome engine on startup so the left pane
+// immediately displays https://web.jasyqm.com/home as soon as the user opens the software.
+func (b *Bot) BootEmbeddedBrowser(cfg Config) {
+	cfg.Normalize()
+	browserCtx, _, err := b.ensureBrowser(cfg, false)
+	if err != nil {
+		b.Log("error", "内置浏览器启动失败: %v", err)
+		return
+	}
+	b.Log("info", "内置可视化 Chrome 已就绪，正在打开 %s ...", cfg.URL)
+	ctx, cancel := context.WithTimeout(browserCtx, 30*time.Second)
+	err = chromedp.Do(ctx, chromedp.Navigate(cfg.URL))
+	cancel()
+	if err != nil {
+		b.Log("warn", "初始页面加载提示: %v", err)
+		return
+	}
+	b.Viewport.SetCurrentURL(cfg.URL)
+}
+
+func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
+	b.Stop()
+	cfg.Normalize()
+	browserCtx, _, err := b.ensureBrowser(cfg, true)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(browserCtx, 30*time.Second)
+	err = chromedp.Do(ctx, chromedp.Navigate(cfg.URL))
+	cancel()
+	if err == nil {
+		b.Viewport.SetCurrentURL(cfg.URL)
+	}
+	return err
+}
+
+func (b *Bot) Start(cfg Config) error {
+	cfg.Normalize()
+	accounts := ParseAccounts(cfg.AccountsText)
+	if len(accounts) == 0 {
+		return errors.New("请先在右侧工具栏粘贴至少一个账号密码（每行格式：账号 密码 或 账号----密码）")
+	}
+	if cfg.TargetMode == "group_id" && cfg.GroupID == "" {
+		return errors.New("请输入要发送的目标群号（例如 1231231），或切换到“收藏夹/会话名”模式")
+	}
+	if len(cfg.Messages) == 0 {
+		return errors.New("请先在右侧工具栏填写自定义内置文本")
+	}
+
+	b.mu.Lock()
+	if b.status.State == "running" || b.status.State == "waiting_verify" {
+		b.mu.Unlock()
+		return errors.New("任务正在运行中")
+	}
+	runCtx, runCancel := context.WithCancel(context.Background())
+	b.runCancel = runCancel
+
+	acctStatuses := make([]AccountStatus, len(accounts))
+	for i, a := range accounts {
+		acctStatuses[i] = AccountStatus{
+			Index:   i + 1,
+			Account: a.Account,
+			State:   "pending",
+			Detail:  "等待中",
+		}
+	}
+
+	b.status = BotStatus{
+		State:           "running",
+		StateText:       fmt.Sprintf("准备执行（共 %d 个账号）...", len(accounts)),
+		CurrentAccount:  "",
+		AccountIndex:    0,
+		AccountTotal:    len(accounts),
+		SuccessCount:    0,
+		FailCount:       0,
+		SentCount:       0,
+		ActiveChat:      "",
+		BrowserOpen:     b.browserCtx != nil,
+		LastError:       "",
+		AccountStatuses: acctStatuses,
+	}
+	snap := b.cloneStatusLocked()
+	b.mu.Unlock()
+	b.broadcast("status", snap)
+
+	go b.runBatchLoop(runCtx, cfg, accounts)
+	return nil
+}
+
+func (b *Bot) Stop() {
+	b.mu.Lock()
+	cancel := b.runCancel
+	if b.status.State == "running" || b.status.State == "waiting_verify" {
+		b.status.State = "stopping"
+		b.status.StateText = "正在停止..."
+	}
+	snap := b.cloneStatusLocked()
+	b.mu.Unlock()
+	b.broadcast("status", snap)
+
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (b *Bot) CloseBrowser() {
+	b.Stop()
+	b.mu.Lock()
+	b.closeBrowserLocked()
+	b.status.BrowserOpen = false
+	if b.status.State != "error" {
+		b.status.State = "idle"
+		b.status.StateText = "浏览器已关闭"
+	}
+	snap := b.cloneStatusLocked()
+	b.mu.Unlock()
+	b.broadcast("status", snap)
+	b.Log("info", "已关闭内置浏览器")
+}
+
+func (b *Bot) closeBrowserLocked() {
+	b.Viewport.DetachBrowser()
+	b.loggedInAccount = ""
+	if b.browserDone != nil {
+		b.browserDone()
+		b.browserDone = nil
+	}
+	if b.allocCancel != nil {
+		b.allocCancel()
+		b.allocCancel = nil
+	}
+	if b.botProfileDir != "" {
+		dir := b.botProfileDir
+		b.botProfileDir = ""
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			_ = os.RemoveAll(dir)
+		}()
+	}
+	b.browserCtx = nil
+	b.allocCtx = nil
+}
+
+func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, error) {
+	b.mu.Lock()
+	existing := b.browserCtx
+	b.mu.Unlock()
+
+	if existing != nil && !forceNew {
+		checkCtx, cancel := context.WithTimeout(existing, 3*time.Second)
+		_, err := chromedp.Run(checkCtx, chromedp.Evaluate[string](`location.href`))
+		cancel()
+		if err == nil {
+			return existing, true, nil
+		}
+	}
+
+	b.mu.Lock()
+	b.closeBrowserLocked()
+	b.mu.Unlock()
+
+	browserPath, err := FindBrowser(cfg.BrowserPath)
+	if err != nil {
+		return nil, false, err
+	}
+	b.Log("info", "内置 Chrome 引擎路径: %s", browserPath)
+
+	profileDir, err := os.MkdirTemp(GetProfileBaseDir(b.appDir), "chrome-*")
+	if err != nil {
+		profileDir, err = os.MkdirTemp("", "autochat-chrome-*")
+		if err != nil {
+			return nil, false, fmt.Errorf("创建浏览器临时配置目录失败: %w", err)
+		}
+	}
+
+	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(browserPath),
+		chromedp.UserDataDir(profileDir),
+		chromedp.Flag("headless", "new"),
+		chromedp.Flag("disable-gpu", true),
+		chromedp.Flag("no-sandbox", true),
+		chromedp.Flag("no-first-run", true),
+		chromedp.Flag("no-default-browser-check", true),
+		chromedp.Flag("disable-blink-features", "AutomationControlled"),
+		chromedp.WindowSize(1024, 780),
+	)
+
+	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
+	browserCtx, browserDone := chromedp.NewContext(allocCtx, chromedp.WithListener(b.Viewport.HandleCDPEvent))
+
+	if err := chromedp.Do(browserCtx); err != nil {
+		browserDone()
+		allocCancel()
+		_ = os.RemoveAll(profileDir)
+		return nil, false, fmt.Errorf("启动内置浏览器失败: %w", err)
+	}
+
+	b.mu.Lock()
+	b.allocCtx = allocCtx
+	b.allocCancel = allocCancel
+	b.browserCtx = browserCtx
+	b.browserDone = browserDone
+	b.botProfileDir = profileDir
+	b.status.BrowserOpen = true
+	snap := b.cloneStatusLocked()
+	b.mu.Unlock()
+	b.broadcast("status", snap)
+
+	b.Viewport.AttachBrowser(browserCtx)
+	return browserCtx, false, nil
+}
+
+func clearCookiesAction() chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		_, err := cdp.Call(ctx, t, network.ClearBrowserCookies, cdp.Empty{})
+		return err
+	})
+}
+
+func (b *Bot) updateAccountState(idx int, state, detail string) {
+	b.setStatus(func(s *BotStatus) {
+		if idx >= 0 && idx < len(s.AccountStatuses) {
+			s.AccountStatuses[idx].State = state
+			s.AccountStatuses[idx].Detail = detail
+		}
+	})
+}
+
+func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []AccountCred) {
+	defer func() {
+		b.mu.Lock()
+		b.runCancel = nil
+		b.mu.Unlock()
+	}()
+
+	abortCanceled := func() {
+		b.Log("warn", "任务已手动停止")
+		b.setStatus(func(s *BotStatus) {
+			s.State = "idle"
+			s.StateText = "已停止"
+		})
+	}
+
+	browserCtx, _, err := b.ensureBrowser(cfg, false)
+	if err != nil {
+		b.Log("error", "启动内置浏览器失败: %v", err)
+		b.setStatus(func(s *BotStatus) {
+			s.State = "error"
+			s.StateText = "浏览器启动失败"
+			s.LastError = err.Error()
+		})
+		return
+	}
+
+	b.Log("info", "开始批量自动执行：共 %d 个账号，目标模式：%s", len(accounts), map[string]string{
+		"group_id":  "指定群号 " + cfg.GroupID,
+		"chat_name": "会话「" + cfg.TargetChat + "」",
+	}[cfg.TargetMode])
+
+	for i, acc := range accounts {
+		if runCtx.Err() != nil {
+			abortCanceled()
+			return
+		}
+
+		b.Log("info", "========== 开始处理第 %d/%d 个账号：%s ==========", i+1, len(accounts), acc.Account)
+		b.setStatus(func(s *BotStatus) {
+			s.State = "running"
+			s.CurrentAccount = acc.Account
+			s.AccountIndex = i + 1
+			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：准备登录...", i+1, len(accounts), acc.Account)
+		})
+		b.updateAccountState(i, "running", "正在登录...")
+
+		sentForAccount, accErr := b.runSingleAccount(runCtx, browserCtx, cfg, acc, i, len(accounts))
+		if errors.Is(accErr, context.Canceled) || runCtx.Err() != nil {
+			b.updateAccountState(i, "pending", "已中止")
+			abortCanceled()
+			return
+		}
+
+		if accErr != nil {
+			b.Log("error", "[账号 %d/%d %s] 执行失败: %v", i+1, len(accounts), acc.Account, accErr)
+			b.updateAccountState(i, "error", accErr.Error())
+			b.setStatus(func(s *BotStatus) {
+				s.FailCount++
+				s.LastError = accErr.Error()
+			})
+			if !cfg.SkipOnError {
+				b.setStatus(func(s *BotStatus) {
+					s.State = "error"
+					s.StateText = fmt.Sprintf("账号 %s 出错已停止", acc.Account)
+				})
+				return
+			}
+			if i+1 < len(accounts) {
+				b.Log("warn", "已开启失败跳过，%.1f 秒后自动切换下一个账号...", cfg.AccountSwitchDelay)
+				if !sleepCtx(runCtx, time.Duration(cfg.AccountSwitchDelay*float64(time.Second))) {
+					abortCanceled()
+					return
+				}
+			}
+			continue
+		}
+
+		b.updateAccountState(i, "done", fmt.Sprintf("完成（发 %d 条）", sentForAccount))
+		b.setStatus(func(s *BotStatus) {
+			s.SuccessCount++
+		})
+		b.Log("ok", "[账号 %d/%d %s] 发送完成（共 %d 条）！", i+1, len(accounts), acc.Account, sentForAccount)
+
+		if i+1 < len(accounts) {
+			nextAcc := accounts[i+1].Account
+			b.setStatus(func(s *BotStatus) {
+				s.StateText = fmt.Sprintf("等待 %.1f 秒后自动切换下一个账号: %s", cfg.AccountSwitchDelay, nextAcc)
+			})
+			b.Log("info", "正在准备切换下一个账号 (%s)，等待 %.1f 秒...", nextAcc, cfg.AccountSwitchDelay)
+			if !sleepCtx(runCtx, time.Duration(cfg.AccountSwitchDelay*float64(time.Second))) {
+				abortCanceled()
+				return
+			}
+		}
+	}
+
+	b.setStatus(func(s *BotStatus) {
+		s.State = "done"
+		s.StateText = fmt.Sprintf("全部完成（成功 %d / 失败 %d · 共发 %d 条）", s.SuccessCount, s.FailCount, s.SentCount)
+	})
+	b.Log("ok", "🎉 全部 %d 个账号已执行完毕！", len(accounts))
+}
+
+func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, acc AccountCred, idx, total int) (int, error) {
+	stepCtx := func(timeout time.Duration) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithTimeout(browserCtx, timeout)
+		stopWatch := make(chan struct{})
+		go func() {
+			select {
+			case <-runCtx.Done():
+				cancel()
+			case <-stopWatch:
+			}
+		}()
+		return ctx, func() {
+			close(stopWatch)
+			cancel()
+		}
+	}
+
+	b.mu.Lock()
+	sameAccount := b.loggedInAccount == acc.Account
+	b.mu.Unlock()
+
+	needLogin := true
+	if sameAccount && !cfg.ForceRelogin && total == 1 {
+		ctx, cancel := stepCtx(4 * time.Second)
+		alreadyHome, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!(document.querySelector('#tioim-chat-list') || document.querySelector('.navbar'))`))
+		cancel()
+		if alreadyHome {
+			needLogin = false
+			b.Log("ok", "账号 %s 已在登录主页，直接复用当前会话", acc.Account)
+		}
+	}
+
+	if needLogin {
+		b.Log("info", "正在清空旧账号会话，切换到登录页...")
+		{
+			ctx, cancel := stepCtx(15 * time.Second)
+			_ = chromedp.Do(ctx, clearCookiesAction())
+			_ = chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](`try { localStorage.clear(); sessionStorage.clear(); } catch(e){}`))
+			cancel()
+		}
+		b.mu.Lock()
+		b.loggedInAccount = ""
+		b.mu.Unlock()
+
+		{
+			ctx, cancel := stepCtx(30 * time.Second)
+			err := chromedp.Do(ctx, chromedp.Navigate(cfg.URL))
+			cancel()
+			if err != nil {
+				return 0, fmt.Errorf("打开页面失败: %w", err)
+			}
+			b.Viewport.SetCurrentURL(cfg.URL)
+		}
+
+		// Ensure token removed on target origin after navigation as well
+		{
+			ctx, cancel := stepCtx(15 * time.Second)
+			_ = chromedp.Do(ctx,
+				chromedp.Evaluate[chromedp.Void](`try { localStorage.removeItem('tio_token'); sessionStorage.clear(); } catch(e){}`),
+				chromedp.Navigate(cfg.URL),
+			)
+			cancel()
+		}
+
+		pageState, err := b.waitPageState(runCtx, browserCtx, 25*time.Second)
+		if err != nil {
+			return 0, err
+		}
+
+		if pageState == "login" {
+			b.updateAccountState(idx, "running", "输入账号密码登录...")
+			if err := b.performLogin(runCtx, browserCtx, acc, cfg.RememberLogin); err != nil {
+				return 0, err
+			}
+		}
+
+		b.mu.Lock()
+		b.loggedInAccount = acc.Account
+		b.mu.Unlock()
+
+		if !sleepCtx(runCtx, 2000*time.Millisecond) {
+			return 0, context.Canceled
+		}
+	}
+
+	// Open target chat (Group ID via + -> 加好友/群 -> 查找 -> 查看, OR Favorites/Chat Name)
+	var activeChat string
+	var err error
+	if cfg.TargetMode == "group_id" {
+		b.updateAccountState(idx, "running", fmt.Sprintf("查找群号 %s...", cfg.GroupID))
+		b.setStatus(func(s *BotStatus) {
+			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：查找群号 %s...", idx+1, total, acc.Account, cfg.GroupID)
+		})
+		activeChat, err = b.openGroupByID(runCtx, browserCtx, cfg.GroupID)
+	} else {
+		b.updateAccountState(idx, "running", fmt.Sprintf("打开会话「%s」...", cfg.TargetChat))
+		b.setStatus(func(s *BotStatus) {
+			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：进入「%s」...", idx+1, total, acc.Account, cfg.TargetChat)
+		})
+		activeChat, err = b.openTargetChat(runCtx, browserCtx, cfg.TargetChat)
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	b.setStatus(func(s *BotStatus) { s.ActiveChat = activeChat })
+	b.Log("ok", "已进入聊天窗口: %s", activeChat)
+
+	if !sleepCtx(runCtx, 500*time.Millisecond) {
+		return 0, context.Canceled
+	}
+
+	b.updateAccountState(idx, "running", "粘贴内置文本并发送...")
+	b.setStatus(func(s *BotStatus) {
+		s.StateText = fmt.Sprintf("账号 %d/%d (%s)：正在发送自定义内置文本...", idx+1, total, acc.Account)
+	})
+
+	sentForAccount, err := b.sendMessagesLoop(runCtx, browserCtx, cfg, acc.Account)
+	if err != nil {
+		return sentForAccount, err
+	}
+	return sentForAccount, nil
+}
+
+func (b *Bot) waitPageState(runCtx, browserCtx context.Context, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
+		state, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(() => {
+			if (document.querySelector('#tioim-chat-list') || document.querySelector('.navbar')) return 'home';
+			if (document.querySelector('.user-form input[placeholder="请输入手机号或账号"]') || document.querySelector('.user-form input[type="password"]')) return 'login';
+			return 'loading';
+		})()`))
+		cancel()
+		if err == nil && (state == "home" || state == "login") {
+			return state, nil
+		}
+		if !sleepCtx(runCtx, 450*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
+	return "", errors.New("等待页面加载超时，请检查网络或目标网址是否正确")
+}
+
+func (b *Bot) performLogin(runCtx, browserCtx context.Context, acc AccountCred, remember bool) error {
+	b.Log("info", "已到达登录页，自动输入账号: %s", acc.Account)
+
+	{
+		ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
+		_ = chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](`(() => {
+			const tabs = document.querySelectorAll('#tab li');
+			for (const li of tabs) {
+				if ((li.innerText || '').includes('密码登录') && !li.classList.contains('form-tab-active')) {
+					li.click();
+				}
+			}
+		})()`))
+		cancel()
+	}
+
+	if !sleepCtx(runCtx, 250*time.Millisecond) {
+		return context.Canceled
+	}
+
+	accountSel := `.user-form input[placeholder="请输入手机号或账号"]`
+	passwordSel := `.user-form input[placeholder="请输入登录密码"]`
+
+	if err := b.fillVueInput(runCtx, browserCtx, accountSel, acc.Account); err != nil {
+		return fmt.Errorf("输入账号失败: %w", err)
+	}
+	b.Log("info", "已自动输入账号: %s", acc.Account)
+
+	if !sleepCtx(runCtx, 250*time.Millisecond) {
+		return context.Canceled
+	}
+
+	if err := b.fillVueInput(runCtx, browserCtx, passwordSel, acc.Password); err != nil {
+		return fmt.Errorf("输入密码失败: %w", err)
+	}
+	b.Log("info", "已自动输入密码")
+
+	if remember {
+		ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
+		_ = chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](`(() => {
+			const cb = document.querySelector('.user-form .el-checkbox');
+			if (cb && !cb.classList.contains('is-checked')) {
+				cb.click();
+			}
+		})()`))
+		cancel()
+	}
+
+	if !sleepCtx(runCtx, 300*time.Millisecond) {
+		return context.Canceled
+	}
+
+	b.Log("info", "正在点击登录按钮...")
+	{
+		ctx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+		err := chromedp.Do(ctx, chromedp.Click(chromedp.CSS(`.user-form button.primarybtn.bigbtn`)))
+		cancel()
+		if err != nil {
+			return fmt.Errorf("点击登录按钮失败: %w", err)
+		}
+	}
+
+	type loginPoll struct {
+		Home       bool   `json:"home"`
+		VerifyOpen bool   `json:"verify_open"`
+		ErrorMsg   string `json:"error_msg"`
+		Path       string `json:"path"`
+	}
+
+	deadline := time.Now().Add(90 * time.Second)
+	notifiedVerify := false
+	for time.Now().Before(deadline) {
+		if runCtx.Err() != nil {
+			return context.Canceled
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
+		res, err := chromedp.Run(ctx, chromedp.Evaluate[loginPoll](`(() => {
+			const home = !!(document.querySelector('#tioim-chat-list') || document.querySelector('.navbar'));
+			const vb = document.querySelector('.verifybox');
+			const verifyOpen = !!(vb && vb.offsetParent !== null);
+			let errText = '';
+			const botErr = document.querySelector('.bot-group span');
+			if (botErr && botErr.innerText.trim()) errText = botErr.innerText.trim();
+			const toast = document.querySelector('.vl-notify-msg, .vl-notify-content, .el-message--error .el-message__content, .el-message__content');
+			if (!errText && toast && toast.innerText.trim()) {
+				const t = toast.innerText.trim();
+				if (t.includes('错误') || t.includes('失败') || t.includes('不存在') || t.includes('密码') || t.includes('异常') || t.includes('禁用')) {
+					errText = t;
+				}
+			}
+			return { home, verify_open: verifyOpen, error_msg: errText, path: location.pathname };
+		})()`))
+		cancel()
+
+		if err == nil {
+			if res.Home {
+				b.Log("ok", "账号 %s 登录成功！", acc.Account)
+				return nil
+			}
+			if res.VerifyOpen && !notifiedVerify {
+				notifiedVerify = true
+				b.setStatus(func(s *BotStatus) {
+					s.State = "waiting_verify"
+					s.StateText = "请在左侧浏览器画面中手动完成安全验证..."
+				})
+				b.Log("warn", "检测到安全验证弹窗，请直接在左侧可视化浏览器中手动完成验证，完成后将自动继续...")
+			}
+			if res.ErrorMsg != "" {
+				return fmt.Errorf("网站提示登录失败: %s", res.ErrorMsg)
+			}
+		}
+
+		if !sleepCtx(runCtx, 400*time.Millisecond) {
+			return context.Canceled
+		}
+	}
+	return errors.New("等待登录完成超时，请检查账号密码是否正确")
+}
+
+func (b *Bot) fillVueInput(runCtx, browserCtx context.Context, selector, value string) error {
+	if runCtx.Err() != nil {
+		return context.Canceled
+	}
+	ctx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+	defer cancel()
+
+	clearJS := fmt.Sprintf(`(() => {
+		const el = document.querySelector(%q);
+		if (!el) return false;
+		el.focus();
+		const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+		setter.call(el, '');
+		el.dispatchEvent(new Event('input', { bubbles: true }));
+		return true;
+	})()`, selector)
+
+	found, err := chromedp.Run(ctx, chromedp.Evaluate[bool](clearJS))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("未找到输入框: %s", selector)
+	}
+
+	if err := chromedp.Do(ctx, chromedp.SendKeys(chromedp.CSS(selector), value)); err != nil {
+		return err
+	}
+
+	verifyJS := fmt.Sprintf(`((expected) => {
+		const el = document.querySelector(%q);
+		if (!el) return '';
+		if (el.value !== expected) {
+			const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+			setter.call(el, expected);
+			el.dispatchEvent(new Event('input', { bubbles: true }));
+			el.dispatchEvent(new Event('change', { bubbles: true }));
+		}
+		return el.value;
+	})(%q)`, selector, value)
+
+	actual, err := chromedp.Run(ctx, chromedp.Evaluate[string](verifyJS))
+	if err != nil {
+		return err
+	}
+	if actual != value {
+		return fmt.Errorf("输入框内容校验不一致")
+	}
+	return nil
+}
+
+// openGroupByID executes: Click "+" -> Click "加好友/群" -> Input groupID -> Click "查找" -> Click "查看" -> Wait for #chat-editor.
+func (b *Bot) openGroupByID(runCtx, browserCtx context.Context, groupID string) (string, error) {
+	b.Log("info", "开始按群号查找流程，目标群号: %s", groupID)
+
+	{
+		ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
+		_ = chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](`(() => {
+			const closeAdd = document.querySelector('.modelbody.addfriend .iconIMweb_cancel_cancel');
+			if (closeAdd) closeAdd.click();
+			const closeSearch = document.querySelector('.hide-search-icon');
+			if (closeSearch) closeSearch.click();
+		})()`))
+		cancel()
+	}
+	if !sleepCtx(runCtx, 250*time.Millisecond) {
+		return "", context.Canceled
+	}
+
+	b.Log("info", "正在点击页面「+」号按钮...")
+	{
+		ctx, cancel := context.WithTimeout(browserCtx, 8*time.Second)
+		clicked, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+			const plus = document.querySelector('.search-in i.iconIMweb_add.addicon') || document.querySelector('i.iconIMweb_add');
+			if (!plus) return false;
+			plus.click();
+			return true;
+		})()`))
+		cancel()
+		if err != nil || !clicked {
+			return "", errors.New("未找到界面上的「+」号按钮")
+		}
+	}
+
+	if !sleepCtx(runCtx, 400*time.Millisecond) {
+		return "", context.Canceled
+	}
+
+	b.Log("info", "正在点击「加好友/群」...")
+	{
+		ctx, cancel := context.WithTimeout(browserCtx, 8*time.Second)
+		clicked, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+			const items = Array.from(document.querySelectorAll('.search-in .more-oper li.more-item, .more-oper li.more-item'));
+			for (const li of items) {
+				const txt = (li.innerText || '').trim();
+				if (txt.includes('加好友/群') || txt.includes('添加好友/群') || li.querySelector('.iconIMweb_addfriends')) {
+					li.click();
+					return true;
+				}
+			}
+			return false;
+		})()`))
+		cancel()
+		if err != nil || !clicked {
+			return "", errors.New("点击「+」后未找到「加好友/群」菜单项")
+		}
+	}
+
+	inputSel := `.modelbody.addfriend input[placeholder="请输入手机号、账号、群号"]`
+	dialogReady := false
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+		ok, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf(`!!document.querySelector(%q)`, inputSel)))
+		cancel()
+		if ok {
+			dialogReady = true
+			break
+		}
+		if !sleepCtx(runCtx, 200*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
+	if !dialogReady {
+		inputSel = `.modelbody.addfriend .search-input input`
+		ctx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+		ok, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf(`!!document.querySelector(%q)`, inputSel)))
+		cancel()
+		if !ok {
+			return "", errors.New("未弹出「加好友/群」搜索窗口")
+		}
+	}
+
+	if err := b.fillVueInput(runCtx, browserCtx, inputSel, groupID); err != nil {
+		return "", fmt.Errorf("输入群号失败: %w", err)
+	}
+	b.Log("info", "已自动输入群号: %s", groupID)
+
+	if !sleepCtx(runCtx, 250*time.Millisecond) {
+		return "", context.Canceled
+	}
+
+	b.Log("info", "正在点击「查找」按钮...")
+	{
+		ctx, cancel := context.WithTimeout(browserCtx, 8*time.Second)
+		clicked, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+			const btn = document.querySelector('.modelbody.addfriend .user-search button.primarybtn');
+			if (!btn) return false;
+			btn.click();
+			return true;
+		})()`))
+		cancel()
+		if err != nil || !clicked {
+			return "", errors.New("未找到「查找」按钮")
+		}
+	}
+
+	type lookupRes struct {
+		Status   string `json:"status"`
+		Name     string `json:"name"`
+		BtnLabel string `json:"btn_label"`
+		Toast    string `json:"toast"`
+	}
+
+	searchDeadline := time.Now().Add(12 * time.Second)
+	for time.Now().Before(searchDeadline) {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
+		res, err := chromedp.Run(ctx, chromedp.Evaluate[lookupRes](`(() => {
+			const list = document.querySelector('#searchUserList');
+			const toastEl = document.querySelector('.vl-notify-msg, .vl-notify-content, .el-message__content');
+			const toast = toastEl ? (toastEl.innerText || '').trim() : '';
+			if (list && list.querySelector('.search-nouser')) {
+				return { status: 'not_found', name: '', btn_label: '', toast };
+			}
+			const rows = list ? Array.from(list.querySelectorAll('li.search-row')) : [];
+			if (rows.length > 0) {
+				for (const row of rows) {
+					const btn = row.querySelector('.apply-add');
+					const nickEl = row.querySelector('.search-nick');
+					const label = btn ? (btn.innerText || '').trim() : '';
+					const nick = nickEl ? (nickEl.innerText || '').trim() : '';
+					if (btn && label === '查看') {
+						btn.click();
+						return { status: 'clicked_view', name: nick, btn_label: label, toast };
+					}
+				}
+				const first = rows[0];
+				const btn = first.querySelector('.apply-add');
+				const nickEl = first.querySelector('.search-nick');
+				return {
+					status: 'other_action',
+					name: nickEl ? (nickEl.innerText || '').trim() : '',
+					btn_label: btn ? (btn.innerText || '').trim() : '',
+					toast
+				};
+			}
+			if (toast && (toast.includes('不存在') || toast.includes('失败') || toast.includes('错误') || toast.includes('没有找到') || toast.includes('异常'))) {
+				return { status: 'toast_err', name: '', btn_label: '', toast };
+			}
+			return { status: 'pending', name: '', btn_label: '', toast: '' };
+		})()`))
+		cancel()
+
+		if err == nil {
+			switch res.Status {
+			case "not_found":
+				return "", fmt.Errorf("未查找到群号 %s", groupID)
+			case "toast_err":
+				return "", fmt.Errorf("查找群号 %s 失败（%s）", groupID, res.Toast)
+			case "clicked_view":
+				b.Log("ok", "已查找到群聊「%s」并点击「查看」", res.Name)
+				if b.waitChatEditor(runCtx, browserCtx, 10*time.Second) {
+					active := b.readActiveChatName(browserCtx)
+					if active == "" {
+						active = res.Name
+					}
+					if active == "" {
+						active = "群 " + groupID
+					}
+					return active, nil
+				}
+				return "", fmt.Errorf("已点击「查看」，但聊天输入栏未打开（群号 %s）", groupID)
+			case "other_action":
+				return "", fmt.Errorf("群「%s」右侧为「%s」而非「查看」（该账号可能未加入此群）", res.Name, res.BtnLabel)
+			}
+		}
+
+		if !sleepCtx(runCtx, 200*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
+
+	return "", fmt.Errorf("查找群号 %s 超时", groupID)
+}
+
+func isFavoritesTarget(target string) bool {
+	t := strings.TrimSpace(target)
+	return t == "" || t == "收藏夹" || t == "我的收藏" || t == "收藏"
+}
+
+func (b *Bot) openTargetChat(runCtx, browserCtx context.Context, target string) (string, error) {
+	favMode := isFavoritesTarget(target)
+	b.Log("info", "正在查找目标会话: %s", target)
+
+	{
+		js := fmt.Sprintf(`((target, favMode) => {
+			const cols = Array.from(document.querySelectorAll('#tioim-chat-list .chat-col'));
+			const getName = (el) => {
+				const n = el.querySelector('.chat-name');
+				return n ? (n.innerText || n.textContent || '').trim() : '';
+			};
+			for (const col of cols) {
+				const name = getName(col);
+				if (name === target || (favMode && (name === '我的收藏' || name === '收藏夹'))) {
+					col.click();
+					return name;
+				}
+			}
+			for (const col of cols) {
+				const name = getName(col);
+				if ((target && name.includes(target)) || (favMode && name.includes('收藏'))) {
+					col.click();
+					return name;
+				}
+			}
+			return '';
+		})(%q, %t)`, target, favMode)
+
+		ctx, cancel := context.WithTimeout(browserCtx, 6*time.Second)
+		matchedName, _ := chromedp.Run(ctx, chromedp.Evaluate[string](js))
+		cancel()
+
+		if matchedName != "" {
+			b.Log("info", "在会话列表中找到并点击了「%s」", matchedName)
+			if b.waitChatEditor(runCtx, browserCtx, 8*time.Second) {
+				return matchedName, nil
+			}
+		}
+	}
+
+	if favMode {
+		b.Log("info", "正在通过左上角头像 ->「发消息」打开我的收藏会话...")
+		ctx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+		avatarClicked, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+			const av = document.querySelector('.navbar .nav-top .user-avatar') || document.querySelector('.navbar .nav-top .el-image');
+			if (!av) return false;
+			av.click();
+			return true;
+		})()`))
+		cancel()
+
+		if avatarClicked {
+			if !sleepCtx(runCtx, 700*time.Millisecond) {
+				return "", context.Canceled
+			}
+			ctx2, cancel2 := context.WithTimeout(browserCtx, 8*time.Second)
+			sendBtnClicked, _ := chromedp.Run(ctx2, chromedp.Evaluate[bool](`(() => {
+				const btns = Array.from(document.querySelectorAll('.info-group-btn button'));
+				for (const btn of btns) {
+					if ((btn.innerText || '').includes('发消息')) {
+						btn.click();
+						return true;
+					}
+				}
+				return false;
+			})()`))
+			cancel2()
+
+			if sendBtnClicked && b.waitChatEditor(runCtx, browserCtx, 10*time.Second) {
+				name := b.readActiveChatName(browserCtx)
+				if name == "" {
+					name = "我的收藏"
+				}
+				return name, nil
+			}
+		}
+	}
+
+	b.Log("info", "尝试通过搜索栏查找会话「%s」...", target)
+	{
+		searchTerm := target
+		if favMode {
+			searchTerm = "我的收藏"
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 8*time.Second)
+		opened, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+			const inp = document.querySelector('.search-ipt input[readonly]') || document.querySelector('.search-ipt input');
+			if (!inp) return false;
+			inp.click();
+			return true;
+		})()`))
+		cancel()
+
+		if opened {
+			if !sleepCtx(runCtx, 450*time.Millisecond) {
+				return "", context.Canceled
+			}
+			_ = b.fillVueInput(runCtx, browserCtx, `#list-search`, searchTerm)
+			if !sleepCtx(runCtx, 1100*time.Millisecond) {
+				return "", context.Canceled
+			}
+
+			ctx2, cancel2 := context.WithTimeout(browserCtx, 6*time.Second)
+			clickedName, _ := chromedp.Run(ctx2, chromedp.Evaluate[string](fmt.Sprintf(`((term) => {
+				const rows = Array.from(document.querySelectorAll('#search-mail-list li.trans-row'));
+				for (const row of rows) {
+					const n = row.querySelector('.row-name');
+					const text = n ? (n.innerText || '').trim() : '';
+					if (text === term || text.includes(term)) {
+						row.click();
+						return text;
+					}
+				}
+				if (rows.length > 0) {
+					const n = rows[0].querySelector('.row-name');
+					const text = n ? (n.innerText || '').trim() : term;
+					rows[0].click();
+					return text;
+				}
+				return '';
+			})(%q)`, searchTerm)))
+			cancel2()
+
+			if clickedName != "" && b.waitChatEditor(runCtx, browserCtx, 8*time.Second) {
+				return clickedName, nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("未能打开目标会话「%s」", target)
+}
+
+func (b *Bot) waitChatEditor(runCtx, browserCtx context.Context, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if runCtx.Err() != nil {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+		ready, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+			const ed = document.querySelector('#chat-editor');
+			return !!(ed && ed.offsetParent !== null);
+		})()`))
+		cancel()
+		if err == nil && ready {
+			return true
+		}
+		if !sleepCtx(runCtx, 250*time.Millisecond) {
+			return false
+		}
+	}
+	return false
+}
+
+func (b *Bot) readActiveChatName(browserCtx context.Context) string {
+	ctx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+	defer cancel()
+	name, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`(() => {
+		const active = document.querySelector('#tioim-chat-list .chat-col.active .chat-name');
+		if (active && active.innerText.trim()) return active.innerText.trim();
+		const hdr = document.querySelector('.chat-top .chat-name, .msg-top .chat-name, .chat-header .name');
+		if (hdr && hdr.innerText.trim()) return hdr.innerText.trim();
+		return '';
+	})()`))
+	return name
+}
+
+func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, accountName string) (int, error) {
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	sent := 0
+	idx := 0
+
+	for {
+		if runCtx.Err() != nil {
+			return sent, context.Canceled
+		}
+
+		var rawMsg string
+		switch cfg.SendMode {
+		case "once":
+			if idx >= len(cfg.Messages) {
+				return sent, nil
+			}
+			rawMsg = cfg.Messages[idx]
+			idx++
+		case "loop":
+			rawMsg = cfg.Messages[idx%len(cfg.Messages)]
+			idx++
+		case "random":
+			rawMsg = cfg.Messages[rng.Intn(len(cfg.Messages))]
+		}
+
+		msg := strings.ReplaceAll(rawMsg, "{time}", time.Now().Format("15:04:05"))
+		msg = strings.ReplaceAll(msg, "{index}", fmt.Sprintf("%d", sent+1))
+		msg = strings.ReplaceAll(msg, "{account}", accountName)
+
+		if err := b.sendSingleMessage(runCtx, browserCtx, msg); err != nil {
+			return sent, err
+		}
+
+		sent++
+		b.setStatus(func(s *BotStatus) { s.SentCount++ })
+		preview := strings.ReplaceAll(msg, "\n", " ↵ ")
+		b.Log("ok", "[%s 已粘贴发送 #%d] %s", accountName, sent, preview)
+
+		if cfg.SendMode == "once" && idx >= len(cfg.Messages) {
+			return sent, nil
+		}
+		if cfg.MaxCount > 0 && sent >= cfg.MaxCount {
+			b.Log("info", "当前账号已达单号发送条数上限 (%d 条)", cfg.MaxCount)
+			return sent, nil
+		}
+
+		delaySec := cfg.IntervalMin
+		if cfg.IntervalMax > cfg.IntervalMin {
+			delaySec = cfg.IntervalMin + rng.Float64()*(cfg.IntervalMax-cfg.IntervalMin)
+		}
+		b.Log("info", "等待 %.1f 秒后发送下一条...", delaySec)
+		if !sleepCtx(runCtx, time.Duration(delaySec*float64(time.Second))) {
+			return sent, context.Canceled
+		}
+	}
+}
+
+func (b *Bot) sendSingleMessage(runCtx, browserCtx context.Context, msg string) error {
+	type stepRes struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	type checkRes struct {
+		Remaining string `json:"remaining"`
+		Toast     string `json:"toast"`
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		if runCtx.Err() != nil {
+			return context.Canceled
+		}
+
+		// Step 1: Visibly paste built-in text into #chat-editor so user sees it appear in the left Chrome browser
+		ctxPaste, cancelPaste := context.WithTimeout(browserCtx, 10*time.Second)
+		pasteRes, err := chromedp.Run(ctxPaste, chromedp.Evaluate[stepRes](fmt.Sprintf(`((text) => {
+			const ed = document.querySelector('#chat-editor');
+			if (!ed || ed.offsetParent === null) {
+				return { ok: false, reason: '聊天输入框不可见，请确认会话已打开' };
+			}
+			ed.focus();
+			ed.innerHTML = '';
+			const lines = text.split(/\r?\n/);
+			lines.forEach((line, i) => {
+				if (i > 0) ed.appendChild(document.createElement('br'));
+				ed.appendChild(document.createTextNode(line));
+			});
+			ed.dispatchEvent(new Event('input', { bubbles: true }));
+			return { ok: true, reason: '' };
+		})(%q)`, msg)))
+		cancelPaste()
+
+		if err != nil {
+			return fmt.Errorf("粘贴文本异常: %w", err)
+		}
+		if !pasteRes.OK {
+			return errors.New(pasteRes.Reason)
+		}
+
+		// Short visible beat so the user clearly sees the custom text pasted in the left browser before Send
+		if !sleepCtx(runCtx, 280*time.Millisecond) {
+			return context.Canceled
+		}
+
+		// Step 2: Click Send button
+		ctxSend, cancelSend := context.WithTimeout(browserCtx, 10*time.Second)
+		sendRes, err := chromedp.Run(ctxSend, chromedp.Evaluate[stepRes](`(() => {
+			const btn = document.querySelector('.chat-send-bot button.primarybtn');
+			if (!btn) {
+				return { ok: false, reason: '未找到发送按钮' };
+			}
+			btn.click();
+			return { ok: true, reason: '' };
+		})()`))
+		cancelSend()
+
+		if err != nil {
+			return fmt.Errorf("点击发送按钮异常: %w", err)
+		}
+		if !sendRes.OK {
+			return errors.New(sendRes.Reason)
+		}
+
+		if !sleepCtx(runCtx, 500*time.Millisecond) {
+			return context.Canceled
+		}
+
+		ctx2, cancel2 := context.WithTimeout(browserCtx, 5*time.Second)
+		check, _ := chromedp.Run(ctx2, chromedp.Evaluate[checkRes](`(() => {
+			const ed = document.querySelector('#chat-editor');
+			const toast = document.querySelector('.vl-notify-msg, .vl-notify-content, .el-message__content');
+			return {
+				remaining: ed ? (ed.innerText || '').trim() : '',
+				toast: toast ? (toast.innerText || '').trim() : ''
+			};
+		})()`))
+		cancel2()
+
+		if strings.Contains(check.Toast, "太快") {
+			b.Log("warn", "触发发言频率提示（%s），暂停 3 秒后重试...", check.Toast)
+			if !sleepCtx(runCtx, 3*time.Second) {
+				return context.Canceled
+			}
+			continue
+		}
+		if check.Remaining == "" {
+			return nil
+		}
+		b.Log("warn", "输入框未清空，准备重试发送...")
+		if !sleepCtx(runCtx, 700*time.Millisecond) {
+			return context.Canceled
+		}
+	}
+	return errors.New("消息发送后输入框未清空，请检查网络或页面状态")
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}

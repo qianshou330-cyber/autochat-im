@@ -1,0 +1,9 @@
+config.json
+*.exe
+*.zip
+*.old
+*.new
+autochat-linux
+bot_profile/
+ui_profile/
+release_notes.md
