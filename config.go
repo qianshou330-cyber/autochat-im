@@ -36,8 +36,11 @@ type Config struct {
 	AvatarCollectPage   int      `json:"avatar_collect_page"`   // next pagination offset for manual avatar collection
 	UsedAvatarHashes    []string `json:"used_avatar_hashes"`    // SHA-256 short hashes of already-used avatars (never reused)
 	AutoChangeNick      bool     `json:"auto_change_nick"`      // auto-rename account from NickPoolText before joining group
-	NickPoolText        string   `json:"nick_pool_text"`        // manually pasted referrer nickname pool
-	NickCursor          int      `json:"nick_cursor"`           // next nickname index in rotation
+	NickPoolText        string   `json:"nick_pool_text"`        // manually pasted referrer nickname pool (cycles automatically)
+	NickCursor          int      `json:"nick_cursor"`           // next referrer nickname index in cycling rotation
+	AutoReplaceNewbie   bool     `json:"auto_replace_newbie"`   // auto-replace newbie/partner nickname in message text from NewbieNickPoolText
+	NewbieNickPoolText  string   `json:"newbie_nick_pool_text"` // manually pasted newbie nickname pool (cycles automatically)
+	NewbieNickCursor    int      `json:"newbie_nick_cursor"`    // next newbie nickname index in cycling rotation
 	SplitByLine         bool     `json:"split_by_line"`         // false = paste whole text; true = send line by line
 	Messages            []string `json:"messages"`              // computed list of messages per account
 	SendMode            string   `json:"send_mode"`             // "once", "loop", "random"
@@ -77,6 +80,9 @@ func DefaultConfig() Config {
 		AutoChangeNick:      true,
 		NickPoolText:        "",
 		NickCursor:          0,
+		AutoReplaceNewbie:   true,
+		NewbieNickPoolText:  "",
+		NewbieNickCursor:    0,
 		SplitByLine:         false,
 		Messages:            []string{defaultText},
 		SendMode:            "once",
@@ -162,6 +168,9 @@ func (c *Config) Normalize() {
 	if c.NickCursor < 0 {
 		c.NickCursor = 0
 	}
+	if c.NewbieNickCursor < 0 {
+		c.NewbieNickCursor = 0
+	}
 	if c.SendMode != "once" && c.SendMode != "loop" && c.SendMode != "random" {
 		c.SendMode = "once"
 	}
@@ -205,11 +214,12 @@ func (c *Config) BuildMessageList() []string {
 var (
 	labeledPairRe  = regexp.MustCompile(`(?i)(?:账号|帐号|用户名?|user(?:name)?|account)\s*[:：=]\s*(\S+)\s+(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*(\S+)`)
 	multiSepRe     = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
-	referrerLineRe = regexp.MustCompile(`(?m)(推荐人\s*[:：]\s*)([^\r\n]*)`)
+	referrerLineRe = regexp.MustCompile(`(?m)(^|[^被])(推荐人(?:昵称)?\s*[:：]\s*)([^\r\n]*)`)
+	newbieLineRe   = regexp.MustCompile(`(?m)((?:新伙伴|新人(?:昵称)?|新成员|新朋友|新同学|新会员|新用户|新同事|新加入|新进群|被推荐人|受邀人|伙伴)\s*[:：]\s*)([^\r\n]*)`)
 	nickSplitRe    = regexp.MustCompile(`[,，、;；|\t]+`)
 )
 
-// ParseNickPool parses manually pasted referrer nicknames (one per line or comma/semicolon/顿号 separated).
+// ParseNickPool parses manually pasted nicknames (one per line or comma/semicolon/顿号 separated).
 func ParseNickPool(raw string) []string {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(lines))
@@ -227,6 +237,35 @@ func ParseNickPool(raw string) []string {
 		}
 	}
 	return out
+}
+
+// PickCyclingNick returns the next nickname from pool at cursor and advances cursor cyclically
+// (wrapping back to 0 once the end of the pool is reached).
+func PickCyclingNick(pool []string, cursor int) (nick string, usedIdx int, nextCursor int, wrapped bool) {
+	if len(pool) == 0 {
+		return "", 0, 0, false
+	}
+	if cursor < 0 {
+		cursor = 0
+	}
+	usedIdx = cursor % len(pool)
+	nextCursor = (usedIdx + 1) % len(pool)
+	wrapped = nextCursor == 0
+	return strings.TrimSpace(pool[usedIdx]), usedIdx, nextCursor, wrapped
+}
+
+// HasNewbieField reports whether raw message text contains a recognizable newbie/partner field
+// (such as "新伙伴：杜", "新人：xxx", "新成员：xxx", or "{新人}" / "{新伙伴}" / "{newbie}").
+func HasNewbieField(raw string) bool {
+	if newbieLineRe.MatchString(raw) {
+		return true
+	}
+	for _, tok := range []string{"{newbie}", "{新人}", "{新伙伴}", "{新人昵称}"} {
+		if strings.Contains(raw, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 // ExtractAvatarKeyword extracts the search keyword from either plain text (e.g. "头像")
@@ -250,10 +289,16 @@ func ExtractAvatarKeyword(input string) string {
 	return s
 }
 
-// RenderMessageTemplate applies dynamic placeholders ({nick}, {昵称}, {time}, {account}, {index})
+// RenderMessageTemplate applies dynamic placeholders ({nick}, {昵称}, {推荐人}, {time}, {account}, {index})
 // and, when autoReplaceReferrer is enabled, automatically replaces the name after "推荐人：" / "推荐人:"
 // with the currently logged-in account's collected nickname.
 func RenderMessageTemplate(raw, account, nick, nowTime string, index int, autoReplaceReferrer bool) string {
+	return RenderMessageTemplateWithNewbie(raw, account, nick, "", nowTime, index, autoReplaceReferrer, false)
+}
+
+// RenderMessageTemplateWithNewbie applies both referrer nickname replacement ("推荐人：...")
+// and newbie/partner nickname replacement ("新伙伴：..." / "新人：..." / "{新人}" / "{新伙伴}" / "{newbie}").
+func RenderMessageTemplateWithNewbie(raw, account, nick, newbieNick, nowTime string, index int, autoReplaceReferrer, autoReplaceNewbie bool) string {
 	effectiveNick := strings.TrimSpace(nick)
 	if effectiveNick == "" {
 		effectiveNick = account
@@ -262,14 +307,35 @@ func RenderMessageTemplate(raw, account, nick, nowTime string, index int, autoRe
 	if autoReplaceReferrer && effectiveNick != "" {
 		msg = referrerLineRe.ReplaceAllStringFunc(msg, func(match string) string {
 			sub := referrerLineRe.FindStringSubmatch(match)
-			if len(sub) < 2 {
+			if len(sub) < 4 {
 				return match
 			}
-			return sub[1] + effectiveNick
+			if strings.Contains(sub[3], "{") && strings.Contains(sub[3], "}") {
+				return match
+			}
+			return sub[1] + sub[2] + effectiveNick
 		})
+	}
+	trimmedNewbie := strings.TrimSpace(newbieNick)
+	if autoReplaceNewbie && trimmedNewbie != "" {
+		msg = newbieLineRe.ReplaceAllStringFunc(msg, func(match string) string {
+			sub := newbieLineRe.FindStringSubmatch(match)
+			if len(sub) < 3 {
+				return match
+			}
+			if strings.Contains(sub[2], "{") && strings.Contains(sub[2], "}") {
+				return match
+			}
+			return sub[1] + trimmedNewbie
+		})
+		msg = strings.ReplaceAll(msg, "{newbie}", trimmedNewbie)
+		msg = strings.ReplaceAll(msg, "{新人}", trimmedNewbie)
+		msg = strings.ReplaceAll(msg, "{新伙伴}", trimmedNewbie)
+		msg = strings.ReplaceAll(msg, "{新人昵称}", trimmedNewbie)
 	}
 	msg = strings.ReplaceAll(msg, "{nick}", effectiveNick)
 	msg = strings.ReplaceAll(msg, "{昵称}", effectiveNick)
+	msg = strings.ReplaceAll(msg, "{推荐人}", effectiveNick)
 	msg = strings.ReplaceAll(msg, "{time}", nowTime)
 	msg = strings.ReplaceAll(msg, "{index}", strconv.Itoa(index))
 	msg = strings.ReplaceAll(msg, "{account}", account)

@@ -58,9 +58,10 @@ type Bot struct {
 	loggedInAccount   string
 	avatarCursor      int
 	nickCursor        int
+	newbieNickCursor  int
 	usedAvatarHashes  []string
 	onCursorsUpdate   func(avatarCursor, nickCursor int)
-	onStatePersist    func(avatarCursor, nickCursor int, usedAvatarHashes []string)
+	onStatePersist    func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string)
 	randPercent       func() int
 
 	Viewport *ViewportBridge
@@ -102,7 +103,7 @@ func (b *Bot) SetCursorsCallback(fn func(avatarCursor, nickCursor int)) {
 	b.mu.Unlock()
 }
 
-func (b *Bot) SetStatePersistCallback(fn func(avatarCursor, nickCursor int, usedAvatarHashes []string)) {
+func (b *Bot) SetStatePersistCallback(fn func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string)) {
 	b.mu.Lock()
 	b.onStatePersist = fn
 	b.mu.Unlock()
@@ -111,6 +112,15 @@ func (b *Bot) SetStatePersistCallback(fn func(avatarCursor, nickCursor int, used
 func (b *Bot) ResetAvatarState(cursor int, usedHashes []string) {
 	b.mu.Lock()
 	b.avatarCursor = cursor
+	b.usedAvatarHashes = append([]string(nil), usedHashes...)
+	b.mu.Unlock()
+}
+
+func (b *Bot) SyncPersistedState(avatarCursor, nickCursor, newbieNickCursor int, usedHashes []string) {
+	b.mu.Lock()
+	b.avatarCursor = avatarCursor
+	b.nickCursor = nickCursor
+	b.newbieNickCursor = newbieNickCursor
 	b.usedAvatarHashes = append([]string(nil), usedHashes...)
 	b.mu.Unlock()
 }
@@ -519,6 +529,7 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 	b.mu.Lock()
 	b.avatarCursor = cfg.AvatarCursor
 	b.nickCursor = cfg.NickCursor
+	b.newbieNickCursor = cfg.NewbieNickCursor
 	b.usedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
 	b.mu.Unlock()
 
@@ -794,7 +805,7 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 
 func (b *Bot) notifyCursors() {
 	b.mu.Lock()
-	ac, nc := b.avatarCursor, b.nickCursor
+	ac, nc, nnc := b.avatarCursor, b.nickCursor, b.newbieNickCursor
 	usedCopy := append([]string(nil), b.usedAvatarHashes...)
 	cb := b.onCursorsUpdate
 	persistCb := b.onStatePersist
@@ -803,8 +814,13 @@ func (b *Bot) notifyCursors() {
 		cb(ac, nc)
 	}
 	if persistCb != nil {
-		persistCb(ac, nc, usedCopy)
+		persistCb(ac, nc, nnc, usedCopy)
 	}
+	b.broadcast("cursors_update", map[string]any{
+		"avatar_cursor":      ac,
+		"nick_cursor":        nc,
+		"newbie_nick_cursor": nnc,
+	})
 }
 
 func (b *Bot) markAvatarHashesUsed(hashes ...string) []string {
@@ -889,14 +905,11 @@ func (b *Bot) autoApplyNickBeforeChat(runCtx, browserCtx context.Context, nicks 
 	b.mu.Lock()
 	cur := b.nickCursor
 	b.mu.Unlock()
-	if cur < 0 {
-		cur = 0
-	}
-	targetNick := strings.TrimSpace(nicks[cur%len(nicks)])
+
+	targetNick, usedIdx, nextCursor, wrapped := PickCyclingNick(nicks, cur)
 	if targetNick == "" {
 		return "", nil
 	}
-	nextCursor := (cur + 1) % len(nicks)
 
 	var updateErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -918,7 +931,11 @@ func (b *Bot) autoApplyNickBeforeChat(runCtx, browserCtx context.Context, nicks 
 	b.nickCursor = nextCursor
 	b.mu.Unlock()
 	b.notifyCursors()
-	b.Log("ok", "已从推荐人昵称库自动修改昵称为: %s", targetNick)
+	if wrapped {
+		b.Log("ok", "已从推荐人昵称库自动修改昵称为: %s（第 %d/%d 个，本轮已用完，下次自动从第 1 个循环）", targetNick, usedIdx+1, len(nicks))
+	} else {
+		b.Log("ok", "已从推荐人昵称库自动修改昵称为: %s（第 %d/%d 个，自动循环）", targetNick, usedIdx+1, len(nicks))
+	}
 	if !sleepCtx(runCtx, 350*time.Millisecond) {
 		return targetNick, context.Canceled
 	}
@@ -1992,6 +2009,8 @@ func (b *Bot) readActiveChatName(browserCtx context.Context) string {
 
 func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, accountName, accountNick string) (int, error) {
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	referrerPool := ParseNickPool(cfg.NickPoolText)
+	newbiePool := ParseNickPool(cfg.NewbieNickPoolText)
 	sent := 0
 	idx := 0
 
@@ -2001,24 +2020,78 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 		}
 
 		var rawMsg string
+		msgSlot := 0
 		switch cfg.SendMode {
 		case "once":
 			if idx >= len(cfg.Messages) {
 				return sent, nil
 			}
+			msgSlot = idx
 			rawMsg = cfg.Messages[idx]
 			idx++
 		case "loop":
-			rawMsg = cfg.Messages[idx%len(cfg.Messages)]
+			msgSlot = idx % len(cfg.Messages)
+			rawMsg = cfg.Messages[msgSlot]
 			idx++
 		case "random":
-			rawMsg = cfg.Messages[rng.Intn(len(cfg.Messages))]
+			msgSlot = rng.Intn(len(cfg.Messages))
+			rawMsg = cfg.Messages[msgSlot]
 		}
 
-		msg := RenderMessageTemplate(rawMsg, accountName, accountNick, time.Now().Format("15:04:05"), sent+1, cfg.AutoReplaceReferrer)
+		// In loop/random mode, on subsequent logical rounds (sent > 0), also cycle the referrer
+		// nickname from NickPoolText and rename the account before sending the next message.
+		if sent > 0 && (cfg.SendMode == "loop" || cfg.SendMode == "random") && cfg.AutoChangeNick && len(referrerPool) > 0 {
+			if !cfg.SplitByLine || msgSlot == 0 {
+				if newNick, err := b.autoApplyNickBeforeChat(runCtx, browserCtx, referrerPool); err != nil {
+					if errors.Is(err, context.Canceled) {
+						return sent, context.Canceled
+					}
+					b.Log("warn", "循环修改推荐人昵称提示: %v（沿用当前昵称）", err)
+				} else if newNick != "" {
+					accountNick = newNick
+					b.setStatus(func(s *BotStatus) { s.CurrentNick = accountNick })
+				}
+			}
+		}
+
+		var newbieNick string
+		var newbieUsedIdx, newbieNextCur int
+		var newbieWrapped, usedNewbiePool bool
+		if cfg.AutoReplaceNewbie && len(newbiePool) > 0 && HasNewbieField(rawMsg) {
+			b.mu.Lock()
+			ncur := b.newbieNickCursor
+			b.mu.Unlock()
+			newbieNick, newbieUsedIdx, newbieNextCur, newbieWrapped = PickCyclingNick(newbiePool, ncur)
+			if newbieNick != "" {
+				usedNewbiePool = true
+			}
+		}
+
+		msg := RenderMessageTemplateWithNewbie(
+			rawMsg,
+			accountName,
+			accountNick,
+			newbieNick,
+			time.Now().Format("15:04:05"),
+			sent+1,
+			cfg.AutoReplaceReferrer,
+			cfg.AutoReplaceNewbie && usedNewbiePool,
+		)
 
 		if err := b.sendSingleMessage(runCtx, browserCtx, msg); err != nil {
 			return sent, err
+		}
+
+		if usedNewbiePool {
+			b.mu.Lock()
+			b.newbieNickCursor = newbieNextCur
+			b.mu.Unlock()
+			b.notifyCursors()
+			if newbieWrapped {
+				b.Log("info", "已从新人昵称库调取新人昵称: %s（第 %d/%d 个，本轮已用完，下次自动从第 1 个循环）", newbieNick, newbieUsedIdx+1, len(newbiePool))
+			} else {
+				b.Log("info", "已从新人昵称库调取新人昵称: %s（第 %d/%d 个，自动循环）", newbieNick, newbieUsedIdx+1, len(newbiePool))
+			}
 		}
 
 		sent++

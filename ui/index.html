@@ -629,10 +629,19 @@
       font-size: 11px;
       color: #64748b;
     }
-    #nick_pool_text {
+    #nick_pool_text, #newbie_nick_pool_text {
       min-height: 60px;
       font-size: 12px;
     }
+    .nick-footer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .nick-footer-row .hint { margin: 0; flex: 1; }
+    .nick-footer-row .btn { flex: 0 0 auto; padding: 2px 7px; font-size: 11px; }
 
     details.adv-card summary {
       cursor: pointer;
@@ -812,7 +821,7 @@
           <span class="mini-badge">自动采集昵称并粘贴发送</span>
         </div>
         <div class="field">
-          <textarea id="message_text" placeholder="👤 推荐人：鱼&#10;👤 新伙伴：杜&#10;（发言时自动将「推荐人：...」替换为当前登录账号的真实昵称）"></textarea>
+          <textarea id="message_text" placeholder="👤 推荐人：鱼&#10;👤 新伙伴：杜&#10;（发言时自动替换「推荐人：...」与「新伙伴/新人：...」并粘贴发送）"></textarea>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;">
           <label class="check-item" style="color:#1d4ed8;font-weight:600;">
@@ -824,7 +833,7 @@
               <input type="checkbox" id="split_by_line" />
               按每行拆成多条发送
             </label>
-            <span class="hint" style="margin:0;">变量：<code>{nick}</code> <code>{time}</code> <code>{account}</code></span>
+            <span class="hint" style="margin:0;">变量：<code>{nick}</code> <code>{新人}</code> <code>{time}</code></span>
           </div>
         </div>
       </div>
@@ -878,22 +887,47 @@
         <div id="acctQueue" class="acct-queue"></div>
       </div>
 
-      <!-- 3.5. Referrer Nickname Pool (Auto-Rename before joining group) -->
+      <!-- 3.5. Referrer Nickname Pool (Auto-Rename & Auto-Cycle) -->
       <div class="card">
         <div class="card-title">
-          <span>🏷️ 推荐人昵称库（进群前自动改昵称）</span>
-          <span id="nickCountBadge" class="mini-badge">已识别 0 个昵称</span>
+          <span>🏷️ 推荐人昵称库（自动改昵称 · 循环）</span>
+          <span id="nickCountBadge" class="mini-badge">共 0 个</span>
         </div>
         <div style="margin-bottom:6px;">
           <label class="check-item" style="color:#1d4ed8;font-weight:600;">
             <input type="checkbox" id="auto_change_nick" checked />
-            进群发言前自动调用昵称库修改当前账号昵称
+            自动从推荐人昵称库改昵称（改完一轮自动从头循环）
           </label>
         </div>
         <div class="field" style="margin-bottom:0;">
           <textarea id="nick_pool_text" oninput="updateNickCount()"
             placeholder="每行粘贴一个推荐人名字（也可用逗号/顿号隔开），例如：&#10;林深&#10;阿鱼&#10;清风&#10;留空则保持账号原昵称不变"></textarea>
-          <div class="hint">按顺序自动轮流调用修改昵称，修改后发言时会自动同步替换「推荐人：...」。</div>
+          <div class="nick-footer-row">
+            <span class="hint">按顺序自动改账号昵称并同步替换「推荐人：...」，用完自动循环。</span>
+            <button class="btn btn-outline btn-sm" type="button" onclick="resetNickCycle('referrer')" title="将推荐人昵称库循环进度重置到第 1 个">从第1个开始</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3.55. Newbie Nickname Pool (Auto-Recognize in Text, Replace & Auto-Cycle) -->
+      <div class="card">
+        <div class="card-title">
+          <span>🌱 新人昵称库（自动识别替换发言 · 循环）</span>
+          <span id="newbieNickCountBadge" class="mini-badge">共 0 个</span>
+        </div>
+        <div style="margin-bottom:6px;">
+          <label class="check-item" style="color:#15803d;font-weight:600;">
+            <input type="checkbox" id="auto_replace_newbie" checked />
+            发言时自动识别「新伙伴/新人：...」并调用新人昵称库替换（用完循环）
+          </label>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <textarea id="newbie_nick_pool_text" oninput="updateNewbieNickCount()"
+            placeholder="每行粘贴一个新人昵称（也可用逗号/顿号隔开），例如：&#10;小杜&#10;小明&#10;小红&#10;留空则保持内置文本中原有的新伙伴/新人名字"></textarea>
+          <div class="nick-footer-row">
+            <span class="hint">自动识别文本里的 新伙伴：/新人：/新成员：/新朋友：/{新人}，替换后自动发言并循环。</span>
+            <button class="btn btn-outline btn-sm" type="button" onclick="resetNickCycle('newbie')" title="将新人昵称库循环进度重置到第 1 个">从第1个开始</button>
+          </div>
         </div>
       </div>
 
@@ -1122,21 +1156,61 @@
       document.getElementById('acctCountBadge').textContent = '已识别 ' + n + ' 个账号';
     }
 
-    function countParsedNicks(raw) {
+    let currentNickCursor = 0;
+    let currentNewbieNickCursor = 0;
+
+    function parseNickList(raw) {
       const lines = (raw || '').split(/\r?\n/);
-      let count = 0;
+      const out = [];
       for (const l of lines) {
         const s = l.trim();
         if (!s || s.startsWith('#') || s.startsWith('//')) continue;
         const parts = s.split(/[,，、;；|\t]+/).map(x => x.trim()).filter(Boolean);
-        count += parts.length;
+        out.push(...parts);
       }
-      return count;
+      return out;
     }
 
     function updateNickCount() {
-      const n = countParsedNicks(document.getElementById('nick_pool_text').value);
-      document.getElementById('nickCountBadge').textContent = '已识别 ' + n + ' 个昵称';
+      const list = parseNickList(document.getElementById('nick_pool_text').value);
+      const badge = document.getElementById('nickCountBadge');
+      if (list.length === 0) {
+        badge.textContent = '共 0 个';
+      } else {
+        const nextIdx = ((currentNickCursor % list.length) + list.length) % list.length;
+        badge.textContent = '共 ' + list.length + ' 个 · 下次#' + (nextIdx + 1) + ' ' + list[nextIdx];
+      }
+    }
+
+    function updateNewbieNickCount() {
+      const list = parseNickList(document.getElementById('newbie_nick_pool_text').value);
+      const badge = document.getElementById('newbieNickCountBadge');
+      if (list.length === 0) {
+        badge.textContent = '共 0 个';
+      } else {
+        const nextIdx = ((currentNewbieNickCursor % list.length) + list.length) % list.length;
+        badge.textContent = '共 ' + list.length + ' 个 · 下次#' + (nextIdx + 1) + ' ' + list[nextIdx];
+      }
+    }
+
+    async function resetNickCycle(target) {
+      try {
+        const res = await fetch('/api/nicks/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          if (typeof data.nick_cursor === 'number') currentNickCursor = data.nick_cursor;
+          if (typeof data.newbie_nick_cursor === 'number') currentNewbieNickCursor = data.newbie_nick_cursor;
+          updateNickCount();
+          updateNewbieNickCount();
+          showToast(target === 'newbie' ? '新人昵称库已重置为从第 1 个开始循环' : '推荐人昵称库已重置为从第 1 个开始循环');
+        }
+      } catch (e) {
+        showToast('重置失败：' + e.message);
+      }
     }
 
     function renderAvatarPool(poolOrItems) {
@@ -1343,6 +1417,8 @@
         avatar_fetch_count: parseInt(document.getElementById('avatar_fetch_count').value, 10) || 20,
         auto_change_nick: document.getElementById('auto_change_nick').checked,
         nick_pool_text: document.getElementById('nick_pool_text').value,
+        auto_replace_newbie: document.getElementById('auto_replace_newbie').checked,
+        newbie_nick_pool_text: document.getElementById('newbie_nick_pool_text').value,
         split_by_line: document.getElementById('split_by_line').checked,
         send_mode: document.getElementById('send_mode').value,
         interval_min: parseFloat(document.getElementById('interval_min').value) || 2,
@@ -1372,6 +1448,10 @@
       document.getElementById('avatar_fetch_count').value = cfg.avatar_fetch_count || 20;
       document.getElementById('auto_change_nick').checked = cfg.auto_change_nick !== false;
       document.getElementById('nick_pool_text').value = cfg.nick_pool_text || '';
+      document.getElementById('auto_replace_newbie').checked = cfg.auto_replace_newbie !== false;
+      document.getElementById('newbie_nick_pool_text').value = cfg.newbie_nick_pool_text || '';
+      currentNickCursor = typeof cfg.nick_cursor === 'number' ? cfg.nick_cursor : 0;
+      currentNewbieNickCursor = typeof cfg.newbie_nick_cursor === 'number' ? cfg.newbie_nick_cursor : 0;
       document.getElementById('split_by_line').checked = !!cfg.split_by_line;
       document.getElementById('send_mode').value = cfg.send_mode || 'once';
       document.getElementById('interval_min').value = cfg.interval_min ?? 2;
@@ -1387,6 +1467,7 @@
       setTargetMode(cfg.target_mode || 'group_id');
       updateAccountCount();
       updateNickCount();
+      updateNewbieNickCount();
     }
 
     function applyStatus(st) {
@@ -2078,6 +2159,12 @@
           else if (msg.type === 'status') applyStatus(msg.data);
           else if (msg.type === 'clear_logs') document.getElementById('logBox').innerHTML = '';
           else if (msg.type === 'avatars_update') renderAvatarPool(msg.data);
+          else if (msg.type === 'cursors_update' && msg.data) {
+            if (typeof msg.data.nick_cursor === 'number') currentNickCursor = msg.data.nick_cursor;
+            if (typeof msg.data.newbie_nick_cursor === 'number') currentNewbieNickCursor = msg.data.newbie_nick_cursor;
+            updateNickCount();
+            updateNewbieNickCount();
+          }
           else if (msg.type === 'env_status') renderEnvStatus(msg.data, false);
           else if (msg.type === 'env_progress') handleEnvProgress(msg.data);
           else if (msg.type === 'update_available') renderUpdateInfo(msg.data, true);

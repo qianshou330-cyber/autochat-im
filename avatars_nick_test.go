@@ -413,11 +413,12 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 	bot := NewBot(appDir, true)
 	defer bot.CloseBrowser()
 
-	var savedAvatarCur, savedNickCur int
+	var savedAvatarCur, savedNickCur, savedNewbieCur int
 	var savedUsedHashes []string
-	bot.SetStatePersistCallback(func(ac, nc int, used []string) {
+	bot.SetStatePersistCallback(func(ac, nc, nnc int, used []string) {
 		savedAvatarCur = ac
 		savedNickCur = nc
+		savedNewbieCur = nnc
 		savedUsedHashes = append([]string(nil), used...)
 	})
 
@@ -427,6 +428,17 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 	cfg.AutoAvatarProb = 100
 	cfg.AutoChangeNick = true
 	cfg.NickPoolText = "林深\n阿鱼"
+	cfg.AutoReplaceNewbie = true
+	cfg.NewbieNickPoolText = "小杜\n小明"
+	cfg.MessageText = "👤 推荐人：鱼\n👤 新伙伴：杜"
+	cfg.SendMode = "loop"
+	cfg.IntervalMin = 0.05
+	cfg.IntervalMax = 0.05
+	cfg.MaxCount = 3
+	cfg.Normalize()
+	cfg.IntervalMin = 0.05
+	cfg.IntervalMax = 0.05
+
 	browserCtx, _, err := bot.ensureBrowser(cfg, true)
 	if err != nil {
 		t.Fatalf("ensureBrowser: %v", err)
@@ -464,7 +476,7 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 		t.Fatalf("must NOT upload an already-used avatar a second time, got upload count %d", cnt2)
 	}
 
-	// 2) Auto-change nickname from pool
+	// 2) Auto-change nickname from referrer pool (1st of 2 -> 林深)
 	newNick, err := bot.autoApplyNickBeforeChat(context.Background(), browserCtx, ParseNickPool(cfg.NickPoolText))
 	if err != nil || newNick != "林深" {
 		t.Fatalf("autoApplyNickBeforeChat: nick=%q err=%v", newNick, err)
@@ -476,7 +488,7 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 		t.Fatalf("rename mismatch: nick=%q sex=%q token=%q", gotRename, gotSex, gotRTok)
 	}
 	if savedNickCur != 1 || savedAvatarCur != 0 {
-		t.Fatalf("expected cursors avatar=0(wrapped 1->0) nick=1, got avatar=%d nick=%d", savedAvatarCur, savedNickCur)
+		t.Fatalf("expected cursors avatar=0 nick=1, got avatar=%d nick=%d", savedAvatarCur, savedNickCur)
 	}
 
 	// 3) Collect updated nickname -> should read "林深"!
@@ -491,10 +503,10 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 		t.Fatalf("openGroupByID: active=%q err=%v", active, err)
 	}
 
-	// 5) Send rendered message with newly set referrer nickname
-	rendered := RenderMessageTemplate("👤 推荐人：鱼\n👤 新伙伴：杜", "acc1", collected, "12:00:00", 1, true)
-	if err := bot.sendSingleMessage(context.Background(), browserCtx, rendered); err != nil {
-		t.Fatalf("sendSingleMessage: %v", err)
+	// 5) Run sendMessagesLoop for 3 messages with 2-item referrer & 2-item newbie pools -> proves BOTH cycle back to #1!
+	sentCount, err := bot.sendMessagesLoop(context.Background(), browserCtx, cfg, "acc1", collected)
+	if err != nil || sentCount != 3 {
+		t.Fatalf("sendMessagesLoop: sent=%d err=%v", sentCount, err)
 	}
 
 	type sentItem struct {
@@ -504,7 +516,80 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 	ctx2, cancel2 := context.WithTimeout(browserCtx, 3*time.Second)
 	sent, err := chromedp.Run(ctx2, chromedp.Evaluate[[]sentItem](`window.__sentMessages`))
 	cancel2()
-	if err != nil || len(sent) != 1 || sent[0].Chat != "新加目标群" || !strings.Contains(sent[0].Text, "推荐人：林深") {
+	if err != nil || len(sent) != 3 {
 		t.Fatalf("unexpected sent messages: %+v (err=%v)", sent, err)
+	}
+	wantPairs := [][2]string{
+		{"推荐人：林深", "新伙伴：小杜"},
+		{"推荐人：阿鱼", "新伙伴：小明"},
+		{"推荐人：林深", "新伙伴：小杜"}, // Both pools wrapped back to #1!
+	}
+	for i, wp := range wantPairs {
+		if sent[i].Chat != "新加目标群" || !strings.Contains(sent[i].Text, wp[0]) || !strings.Contains(sent[i].Text, wp[1]) {
+			t.Fatalf("msg #%d = %+v, want %q and %q", i+1, sent[i], wp[0], wp[1])
+		}
+	}
+	if savedNickCur != 1 || savedNewbieCur != 1 {
+		t.Fatalf("expected cursors after 3 rounds of 2-item pools to be (1, 1), got nick=%d newbie=%d", savedNickCur, savedNewbieCur)
+	}
+}
+
+func TestPickCyclingNickFullLoop(t *testing.T) {
+	pool := []string{"林深", "阿鱼", "清风"}
+	cur := 0
+	wantOrder := []string{"林深", "阿鱼", "清风", "林深", "阿鱼", "清风"}
+	wantWrap := []bool{false, false, true, false, false, true}
+	for i, want := range wantOrder {
+		got, usedIdx, nextCur, wrapped := PickCyclingNick(pool, cur)
+		if got != want || usedIdx != i%len(pool) || wrapped != wantWrap[i] {
+			t.Fatalf("step %d: got=(%q, idx=%d, next=%d, wrap=%v), want=(%q, idx=%d, wrap=%v)",
+				i, got, usedIdx, nextCur, wrapped, want, i%len(pool), wantWrap[i])
+		}
+		cur = nextCur
+	}
+}
+
+func TestRenderMessageTemplateWithNewbie(t *testing.T) {
+	// 1) Exact user template: replaces BOTH referrer AND newbie
+	in := "👤 推荐人：鱼\n👤 新伙伴：杜"
+	if !HasNewbieField(in) {
+		t.Fatalf("HasNewbieField should detect 新伙伴：杜")
+	}
+	got := RenderMessageTemplateWithNewbie(in, "acc1", "林深", "小杜", "12:00:00", 1, true, true)
+	want := "👤 推荐人：林深\n👤 新伙伴：小杜"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	// 2) Various newbie labels + 被推荐人 must NOT be clobbered by referrerLineRe
+	cases := []struct {
+		raw, want string
+	}{
+		{"推荐人：鱼\n新人：杜", "推荐人：林深\n新人：小杜"},
+		{"推荐人昵称：鱼\n新人昵称：杜", "推荐人昵称：林深\n新人昵称：小杜"},
+		{"推荐人：鱼\n被推荐人：杜", "推荐人：林深\n被推荐人：小杜"},
+		{"推荐人：鱼\n新成员：杜", "推荐人：林深\n新成员：小杜"},
+		{"欢迎 {新人}（推荐人：{推荐人}）", "欢迎 小杜（推荐人：林深）"},
+		{"欢迎 {新伙伴} / {newbie}", "欢迎 小杜 / 小杜"},
+	}
+	for _, tc := range cases {
+		if !HasNewbieField(tc.raw) {
+			t.Fatalf("HasNewbieField(%q) = false, want true", tc.raw)
+		}
+		res := RenderMessageTemplateWithNewbie(tc.raw, "acc1", "林深", "小杜", "12:00:00", 1, true, true)
+		if res != tc.want {
+			t.Fatalf("Render(%q) = %q, want %q", tc.raw, res, tc.want)
+		}
+	}
+
+	// 3) Line without newbie field must NOT trigger HasNewbieField
+	if HasNewbieField("👤 推荐人：鱼") {
+		t.Fatalf("line with only referrer must not match HasNewbieField")
+	}
+
+	// 4) Empty newbieNick preserves original newbie name untouched
+	preserved := RenderMessageTemplateWithNewbie(in, "acc1", "林深", "", "12:00:00", 1, true, true)
+	if preserved != "👤 推荐人：林深\n👤 新伙伴：杜" {
+		t.Fatalf("expected original newbie name preserved when pool empty, got %q", preserved)
 	}
 }

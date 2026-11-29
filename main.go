@@ -88,14 +88,16 @@ func main() {
 	var avatarCollecting atomic.Bool
 	lifecycle := newWindowLifecycle(time.Now().UnixMilli())
 
-	bot.SetStatePersistCallback(func(avatarCursor, nickCursor int, usedAvatarHashes []string) {
+	bot.SetStatePersistCallback(func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string) {
 		cfgMu.Lock()
 		cfg.AvatarCursor = avatarCursor
 		cfg.NickCursor = nickCursor
+		cfg.NewbieNickCursor = newbieNickCursor
 		cfg.UsedAvatarHashes = append([]string(nil), usedAvatarHashes...)
 		_ = SaveConfig(cfgPath, cfg)
 		cfgMu.Unlock()
 	})
+	bot.SyncPersistedState(cfg.AvatarCursor, cfg.NickCursor, cfg.NewbieNickCursor, cfg.UsedAvatarHashes)
 
 	quitCh := make(chan struct{})
 	var quitOnce sync.Once
@@ -181,6 +183,7 @@ func main() {
 		cfgMu.Lock()
 		newCfg.AvatarCursor = cfg.AvatarCursor
 		newCfg.NickCursor = cfg.NickCursor
+		newCfg.NewbieNickCursor = cfg.NewbieNickCursor
 		newCfg.AvatarCollectPage = cfg.AvatarCollectPage
 		newCfg.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
 		newCfg.Normalize()
@@ -208,6 +211,7 @@ func main() {
 		cfgMu.Lock()
 		newCfg.AvatarCursor = cfg.AvatarCursor
 		newCfg.NickCursor = cfg.NickCursor
+		newCfg.NewbieNickCursor = cfg.NewbieNickCursor
 		newCfg.AvatarCollectPage = cfg.AvatarCollectPage
 		newCfg.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
 		newCfg.Normalize()
@@ -418,6 +422,43 @@ func main() {
 		bot.broadcast("avatars_update", pool)
 		bot.Log("info", "已清空本地 avatars 头像库并重置使用记录")
 		writeJSON(w, map[string]any{"ok": true, "pool": pool, "items": []AvatarInfo{}})
+	})
+
+	mux.HandleFunc("/api/nicks/reset", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Target string `json:"target"` // "referrer", "newbie", or ""
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		cfgMu.Lock()
+		label := "推荐人与新人昵称库"
+		switch req.Target {
+		case "referrer":
+			cfg.NickCursor = 0
+			label = "推荐人昵称库"
+		case "newbie":
+			cfg.NewbieNickCursor = 0
+			label = "新人昵称库"
+		default:
+			cfg.NickCursor = 0
+			cfg.NewbieNickCursor = 0
+		}
+		_ = SaveConfig(cfgPath, cfg)
+		ac, nc, nnc := cfg.AvatarCursor, cfg.NickCursor, cfg.NewbieNickCursor
+		usedCopy := append([]string(nil), cfg.UsedAvatarHashes...)
+		cfgMu.Unlock()
+
+		bot.SyncPersistedState(ac, nc, nnc, usedCopy)
+		bot.broadcast("cursors_update", map[string]any{
+			"avatar_cursor":      ac,
+			"nick_cursor":        nc,
+			"newbie_nick_cursor": nnc,
+		})
+		bot.Log("info", "已将「%s」循环进度重置为第 1 个", label)
+		writeJSON(w, map[string]any{"ok": true, "nick_cursor": nc, "newbie_nick_cursor": nnc})
 	})
 
 	mux.HandleFunc("/api/env/check", func(w http.ResponseWriter, r *http.Request) {
