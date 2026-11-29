@@ -674,8 +674,9 @@
       </div>
       <div id="browserStage" class="browser-stage">
         <div id="browserLoading" class="browser-loading">
-          <div class="spinner"></div>
-          <div>正在启动左侧可视化 Chrome 浏览器...</div>
+          <div class="spinner" id="browserSpinner"></div>
+          <div id="browserLoadingText" style="text-align:center;max-width:420px;padding:0 16px;">正在启动左侧可视化 Chrome 浏览器...</div>
+          <button id="browserRetryBtn" class="btn btn-primary btn-sm hidden" style="margin-top:4px;" onclick="restartBrowser()">重试启动浏览器</button>
         </div>
         <canvas id="browserCanvas" tabindex="0"></canvas>
         <input id="imeProxy" type="text" autocomplete="off" />
@@ -1011,10 +1012,27 @@
     const ctx2d = canvas.getContext('2d');
     const stage = document.getElementById('browserStage');
     const loadingEl = document.getElementById('browserLoading');
+    const loadingSpinner = document.getElementById('browserSpinner');
+    const loadingText = document.getElementById('browserLoadingText');
+    const retryBtn = document.getElementById('browserRetryBtn');
     const imeProxy = document.getElementById('imeProxy');
     let viewW = 960, viewH = 740;
     let resizeTimer = null;
     let mouseButtonsMask = 0;
+
+    function showBrowserLoading(message, isError) {
+      loadingEl.classList.remove('hidden');
+      loadingText.textContent = message || '正在启动左侧可视化 Chrome 浏览器...';
+      if (isError) {
+        loadingSpinner.classList.add('hidden');
+        loadingText.style.color = '#f87171';
+        retryBtn.classList.remove('hidden');
+      } else {
+        loadingSpinner.classList.remove('hidden');
+        loadingText.style.color = '#94a3b8';
+        retryBtn.classList.add('hidden');
+      }
+    }
 
     function sendBrowserCmd(obj) {
       if (browserWS && browserWS.readyState === WebSocket.OPEN) {
@@ -1036,6 +1054,7 @@
     }
 
     function connectBrowserWS() {
+      if (isClosing) return;
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(proto + '//' + location.host + '/ws/browser');
       ws.binaryType = 'blob';
@@ -1056,6 +1075,8 @@
               if (document.activeElement !== bar) {
                 bar.value = m.url;
               }
+            } else if (m.type === 'error' && m.message) {
+              showBrowserLoading(m.message, true);
             }
           } catch (e) {}
           return;
@@ -1216,9 +1237,14 @@
       sendBrowserCmd({ type: 'navigate', url });
     }
     async function restartBrowser() {
-      loadingEl.classList.remove('hidden');
-      await fetch('/api/browser/restart', { method: 'POST' });
-      showToast('正在重启内置可视化浏览器...');
+      showBrowserLoading('正在重启左侧可视化 Chrome 浏览器...', false);
+      try {
+        const res = await fetch('/api/browser/restart', { method: 'POST' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        showToast('正在重启内置可视化浏览器...');
+      } catch (e) {
+        showBrowserLoading('无法连接本地后台服务，请关闭此窗口后重新双击打开 AutoChat.exe', true);
+      }
     }
 
     // ---- Online Update UI ----
@@ -1360,25 +1386,43 @@
       }
     }
 
-    async function loadState() {
-      const res = await fetch('/api/state');
-      const data = await res.json();
-      currentVersion = data.version || '1.0.0';
-      document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
-      document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
-      applyConfig(data.config);
-      applyStatus(data.status);
-      const box = document.getElementById('logBox');
-      box.innerHTML = '';
-      (data.logs || []).forEach(appendLog);
-      if (data.update_info && data.update_info.has_update) {
-        renderUpdateInfo(data.update_info, true);
-      }
-      if (data.update_progress && data.update_progress.stage && data.update_progress.stage !== 'idle') {
-        handleUpdateProgress(data.update_progress);
-      }
-      if (data.just_updated) {
-        showToast('🎉 软件已自动更新并重启至 v' + currentVersion + '！');
+    async function loadState(attempt = 1) {
+      try {
+        const res = await fetch('/api/state', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        currentVersion = data.version || '1.0.0';
+        document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
+        document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
+        applyConfig(data.config);
+        applyStatus(data.status);
+        const box = document.getElementById('logBox');
+        box.innerHTML = '';
+        (data.logs || []).forEach(appendLog);
+        if (data.update_info && data.update_info.has_update) {
+          renderUpdateInfo(data.update_info, true);
+        }
+        if (data.update_progress && data.update_progress.stage && data.update_progress.stage !== 'idle') {
+          handleUpdateProgress(data.update_progress);
+        }
+        if (data.just_updated) {
+          showToast('🎉 软件已自动更新并重启至 v' + currentVersion + '！');
+        }
+      } catch (e) {
+        if (attempt < 5 && !isClosing && !isUpdating) {
+          setTimeout(() => loadState(attempt + 1), 500);
+          return;
+        }
+        if (!isClosing && !isUpdating) {
+          document.getElementById('statusPill').className = 'pill error';
+          document.getElementById('statusText').textContent = '后台服务已断开';
+          showBrowserLoading('无法连接本地后台服务，请关闭此窗口后重新双击打开 AutoChat.exe', true);
+          appendLog({
+            time: new Date().toTimeString().slice(0, 8),
+            level: 'error',
+            message: '后台服务连接失败，请关闭当前窗口并重新双击打开 AutoChat.exe'
+          });
+        }
       }
     }
 
@@ -1469,10 +1513,10 @@
       }
     }, 2500);
 
-    loadState().then(() => {
-      connectSSE();
-      connectBrowserWS();
-    });
+    // Launch state fetch, SSE stream, and visual Chrome WebSocket in parallel so none blocks the others.
+    loadState();
+    connectSSE();
+    connectBrowserWS();
   </script>
 </body>
 </html>

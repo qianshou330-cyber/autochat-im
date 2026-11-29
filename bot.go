@@ -174,9 +174,11 @@ func (b *Bot) ClearLogs() {
 // immediately displays https://web.jasyqm.com/home as soon as the user opens the software.
 func (b *Bot) BootEmbeddedBrowser(cfg Config) {
 	cfg.Normalize()
+	b.Viewport.ClearError()
 	browserCtx, _, err := b.ensureBrowser(cfg, false)
 	if err != nil {
 		b.Log("error", "内置浏览器启动失败: %v", err)
+		b.Viewport.BroadcastError(fmt.Sprintf("内置浏览器启动失败：%v", err))
 		return
 	}
 	b.Log("info", "内置可视化 Chrome 已就绪，正在打开 %s ...", cfg.URL)
@@ -185,16 +187,19 @@ func (b *Bot) BootEmbeddedBrowser(cfg Config) {
 	cancel()
 	if err != nil {
 		b.Log("warn", "初始页面加载提示: %v", err)
-		return
+	} else {
+		b.Viewport.SetCurrentURL(cfg.URL)
 	}
-	b.Viewport.SetCurrentURL(cfg.URL)
+	b.Viewport.PushSnapshotFrame(browserCtx)
 }
 
 func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
 	b.Stop()
 	cfg.Normalize()
+	b.Viewport.ClearError()
 	browserCtx, _, err := b.ensureBrowser(cfg, true)
 	if err != nil {
+		b.Viewport.BroadcastError(fmt.Sprintf("重启内置浏览器失败：%v", err))
 		return err
 	}
 	ctx, cancel := context.WithTimeout(browserCtx, 30*time.Second)
@@ -203,6 +208,7 @@ func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
 	if err == nil {
 		b.Viewport.SetCurrentURL(cfg.URL)
 	}
+	b.Viewport.PushSnapshotFrame(browserCtx)
 	return err
 }
 

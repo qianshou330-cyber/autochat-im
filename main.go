@@ -81,18 +81,7 @@ func main() {
 
 	var cfgMu sync.RWMutex
 	var activeSSE atomic.Int32
-	var sawClient atomic.Bool
-	var lastActiveMs atomic.Int64
-	var closingAtMs atomic.Int64
-	var uiExited atomic.Bool
-	var uiExitedAtMs atomic.Int64
-	lastActiveMs.Store(time.Now().UnixMilli())
-
-	markAlive := func() {
-		sawClient.Store(true)
-		closingAtMs.Store(0)
-		lastActiveMs.Store(time.Now().UnixMilli())
-	}
+	lifecycle := newWindowLifecycle(time.Now().UnixMilli())
 
 	quitCh := make(chan struct{})
 	var quitOnce sync.Once
@@ -119,7 +108,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		markAlive()
+		lifecycle.MarkHTTPActivity(time.Now().UnixMilli())
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	})
@@ -131,13 +120,16 @@ func main() {
 	})
 
 	mux.HandleFunc("/ws/browser", func(w http.ResponseWriter, r *http.Request) {
-		markAlive()
-		bot.Viewport.ServeWS(w, r)
-		lastActiveMs.Store(time.Now().UnixMilli())
+		upgraded := bot.Viewport.ServeWS(w, r, func() {
+			lifecycle.MarkStreamConnected(time.Now().UnixMilli())
+		})
+		if upgraded {
+			lifecycle.MarkStreamDisconnected(time.Now().UnixMilli())
+		}
 	})
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
-		markAlive()
+		lifecycle.MarkHTTPActivity(time.Now().UnixMilli())
 		cfgMu.RLock()
 		c := cfg
 		cfgMu.RUnlock()
@@ -304,14 +296,14 @@ func main() {
 	})
 
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
-		markAlive()
+		lifecycle.MarkHTTPActivity(time.Now().UnixMilli())
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	// Fired via navigator.sendBeacon on window beforeunload / pagehide when user clicks X.
 	// A quick F5 refresh will immediately clear closingAtMs on GET /, while closing X exits cleanly in ~1s.
 	mux.HandleFunc("/api/closing", func(w http.ResponseWriter, r *http.Request) {
-		closingAtMs.CompareAndSwap(0, time.Now().UnixMilli())
+		lifecycle.MarkClosing(time.Now().UnixMilli())
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -329,11 +321,11 @@ func main() {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
-		markAlive()
 		activeSSE.Add(1)
+		lifecycle.MarkStreamConnected(time.Now().UnixMilli())
 		defer func() {
 			activeSSE.Add(-1)
-			lastActiveMs.Store(time.Now().UnixMilli())
+			lifecycle.MarkStreamDisconnected(time.Now().UnixMilli())
 		}()
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -342,6 +334,10 @@ func main() {
 
 		ch := bot.Subscribe()
 		defer bot.Unsubscribe(ch)
+
+		// Flush response headers immediately so browser EventSource transitions to OPEN right away.
+		_, _ = fmt.Fprint(w, ": connected\n\n")
+		flusher.Flush()
 
 		keepalive := time.NewTicker(15 * time.Second)
 		defer keepalive.Stop()
@@ -365,7 +361,18 @@ func main() {
 		}
 	})
 
-	ln, err := net.Listen("tcp", *listenAddr)
+	var ln net.Listener
+	listenAttempts := 1
+	if *justUpdated {
+		listenAttempts = 30
+	}
+	for i := 0; i < listenAttempts; i++ {
+		ln, err = net.Listen("tcp", *listenAddr)
+		if err == nil {
+			break
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动本地界面服务失败: %v\n", err)
 		os.Exit(1)
@@ -386,15 +393,13 @@ func main() {
 
 	var uiCmd *exec.Cmd
 	var uiProfile string
-	uiLaunchedAt := time.Now()
 	if !*noOpen {
 		browserPath, _ := FindBrowser(cfg.BrowserPath)
 		uiCmd, uiProfile, _ = LaunchControlPanel(browserPath, uiURL, appDir)
 		if uiCmd != nil {
 			go func(c *exec.Cmd) {
 				_ = c.Wait()
-				uiExited.Store(true)
-				uiExitedAtMs.Store(time.Now().UnixMilli())
+				lifecycle.MarkUIProcessExited(time.Now().UnixMilli())
 			}(uiCmd)
 		}
 	}
@@ -426,7 +431,8 @@ func main() {
 	}
 
 	// Multi-layer window-close detector: exits cleanly within ~1s of clicking X
-	// so no automation continues running in background and the .exe is immediately unlocked.
+	// so no automation continues running in background and the .exe is immediately unlocked,
+	// while NEVER quitting during cold-start/update-restart or while any UI stream is connected.
 	if !*noOpen {
 		go func() {
 			ticker := time.NewTicker(250 * time.Millisecond)
@@ -436,26 +442,8 @@ func main() {
 				case <-quitCh:
 					return
 				case <-ticker.C:
-					nowMs := time.Now().UnixMilli()
-					noClients := activeSSE.Load() <= 0 && bot.Viewport.ActiveClients() <= 0
-
-					// Layer 1: beforeunload/pagehide beacon received and no quick F5 refresh reconnected
-					if cAt := closingAtMs.Load(); cAt > 0 && nowMs-cAt >= 900 && noClients {
-						triggerQuit()
-						return
-					}
-
-					// Layer 2: Dedicated --app window process exited after the UI had been running
-					if uiExited.Load() && sawClient.Load() && time.Since(uiLaunchedAt) >= 2*time.Second {
-						eAt := uiExitedAtMs.Load()
-						if (noClients && nowMs-eAt >= 500) || nowMs-eAt >= 1500 {
-							triggerQuit()
-							return
-						}
-					}
-
-					// Layer 3: All SSE & WebSocket connections dropped for >= 2s (e.g., UI window force-closed)
-					if sawClient.Load() && noClients && nowMs-lastActiveMs.Load() >= 2000 {
+					activeStreams := int(activeSSE.Load()) + bot.Viewport.ActiveClients()
+					if lifecycle.ShouldQuit(time.Now().UnixMilli(), activeStreams) {
 						triggerQuit()
 						return
 					}
@@ -477,16 +465,93 @@ func main() {
 		os.Exit(0)
 	})
 
-	// Stop all running tasks, kill embedded headless Chrome process tree, close server immediately
-	bot.CloseBrowser()
+	// Close HTTP server first so any fixed listen port is released immediately,
+	// then stop all running tasks and kill ONLY our isolated headless Chrome process tree.
+	// Deliberately do NOT kill uiCmd's process tree to avoid harming shared Chrome/Edge or a newly restarted window.
 	_ = server.Close()
-	if uiCmd != nil && uiCmd.Process != nil && !uiExited.Load() {
-		killProcessTree(uiCmd.Process.Pid)
-	}
+	bot.CloseBrowser()
 	if uiProfile != "" {
 		_ = os.RemoveAll(uiProfile)
 	}
 	os.Exit(0)
+}
+
+type windowLifecycle struct {
+	everStreamed        atomic.Bool
+	lastActiveMs        atomic.Int64
+	closingAtMs         atomic.Int64
+	uiExitedAfterStream atomic.Bool
+	uiExitedAtMs        atomic.Int64
+}
+
+func newWindowLifecycle(nowMs int64) *windowLifecycle {
+	w := &windowLifecycle{}
+	w.lastActiveMs.Store(nowMs)
+	return w
+}
+
+// MarkHTTPActivity records page/API requests and clears any pending closing beacon (e.g., F5 refresh).
+// It deliberately does NOT set everStreamed so slow cold-starts before SSE/WS cannot trigger auto-quit.
+func (w *windowLifecycle) MarkHTTPActivity(nowMs int64) {
+	w.closingAtMs.Store(0)
+	w.lastActiveMs.Store(nowMs)
+}
+
+// MarkStreamConnected records that a persistent SSE (/api/events) or WebSocket (/ws/browser) stream opened.
+func (w *windowLifecycle) MarkStreamConnected(nowMs int64) {
+	w.everStreamed.Store(true)
+	w.closingAtMs.Store(0)
+	w.lastActiveMs.Store(nowMs)
+}
+
+// MarkStreamDisconnected records the timestamp when a persistent stream closed.
+func (w *windowLifecycle) MarkStreamDisconnected(nowMs int64) {
+	w.lastActiveMs.Store(nowMs)
+}
+
+// MarkClosing records the /api/closing beacon sent on beforeunload/pagehide.
+func (w *windowLifecycle) MarkClosing(nowMs int64) {
+	w.closingAtMs.CompareAndSwap(0, nowMs)
+}
+
+// MarkUIProcessExited records uiCmd.Wait() returning, ignoring early launcher stub handoffs
+// that exit before any UI stream has connected.
+func (w *windowLifecycle) MarkUIProcessExited(nowMs int64) {
+	if w.everStreamed.Load() {
+		w.uiExitedAfterStream.Store(true)
+		w.uiExitedAtMs.Store(nowMs)
+	}
+}
+
+// ShouldQuit evaluates the 3-layer window-close detector.
+// Invariant: NEVER quit while any SSE or WebSocket client is connected (activeStreams > 0).
+func (w *windowLifecycle) ShouldQuit(nowMs int64, activeStreams int) bool {
+	if activeStreams > 0 {
+		w.lastActiveMs.Store(nowMs)
+		return false
+	}
+
+	lastAct := w.lastActiveMs.Load()
+
+	// Layer 1: beforeunload/pagehide beacon received and no quick F5 refresh reconnected
+	if cAt := w.closingAtMs.Load(); cAt > 0 && nowMs-cAt >= 1000 && nowMs-lastAct >= 800 {
+		return true
+	}
+
+	// Layer 2: Dedicated --app window process exited after a stream had connected, and all streams are gone
+	if w.uiExitedAfterStream.Load() {
+		eAt := w.uiExitedAtMs.Load()
+		if nowMs-eAt >= 600 && nowMs-lastAct >= 800 {
+			return true
+		}
+	}
+
+	// Layer 3: All SSE & WebSocket connections dropped for >= 2.5s (e.g., window force-killed)
+	if w.everStreamed.Load() && nowMs-lastAct >= 2500 {
+		return true
+	}
+
+	return false
 }
 
 func runCLI(bot *Bot, cfg Config) {

@@ -24,17 +24,18 @@ type wsClient struct {
 // ViewportBridge streams live JPEG frames from Chrome via CDP Page.startScreencast
 // over a local WebSocket and forwards mouse, wheel, keyboard, and resize events back to Chrome.
 type ViewportBridge struct {
-	mu          sync.Mutex
-	clients     map[*wsClient]struct{}
-	lastFrame   []byte
-	currentURL  string
-	viewWidth   int64
-	viewHeight  int64
-	streaming   bool
-	browserCtx  context.Context
-	ackCh       chan int64
-	ackStop     chan struct{}
-	bot         *Bot
+	mu         sync.Mutex
+	clients    map[*wsClient]struct{}
+	lastFrame  []byte
+	lastError  string
+	currentURL string
+	viewWidth  int64
+	viewHeight int64
+	streaming  bool
+	browserCtx context.Context
+	ackCh      chan int64
+	ackStop    chan struct{}
+	bot        *Bot
 }
 
 func NewViewportBridge(bot *Bot) *ViewportBridge {
@@ -52,6 +53,19 @@ func (v *ViewportBridge) ActiveClients() int {
 	return len(v.clients)
 }
 
+func (v *ViewportBridge) ClearError() {
+	v.mu.Lock()
+	v.lastError = ""
+	v.mu.Unlock()
+}
+
+func (v *ViewportBridge) BroadcastError(msg string) {
+	v.mu.Lock()
+	v.lastError = msg
+	v.mu.Unlock()
+	v.broadcastMeta(map[string]any{"type": "error", "message": msg})
+}
+
 // AttachBrowser binds a freshly launched Chrome context to the live viewport bridge.
 func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 	v.mu.Lock()
@@ -64,7 +78,7 @@ func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 	v.ackCh = ackCh
 	v.ackStop = ackStop
 	v.streaming = false
-	hasClients := len(v.clients) > 0
+	v.lastError = ""
 	w, h := v.viewWidth, v.viewHeight
 	v.mu.Unlock()
 
@@ -92,8 +106,15 @@ func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 	// Apply initial viewport size and start screencast if clients are already watching
 	go func() {
 		v.applyViewportSize(browserCtx, w, h)
+		v.mu.Lock()
+		hasClients := len(v.clients) > 0
+		curW, curH := v.viewWidth, v.viewHeight
+		v.mu.Unlock()
+		if curW != w || curH != h {
+			v.applyViewportSize(browserCtx, curW, curH)
+		}
 		if hasClients {
-			v.startScreencast(browserCtx, w, h)
+			v.startScreencast(browserCtx, curW, curH)
 		}
 	}()
 }
@@ -109,6 +130,39 @@ func (v *ViewportBridge) DetachBrowser() {
 	v.mu.Unlock()
 }
 
+func (v *ViewportBridge) deliverFrame(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	frameCopy := make([]byte, len(data))
+	copy(frameCopy, data)
+
+	v.mu.Lock()
+	v.lastFrame = frameCopy
+	v.lastError = ""
+	clients := make([]*wsClient, 0, len(v.clients))
+	for c := range v.clients {
+		clients = append(clients, c)
+	}
+	v.mu.Unlock()
+
+	for _, c := range clients {
+		// Drop stale frame if client hasn't flushed previous one yet so latency stays minimal
+		select {
+		case c.frameCh <- frameCopy:
+		default:
+			select {
+			case <-c.frameCh:
+			default:
+			}
+			select {
+			case c.frameCh <- frameCopy:
+			default:
+			}
+		}
+	}
+}
+
 // HandleCDPEvent must be fast and non-blocking (called directly from chromedp.WithListener).
 func (v *ViewportBridge) HandleCDPEvent(ev any) {
 	switch e := ev.(type) {
@@ -116,16 +170,8 @@ func (v *ViewportBridge) HandleCDPEvent(ev any) {
 		if len(e.Data) == 0 {
 			return
 		}
-		frameCopy := make([]byte, len(e.Data))
-		copy(frameCopy, e.Data)
-
 		v.mu.Lock()
-		v.lastFrame = frameCopy
 		ackCh := v.ackCh
-		clients := make([]*wsClient, 0, len(v.clients))
-		for c := range v.clients {
-			clients = append(clients, c)
-		}
 		v.mu.Unlock()
 
 		if ackCh != nil {
@@ -134,27 +180,40 @@ func (v *ViewportBridge) HandleCDPEvent(ev any) {
 			default:
 			}
 		}
-
-		for _, c := range clients {
-			// Drop stale frame if client hasn't flushed previous one yet so latency stays minimal
-			select {
-			case c.frameCh <- frameCopy:
-			default:
-				select {
-				case <-c.frameCh:
-				default:
-				}
-				select {
-				case c.frameCh <- frameCopy:
-				default:
-				}
-			}
-		}
+		v.deliverFrame(e.Data)
 
 	case *page.EventFrameNavigated:
 		if e.Frame != nil && e.Frame.ParentID == "" && e.Frame.URL != "" {
 			v.SetCurrentURL(e.Frame.URL)
 		}
+	}
+}
+
+// PushSnapshotFrame captures an immediate JPEG frame via Page.captureScreenshot and
+// broadcasts it so static pages display right away without waiting for the next compositor repaint.
+func (v *ViewportBridge) PushSnapshotFrame(browserCtx context.Context) {
+	if browserCtx == nil {
+		return
+	}
+	q := int64(84)
+	fast := true
+	ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
+	defer cancel()
+	var data []byte
+	err := chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		res, err := cdp.Call(ctx, t, page.CaptureScreenshot, page.CaptureScreenshotParams{
+			Format:           page.CaptureScreenshotFormatJpeg,
+			Quality:          &q,
+			OptimizeForSpeed: &fast,
+		})
+		if err != nil {
+			return err
+		}
+		data = res.Data
+		return nil
+	}))
+	if err == nil && len(data) > 0 {
+		v.deliverFrame(data)
 	}
 }
 
@@ -221,6 +280,7 @@ func (v *ViewportBridge) startScreencast(browserCtx context.Context, w, h int64)
 	v.mu.Unlock()
 
 	q := int64(86)
+	sendLast := true
 	ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
 	defer cancel()
 	_ = chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
@@ -231,6 +291,7 @@ func (v *ViewportBridge) startScreencast(browserCtx context.Context, w, h int64)
 			MaxWidth:      w,
 			MaxHeight:     h,
 			EveryNthFrame: 1,
+			SendLastFrame: &sendLast,
 		})
 		return err
 	}))
@@ -257,10 +318,10 @@ var wsUpgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
-func (v *ViewportBridge) ServeWS(w http.ResponseWriter, r *http.Request) {
+func (v *ViewportBridge) ServeWS(w http.ResponseWriter, r *http.Request, onConnected func()) bool {
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
-		return
+		return false
 	}
 	defer conn.Close()
 
@@ -273,10 +334,15 @@ func (v *ViewportBridge) ServeWS(w http.ResponseWriter, r *http.Request) {
 	v.clients[client] = struct{}{}
 	bctx := v.browserCtx
 	lastFrame := v.lastFrame
+	lastErr := v.lastError
 	curURL := v.currentURL
 	needStart := !v.streaming && bctx != nil
 	vw, vh := v.viewWidth, v.viewHeight
 	v.mu.Unlock()
+
+	if onConnected != nil {
+		onConnected()
+	}
 
 	defer func() {
 		v.mu.Lock()
@@ -296,9 +362,18 @@ func (v *ViewportBridge) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(lastFrame) > 0 {
 		client.frameCh <- lastFrame
+	} else if lastErr != "" {
+		if raw, err := json.Marshal(map[string]any{"type": "error", "message": lastErr}); err == nil {
+			client.metaCh <- raw
+		}
 	}
 	if needStart {
-		go v.startScreencast(bctx, vw, vh)
+		go func() {
+			v.startScreencast(bctx, vw, vh)
+			if len(lastFrame) == 0 {
+				v.PushSnapshotFrame(bctx)
+			}
+		}()
 	}
 
 	done := make(chan struct{})
@@ -341,6 +416,7 @@ func (v *ViewportBridge) ServeWS(w http.ResponseWriter, r *http.Request) {
 		v.handleClientCommand(data)
 	}
 	close(done)
+	return true
 }
 
 func (v *ViewportBridge) handleClientCommand(data []byte) {
@@ -367,15 +443,8 @@ func (v *ViewportBridge) handleClientCommand(data []byte) {
 		return
 	}
 
-	v.mu.Lock()
-	bctx := v.browserCtx
-	v.mu.Unlock()
-	if bctx == nil {
-		return
-	}
-
-	switch msg.Type {
-	case "resize":
+	// Preserve resize dimensions even before BootEmbeddedBrowser finishes attaching browserCtx.
+	if msg.Type == "resize" {
 		w, h := msg.Width, msg.Height
 		if w < 420 {
 			w = 420
@@ -392,13 +461,26 @@ func (v *ViewportBridge) handleClientCommand(data []byte) {
 		v.mu.Lock()
 		changed := v.viewWidth != w || v.viewHeight != h
 		v.viewWidth, v.viewHeight = w, h
+		bctx := v.browserCtx
 		v.mu.Unlock()
-		if changed {
+		if changed && bctx != nil {
 			go func() {
 				v.applyViewportSize(bctx, w, h)
 				v.startScreencast(bctx, w, h)
+				v.PushSnapshotFrame(bctx)
 			}()
 		}
+		return
+	}
+
+	v.mu.Lock()
+	bctx := v.browserCtx
+	v.mu.Unlock()
+	if bctx == nil {
+		return
+	}
+
+	switch msg.Type {
 
 	case "mouse":
 		btn := input.MouseButtonNone
