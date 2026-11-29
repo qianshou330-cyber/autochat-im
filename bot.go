@@ -976,9 +976,11 @@ func (b *Bot) fillVueInput(runCtx, browserCtx context.Context, selector, value s
 	return nil
 }
 
-// openGroupByID executes: Click "+" -> Click "加好友/群" -> Input groupID -> Click "查找" -> Click "查看" -> Wait for #chat-editor.
+// openGroupByID executes: Click "+" -> Click "加好友/群" -> Input groupID -> Click "查找" ->
+// Click "查看" (or if not yet in the group, Click "加群" -> "确定申请" -> close modal -> enter group) -> Wait for #chat-editor.
 func (b *Bot) openGroupByID(runCtx, browserCtx context.Context, groupID string) (string, error) {
 	b.Log("info", "开始按群号查找流程，目标群号: %s", groupID)
+	prevChat := b.readActiveChatName(browserCtx)
 
 	{
 		ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
@@ -1100,13 +1102,15 @@ func (b *Bot) openGroupByID(runCtx, browserCtx context.Context, groupID string) 
 		ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
 		res, err := chromedp.Run(ctx, chromedp.Evaluate[lookupRes](`(() => {
 			const list = document.querySelector('#searchUserList');
-			const toastEl = document.querySelector('.vl-notify-msg, .vl-notify-content, .el-message__content');
-			const toast = toastEl ? (toastEl.innerText || '').trim() : '';
+			const toasts = Array.from(document.querySelectorAll('.vl-notify-msg, .vl-notify-content, .el-message__content'))
+				.map(el => (el.innerText || '').trim()).filter(Boolean);
+			const toast = toasts.length ? toasts[toasts.length - 1] : '';
 			if (list && list.querySelector('.search-nouser')) {
 				return { status: 'not_found', name: '', btn_label: '', toast };
 			}
 			const rows = list ? Array.from(list.querySelectorAll('li.search-row')) : [];
 			if (rows.length > 0) {
+				// Priority 1: Already in group -> click "查看"
 				for (const row of rows) {
 					const btn = row.querySelector('.apply-add');
 					const nickEl = row.querySelector('.search-nick');
@@ -1115,6 +1119,17 @@ func (b *Bot) openGroupByID(runCtx, browserCtx context.Context, groupID string) 
 					if (btn && label === '查看') {
 						btn.click();
 						return { status: 'clicked_view', name: nick, btn_label: label, toast };
+					}
+				}
+				// Priority 2: Not in group yet -> click "加群"
+				for (const row of rows) {
+					const btn = row.querySelector('.apply-add');
+					const nickEl = row.querySelector('.search-nick');
+					const label = btn ? (btn.innerText || '').trim() : '';
+					const nick = nickEl ? (nickEl.innerText || '').trim() : '';
+					if (btn && (label === '加群' || (label.includes('加群') && !label.includes('已加群')))) {
+						btn.click();
+						return { status: 'clicked_join', name: nick, btn_label: label, toast };
 					}
 				}
 				const first = rows[0];
@@ -1142,19 +1157,12 @@ func (b *Bot) openGroupByID(runCtx, browserCtx context.Context, groupID string) 
 				return "", fmt.Errorf("查找群号 %s 失败（%s）", groupID, res.Toast)
 			case "clicked_view":
 				b.Log("ok", "已查找到群聊「%s」并点击「查看」", res.Name)
-				if b.waitChatEditor(runCtx, browserCtx, 10*time.Second) {
-					active := b.readActiveChatName(browserCtx)
-					if active == "" {
-						active = res.Name
-					}
-					if active == "" {
-						active = "群 " + groupID
-					}
-					return active, nil
-				}
-				return "", fmt.Errorf("已点击「查看」，但聊天输入栏未打开（群号 %s）", groupID)
+				return b.waitGroupChatReady(runCtx, browserCtx, groupID, res.Name, prevChat, 10*time.Second)
+			case "clicked_join":
+				b.Log("info", "群聊「%s」未显示「查看」（当前账号未进群），已自动点击「%s」...", res.Name, res.BtnLabel)
+				return b.completeJoinGroup(runCtx, browserCtx, groupID, res.Name, prevChat)
 			case "other_action":
-				return "", fmt.Errorf("群「%s」右侧为「%s」而非「查看」（该账号可能未加入此群）", res.Name, res.BtnLabel)
+				return "", fmt.Errorf("搜索结果「%s」右侧按钮为「%s」（非「查看」或「加群」）", res.Name, res.BtnLabel)
 			}
 		}
 
@@ -1164,6 +1172,264 @@ func (b *Bot) openGroupByID(runCtx, browserCtx context.Context, groupID string) 
 	}
 
 	return "", fmt.Errorf("查找群号 %s 超时", groupID)
+}
+
+func (b *Bot) closeAddFriendDialog(browserCtx context.Context) {
+	ctx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+	defer cancel()
+	_ = chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](`(() => {
+		const closeAdd = document.querySelector('.modelbody.addfriend .iconIMweb_cancel_cancel');
+		if (closeAdd) closeAdd.click();
+	})()`))
+}
+
+// waitGroupChatReady waits until #chat-editor is visible and active chat has switched to the target group.
+func (b *Bot) waitGroupChatReady(runCtx, browserCtx context.Context, groupID, groupName, prevChat string, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	needSwitch := prevChat != "" && groupName != "" && !strings.Contains(prevChat, groupName) && !strings.Contains(groupName, prevChat)
+	var switchedCheckedAt time.Time
+
+	for time.Now().Before(deadline) {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+		ready, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+			const ed = document.querySelector('#chat-editor');
+			return !!(ed && ed.offsetParent !== null);
+		})()`))
+		cancel()
+
+		if ready {
+			active := b.readActiveChatName(browserCtx)
+			if !needSwitch || (active != "" && active != prevChat) || (groupName != "" && strings.Contains(active, groupName)) {
+				if active == "" {
+					active = groupName
+				}
+				if active == "" {
+					active = "群 " + groupID
+				}
+				return active, nil
+			}
+			// Give async chatActChat up to 3.5s to switch away from prevChat before accepting
+			if switchedCheckedAt.IsZero() {
+				switchedCheckedAt = time.Now()
+			} else if time.Since(switchedCheckedAt) >= 3500*time.Millisecond {
+				break
+			}
+		}
+		if !sleepCtx(runCtx, 200*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
+	return "", fmt.Errorf("聊天输入栏未切换到目标群「%s」（群号 %s）", groupName, groupID)
+}
+
+// completeJoinGroup handles the TioIM flow after clicking "加群":
+// 1) Clicks "确定申请" in the "加群申请" modal (auto-fills a greeting if backend requires a reason).
+// 2) Detects "加入成功" -> closes leftover .modelbody.addfriend dialog -> enters group chat ready to send.
+// 3) Detects "申请成功" (group requires admin review) or failure toasts with clear error messages.
+func (b *Bot) completeJoinGroup(runCtx, browserCtx context.Context, groupID, groupName, prevChat string) (string, error) {
+	displayName := groupName
+	if displayName == "" {
+		displayName = "群 " + groupID
+	}
+
+	type joinPoll struct {
+		ReviewOpen   bool     `json:"review_open"`
+		ConfirmState string   `json:"confirm_state"` // none, clicked, disabled
+		AddFriendUp  bool     `json:"add_friend_up"`
+		HasViewBtn   bool     `json:"has_view_btn"`
+		Toasts       []string `json:"toasts"`
+		ActiveChat   string   `json:"active_chat"`
+	}
+
+	confirmClicked := false
+	filledReason := false
+	retriedSearch := false
+	enteredAt := time.Now()
+	var confirmClickedAt time.Time
+	staleToasts := map[string]bool{}
+
+	// Snapshot any pre-existing toasts so we don't misinterpret an older login/search toast.
+	{
+		ctx, cancel := context.WithTimeout(browserCtx, 2*time.Second)
+		existing, _ := chromedp.Run(ctx, chromedp.Evaluate[[]string](`(() => {
+			return Array.from(document.querySelectorAll('.vl-notify-msg, .vl-notify-content, .el-message__content'))
+				.map(el => (el.innerText || '').trim()).filter(Boolean);
+		})()`))
+		cancel()
+		for _, t := range existing {
+			staleToasts[t] = true
+		}
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+
+		wantClickConfirm := !confirmClicked
+		ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
+		st, err := chromedp.Run(ctx, chromedp.Evaluate[joinPoll](fmt.Sprintf(`((wantClick) => {
+			const bodies = Array.from(document.querySelectorAll('.modelbody'));
+			const reviewModal = bodies.find(el => {
+				if (el.classList.contains('addfriend')) return false;
+				const title = el.querySelector('.maintitle');
+				return title && ((title.innerText || '').includes('加群申请') || (title.innerText || '').includes('进群'));
+			});
+			let confirmState = 'none';
+			if (reviewModal) {
+				const btns = Array.from(reviewModal.querySelectorAll('button.primarybtn'));
+				const confirmBtn = btns.find(b => !b.classList.contains('default') && ((b.innerText || '').includes('确定') || (b.innerText || '').includes('申请')));
+				if (confirmBtn) {
+					if (confirmBtn.disabled) {
+						confirmState = 'disabled';
+					} else if (wantClick) {
+						confirmBtn.click();
+						confirmState = 'clicked';
+					}
+				}
+			}
+			const addFriendUp = !!document.querySelector('.modelbody.addfriend');
+			let hasViewBtn = false;
+			if (addFriendUp) {
+				const btns = Array.from(document.querySelectorAll('#searchUserList li.search-row .apply-add'));
+				hasViewBtn = btns.some(b => (b.innerText || '').trim() === '查看');
+			}
+			const toasts = Array.from(document.querySelectorAll('.vl-notify-msg, .vl-notify-content, .el-message__content'))
+				.map(el => (el.innerText || '').trim()).filter(Boolean);
+			const activeEl = document.querySelector('#tioim-chat-list .chat-col.active .chat-name')
+				|| document.querySelector('.chat-top .chat-name, .msg-top .chat-name');
+			const activeChat = activeEl ? (activeEl.innerText || '').trim() : '';
+			return {
+				review_open: !!reviewModal,
+				confirm_state: confirmState,
+				add_friend_up: addFriendUp,
+				has_view_btn: hasViewBtn,
+				toasts,
+				active_chat: activeChat
+			};
+		})(%t)`, wantClickConfirm)))
+		cancel()
+
+		if err == nil {
+			if st.ConfirmState == "clicked" {
+				confirmClicked = true
+				confirmClickedAt = time.Now()
+				b.Log("info", "已弹出「加群申请」确认框，已自动点击「确定申请」，等待加入群聊「%s」...", displayName)
+			}
+
+			// Evaluate newly appeared toasts (plus always recognize "加入成功" / "申请成功")
+			for _, toast := range st.Toasts {
+				if strings.Contains(toast, "加入成功") {
+					b.Log("ok", "已成功自动加入群聊「%s」，正在进入群聊准备发言...", displayName)
+					b.closeAddFriendDialog(browserCtx)
+					if !sleepCtx(runCtx, 500*time.Millisecond) {
+						return "", context.Canceled
+					}
+					if active, werr := b.waitGroupChatReady(runCtx, browserCtx, groupID, groupName, prevChat, 6*time.Second); werr == nil {
+						return active, nil
+					}
+					// Fallback if searchLiClick didn't auto-switch chats: open by group name from chat list/search
+					if groupName != "" {
+						if active, oerr := b.openTargetChat(runCtx, browserCtx, groupName); oerr == nil {
+							return active, nil
+						}
+					}
+					return "", fmt.Errorf("已加入群「%s」，但未能自动切换到该群聊输入栏", displayName)
+				}
+
+				if strings.Contains(toast, "申请成功") {
+					b.closeAddFriendDialog(browserCtx)
+					return "", fmt.Errorf("群「%s」开启了入群审核，已自动提交加群申请（需等待管理员通过后才能发言）", displayName)
+				}
+
+				if staleToasts[toast] {
+					continue
+				}
+
+				// If backend asks for a join reason while review modal is open, auto-fill and re-submit once
+				if strings.Contains(toast, "理由") && st.ReviewOpen && !filledReason {
+					filledReason = true
+					b.Log("info", "检测到需要填写进群理由，正在自动填入并重新提交...")
+					_ = b.fillVueInput(runCtx, browserCtx, `.modelbody input[placeholder*="理由"]`, "你好")
+					confirmClicked = false
+					staleToasts[toast] = true
+					break
+				}
+
+				// Already in group -> re-search or open directly
+				if strings.Contains(toast, "已在群") || strings.Contains(toast, "已加入") || strings.Contains(toast, "已经是群成员") {
+					b.Log("info", "提示「%s」，正在直接打开群聊「%s」...", toast, displayName)
+					b.closeAddFriendDialog(browserCtx)
+					if groupName != "" {
+						if active, oerr := b.openTargetChat(runCtx, browserCtx, groupName); oerr == nil {
+							return active, nil
+						}
+					}
+				}
+
+				// Definite error toast from applyJoinGroup
+				if !st.ReviewOpen && (strings.Contains(toast, "失败") || strings.Contains(toast, "禁止") ||
+					strings.Contains(toast, "拒绝") || strings.Contains(toast, "上限") ||
+					strings.Contains(toast, "已满") || strings.Contains(toast, "不能") ||
+					strings.Contains(toast, "不允许") || strings.Contains(toast, "黑名单") ||
+					strings.Contains(toast, "频繁") || strings.Contains(toast, "错误") ||
+					strings.Contains(toast, "异常") || strings.Contains(toast, "不存在")) {
+					b.closeAddFriendDialog(browserCtx)
+					return "", fmt.Errorf("自动加群「%s」失败（%s）", displayName, toast)
+				}
+			}
+
+			// Fast-toast fallback: if "加入成功" toast vanished before our poll saw it,
+			// detect that the review dialog closed AND active chat already switched to the target group.
+			readyForSwitchFallback := (confirmClicked && time.Since(confirmClickedAt) >= 400*time.Millisecond) ||
+				(!confirmClicked && time.Since(enteredAt) >= 1200*time.Millisecond)
+			chatSwitched := st.ActiveChat != "" &&
+				((prevChat != "" && st.ActiveChat != prevChat) || (prevChat == "" && (groupName == "" || strings.Contains(st.ActiveChat, groupName))))
+			if readyForSwitchFallback && !st.ReviewOpen && chatSwitched {
+				b.Log("ok", "已自动加群并进入群聊「%s」", st.ActiveChat)
+				b.closeAddFriendDialog(browserCtx)
+				if !sleepCtx(runCtx, 300*time.Millisecond) {
+					return "", context.Canceled
+				}
+				return b.waitGroupChatReady(runCtx, browserCtx, groupID, groupName, "", 6*time.Second)
+			}
+
+			// If the search list button turned into "查看" (or after 2.5s post-submit we re-click 查找), click "查看"
+			if confirmClicked && !st.ReviewOpen && st.AddFriendUp {
+				if st.HasViewBtn {
+					ctx2, cancel2 := context.WithTimeout(browserCtx, 3*time.Second)
+					_ = chromedp.Do(ctx2, chromedp.Evaluate[chromedp.Void](`(() => {
+						const btns = Array.from(document.querySelectorAll('#searchUserList li.search-row .apply-add'));
+						const v = btns.find(b => (b.innerText || '').trim() === '查看');
+						if (v) v.click();
+					})()`))
+					cancel2()
+					b.Log("ok", "加群后已检测到「查看」，正在进入群聊「%s」...", displayName)
+					return b.waitGroupChatReady(runCtx, browserCtx, groupID, groupName, prevChat, 8*time.Second)
+				}
+				if !retriedSearch && time.Since(confirmClickedAt) >= 2500*time.Millisecond {
+					retriedSearch = true
+					ctx2, cancel2 := context.WithTimeout(browserCtx, 3*time.Second)
+					_ = chromedp.Do(ctx2, chromedp.Evaluate[chromedp.Void](`(() => {
+						const btn = document.querySelector('.modelbody.addfriend .user-search button.primarybtn');
+						if (btn) btn.click();
+					})()`))
+					cancel2()
+				}
+			}
+		}
+
+		if !sleepCtx(runCtx, 200*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
+
+	b.closeAddFriendDialog(browserCtx)
+	return "", fmt.Errorf("自动点击「加群」后等待进入群聊「%s」超时", displayName)
 }
 
 func isFavoritesTarget(target string) bool {
