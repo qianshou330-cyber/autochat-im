@@ -593,3 +593,90 @@ func TestRenderMessageTemplateWithNewbie(t *testing.T) {
 		t.Fatalf("expected original newbie name preserved when pool empty, got %q", preserved)
 	}
 }
+
+func TestBatchLoopAccountsCyclesUntilManualStop(t *testing.T) {
+	if !DefaultConfig().LoopAccounts {
+		t.Fatalf("DefaultConfig().LoopAccounts must default to true")
+	}
+
+	// Legacy config.json without loop_accounts must default to true
+	tmp := t.TempDir()
+	legacyPath := filepath.Join(tmp, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"url":"https://web.jasyqm.com/home"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyCfg, err := LoadConfig(legacyPath)
+	if err != nil || !legacyCfg.LoopAccounts {
+		t.Fatalf("legacy config should default LoopAccounts=true, got %v err=%v", legacyCfg.LoopAccounts, err)
+	}
+
+	accounts := []AccountCred{
+		{Account: "accA", Password: "p1"},
+		{Account: "accB", Password: "p2"},
+	}
+
+	// Case 1: LoopAccounts = true -> automatically cycles Round 1 -> Round 2 -> Round 3 until manual Stop!
+	t.Run("ContinuousLoopUntilManualStop", func(t *testing.T) {
+		bot := NewBot(t.TempDir(), true)
+		var mu sync.Mutex
+		var visited []string
+		runCtx, runCancel := context.WithCancel(context.Background())
+
+		bot.accountRunner = func(ctx, _ context.Context, _ Config, acc AccountCred, idx, total int) (int, error) {
+			mu.Lock()
+			visited = append(visited, acc.Account)
+			cnt := len(visited)
+			mu.Unlock()
+			// Simulate last account failing on round 1 to ensure SkipOnError + LoopAccounts STILL loops into round 2!
+			if cnt == 2 {
+				return 0, errors.New("模拟第1轮最后账号临时失败")
+			}
+			// Stop manually right after round 3 starts (5th execution = accA in round 3)
+			if cnt >= 5 {
+				runCancel()
+				return 1, nil
+			}
+			return 1, nil
+		}
+
+		cfg := DefaultConfig()
+		cfg.LoopAccounts = true
+		cfg.SkipOnError = true
+		cfg.AccountSwitchDelay = 0.01 // fast test delay
+		bot.runBatchLoop(runCtx, cfg, accounts)
+
+		st, _ := bot.Snapshot()
+		if st.State != "idle" || st.StateText != "已停止" {
+			t.Fatalf("expected manual stop state idle/已停止, got %+v", st)
+		}
+		if st.Round != 3 {
+			t.Fatalf("expected loop to reach round 3 before manual stop, got round=%d", st.Round)
+		}
+		wantSeq := []string{"accA", "accB", "accA", "accB", "accA"}
+		mu.Lock()
+		gotSeq := append([]string(nil), visited...)
+		mu.Unlock()
+		if strings.Join(gotSeq, ",") != strings.Join(wantSeq, ",") {
+			t.Fatalf("account sequence = %v, want %v", gotSeq, wantSeq)
+		}
+	})
+
+	// Case 2: LoopAccounts = false -> stops cleanly after single round with State = "done"
+	t.Run("OneShotWhenLoopDisabled", func(t *testing.T) {
+		bot := NewBot(t.TempDir(), true)
+		var visited []string
+		bot.accountRunner = func(ctx, _ context.Context, _ Config, acc AccountCred, idx, total int) (int, error) {
+			visited = append(visited, acc.Account)
+			return 1, nil
+		}
+		cfg := DefaultConfig()
+		cfg.LoopAccounts = false
+		cfg.AccountSwitchDelay = 0.01
+		bot.runBatchLoop(context.Background(), cfg, accounts)
+
+		st, _ := bot.Snapshot()
+		if st.State != "done" || len(visited) != 2 {
+			t.Fatalf("expected one-shot done after 2 accounts, got state=%q visited=%v", st.State, visited)
+		}
+	})
+}

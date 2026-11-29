@@ -36,6 +36,7 @@ type AccountStatus struct {
 type BotStatus struct {
 	State           string          `json:"state"`      // idle, running, waiting_verify, stopping, done, error
 	StateText       string          `json:"state_text"` // human readable Chinese state
+	Round           int             `json:"round"`      // current batch loop round (1-indexed)
 	CurrentAccount  string          `json:"current_account"`
 	CurrentNick     string          `json:"current_nick"`
 	AccountIndex    int             `json:"account_index"`
@@ -63,6 +64,7 @@ type Bot struct {
 	onCursorsUpdate   func(avatarCursor, nickCursor int)
 	onStatePersist    func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string)
 	randPercent       func() int
+	accountRunner     func(runCtx, browserCtx context.Context, cfg Config, acc AccountCred, idx, total int) (int, error)
 
 	Viewport *ViewportBridge
 
@@ -303,6 +305,7 @@ func (b *Bot) Start(cfg Config) error {
 	b.status = BotStatus{
 		State:           "running",
 		StateText:       fmt.Sprintf("准备执行（共 %d 个账号）...", len(accounts)),
+		Round:           1,
 		CurrentAccount:  "",
 		AccountIndex:    0,
 		AccountTotal:    len(accounts),
@@ -531,86 +534,137 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 	b.nickCursor = cfg.NickCursor
 	b.newbieNickCursor = cfg.NewbieNickCursor
 	b.usedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
+	runner := b.accountRunner
 	b.mu.Unlock()
 
-	browserCtx, _, err := b.ensureBrowser(cfg, false)
-	if err != nil {
-		b.Log("error", "启动内置浏览器失败: %v", err)
-		b.setStatus(func(s *BotStatus) {
-			s.State = "error"
-			s.StateText = "浏览器启动失败"
-			s.LastError = err.Error()
-		})
-		return
+	var browserCtx context.Context
+	if runner == nil {
+		var err error
+		browserCtx, _, err = b.ensureBrowser(cfg, false)
+		if err != nil {
+			b.Log("error", "启动内置浏览器失败: %v", err)
+			b.setStatus(func(s *BotStatus) {
+				s.State = "error"
+				s.StateText = "浏览器启动失败"
+				s.LastError = err.Error()
+			})
+			return
+		}
+		runner = b.runSingleAccount
 	}
 
-	b.Log("info", "开始批量自动执行：共 %d 个账号，目标模式：%s", len(accounts), map[string]string{
+	loopHint := "单轮执行"
+	if cfg.LoopAccounts {
+		loopHint = "用完自动循环（手动停止才停）"
+	}
+	b.Log("info", "开始批量自动执行：共 %d 个账号，模式：%s，目标：%s", len(accounts), loopHint, map[string]string{
 		"group_id":  "指定群号 " + cfg.GroupID,
 		"chat_name": "会话「" + cfg.TargetChat + "」",
 	}[cfg.TargetMode])
 
-	for i, acc := range accounts {
+	for round := 1; ; round++ {
 		if runCtx.Err() != nil {
 			abortCanceled()
 			return
 		}
-
-		b.Log("info", "========== 开始处理第 %d/%d 个账号：%s ==========", i+1, len(accounts), acc.Account)
-		b.setStatus(func(s *BotStatus) {
-			s.State = "running"
-			s.CurrentAccount = acc.Account
-			s.AccountIndex = i + 1
-			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：准备登录...", i+1, len(accounts), acc.Account)
-		})
-		b.updateAccountState(i, "running", "正在登录...")
-
-		sentForAccount, accErr := b.runSingleAccount(runCtx, browserCtx, cfg, acc, i, len(accounts))
-		if errors.Is(accErr, context.Canceled) || runCtx.Err() != nil {
-			b.updateAccountState(i, "pending", "已中止")
-			abortCanceled()
-			return
+		if round > 1 {
+			b.setStatus(func(s *BotStatus) {
+				s.Round = round
+				s.AccountIndex = 0
+				for j := range s.AccountStatuses {
+					s.AccountStatuses[j].State = "pending"
+					s.AccountStatuses[j].Detail = fmt.Sprintf("第 %d 轮等待中", round)
+				}
+			})
+			b.Log("info", "🔄 账号库已自动循环，开始第 %d 轮（共 %d 个账号，手动点击停止才会终止）", round, len(accounts))
 		}
 
-		if accErr != nil {
-			b.Log("error", "[账号 %d/%d %s] 执行失败: %v", i+1, len(accounts), acc.Account, accErr)
-			b.updateAccountState(i, "error", accErr.Error())
-			b.setStatus(func(s *BotStatus) {
-				s.FailCount++
-				s.LastError = accErr.Error()
-			})
-			if !cfg.SkipOnError {
-				b.setStatus(func(s *BotStatus) {
-					s.State = "error"
-					s.StateText = fmt.Sprintf("账号 %s 出错已停止", acc.Account)
-				})
+		roundSuccess := 0
+		for i, acc := range accounts {
+			if runCtx.Err() != nil {
+				abortCanceled()
 				return
 			}
+
+			b.Log("info", "========== [第 %d 轮] 开始处理第 %d/%d 个账号：%s ==========", round, i+1, len(accounts), acc.Account)
+			b.setStatus(func(s *BotStatus) {
+				s.State = "running"
+				s.Round = round
+				s.CurrentAccount = acc.Account
+				s.AccountIndex = i + 1
+				s.StateText = fmt.Sprintf("第 %d 轮 · 账号 %d/%d (%s)：准备登录...", round, i+1, len(accounts), acc.Account)
+			})
+			b.updateAccountState(i, "running", fmt.Sprintf("第 %d 轮登录中...", round))
+
+			sentForAccount, accErr := runner(runCtx, browserCtx, cfg, acc, i, len(accounts))
+			if errors.Is(accErr, context.Canceled) || runCtx.Err() != nil {
+				b.updateAccountState(i, "pending", "已中止")
+				abortCanceled()
+				return
+			}
+
+			hasNext := i+1 < len(accounts) || cfg.LoopAccounts
+			if accErr != nil {
+				b.Log("error", "[第 %d 轮 · 账号 %d/%d %s] 执行失败: %v", round, i+1, len(accounts), acc.Account, accErr)
+				b.updateAccountState(i, "error", accErr.Error())
+				b.setStatus(func(s *BotStatus) {
+					s.FailCount++
+					s.LastError = accErr.Error()
+				})
+				if !cfg.SkipOnError {
+					b.setStatus(func(s *BotStatus) {
+						s.State = "error"
+						s.StateText = fmt.Sprintf("账号 %s 出错已停止", acc.Account)
+					})
+					return
+				}
+				if hasNext && i+1 < len(accounts) {
+					b.Log("warn", "已开启失败跳过，%.1f 秒后自动切换下一个账号...", cfg.AccountSwitchDelay)
+					if !sleepCtx(runCtx, time.Duration(cfg.AccountSwitchDelay*float64(time.Second))) {
+						abortCanceled()
+						return
+					}
+				}
+				continue
+			}
+
+			roundSuccess++
+			b.updateAccountState(i, "done", fmt.Sprintf("第 %d 轮完成（发 %d 条）", round, sentForAccount))
+			b.setStatus(func(s *BotStatus) {
+				s.SuccessCount++
+			})
+			b.Log("ok", "[第 %d 轮 · 账号 %d/%d %s] 发送完成（共 %d 条）！", round, i+1, len(accounts), acc.Account, sentForAccount)
+
 			if i+1 < len(accounts) {
-				b.Log("warn", "已开启失败跳过，%.1f 秒后自动切换下一个账号...", cfg.AccountSwitchDelay)
+				nextAcc := accounts[i+1].Account
+				b.setStatus(func(s *BotStatus) {
+					s.StateText = fmt.Sprintf("第 %d 轮 · 等待 %.1f 秒后切换下一个账号: %s", round, cfg.AccountSwitchDelay, nextAcc)
+				})
+				b.Log("info", "正在准备切换下一个账号 (%s)，等待 %.1f 秒...", nextAcc, cfg.AccountSwitchDelay)
 				if !sleepCtx(runCtx, time.Duration(cfg.AccountSwitchDelay*float64(time.Second))) {
 					abortCanceled()
 					return
 				}
 			}
-			continue
 		}
 
-		b.updateAccountState(i, "done", fmt.Sprintf("完成（发 %d 条）", sentForAccount))
-		b.setStatus(func(s *BotStatus) {
-			s.SuccessCount++
-		})
-		b.Log("ok", "[账号 %d/%d %s] 发送完成（共 %d 条）！", i+1, len(accounts), acc.Account, sentForAccount)
+		if !cfg.LoopAccounts {
+			break
+		}
 
-		if i+1 < len(accounts) {
-			nextAcc := accounts[i+1].Account
-			b.setStatus(func(s *BotStatus) {
-				s.StateText = fmt.Sprintf("等待 %.1f 秒后自动切换下一个账号: %s", cfg.AccountSwitchDelay, nextAcc)
-			})
-			b.Log("info", "正在准备切换下一个账号 (%s)，等待 %.1f 秒...", nextAcc, cfg.AccountSwitchDelay)
-			if !sleepCtx(runCtx, time.Duration(cfg.AccountSwitchDelay*float64(time.Second))) {
-				abortCanceled()
-				return
-			}
+		waitSec := cfg.AccountSwitchDelay
+		if roundSuccess == 0 && waitSec < 2 {
+			// Guard against tight busy-looping if every account failed in a round
+			waitSec = 2
+		}
+		firstAcc := accounts[0].Account
+		b.setStatus(func(s *BotStatus) {
+			s.StateText = fmt.Sprintf("第 %d 轮全部完成，%.1f 秒后自动循环第 %d 轮（从 %s 开始）...", round, waitSec, round+1, firstAcc)
+		})
+		b.Log("ok", "🔄 第 %d 轮全部 %d 个账号已执行完，%.1f 秒后自动循环重新开始第 %d 轮（手动点击停止才会终止）...", round, len(accounts), waitSec, round+1)
+		if !sleepCtx(runCtx, time.Duration(waitSec*float64(time.Second))) {
+			abortCanceled()
+			return
 		}
 	}
 

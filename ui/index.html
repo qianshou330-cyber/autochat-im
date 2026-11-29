@@ -884,6 +884,12 @@
             单号出错跳过继续下个号
           </label>
         </div>
+        <div style="margin-top:6px;">
+          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+            <input type="checkbox" id="loop_accounts" checked />
+            账号用完后自动循环重新开始（手动点击停止才停）
+          </label>
+        </div>
         <div id="acctQueue" class="acct-queue"></div>
       </div>
 
@@ -1425,6 +1431,7 @@
         interval_max: parseFloat(document.getElementById('interval_max').value) || 4,
         max_count: parseInt(document.getElementById('max_count').value, 10) || 0,
         account_switch_delay: parseFloat(document.getElementById('account_switch_delay').value) || 2,
+        loop_accounts: document.getElementById('loop_accounts').checked,
         skip_on_error: document.getElementById('skip_on_error').checked,
         force_relogin: document.getElementById('force_relogin').checked,
         remember_login: document.getElementById('remember_login').checked,
@@ -1458,6 +1465,7 @@
       document.getElementById('interval_max').value = cfg.interval_max ?? 4;
       document.getElementById('max_count').value = cfg.max_count ?? 0;
       document.getElementById('account_switch_delay').value = cfg.account_switch_delay ?? 2;
+      document.getElementById('loop_accounts').checked = cfg.loop_accounts !== false;
       document.getElementById('skip_on_error').checked = cfg.skip_on_error !== false;
       document.getElementById('force_relogin').checked = !!cfg.force_relogin;
       document.getElementById('remember_login').checked = cfg.remember_login !== false;
@@ -1475,7 +1483,8 @@
       pill.className = 'pill ' + (st.state || 'idle');
       document.getElementById('statusText').textContent = st.state_text || '就绪';
       document.getElementById('sentCount').textContent = st.sent_count || 0;
-      document.getElementById('acctProgress').textContent = (st.account_index || 0) + '/' + (st.account_total || 0);
+      const acctRatio = (st.account_index || 0) + '/' + (st.account_total || 0);
+      document.getElementById('acctProgress').textContent = (st.round && st.round > 1) ? ('第' + st.round + '轮 ' + acctRatio) : acctRatio;
       document.getElementById('activeChatBadge').textContent = '当前：' + (st.active_chat || '-');
 
       const running = st.state === 'running' || st.state === 'waiting_verify' || st.state === 'stopping';

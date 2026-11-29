@@ -48,6 +48,7 @@ type Config struct {
 	IntervalMax         float64  `json:"interval_max"`          // delay between messages (seconds)
 	MaxCount            int      `json:"max_count"`             // max messages per account in loop/random mode (0 = unlimited)
 	AccountSwitchDelay  float64  `json:"account_switch_delay"`  // delay before switching to next account (seconds)
+	LoopAccounts        bool     `json:"loop_accounts"`         // automatically loop back to account #1 after finishing all accounts until manually stopped
 	SkipOnError         bool     `json:"skip_on_error"`         // continue to next account if one account fails
 	ForceRelogin        bool     `json:"force_relogin"`         // always clear session before first account
 	RememberLogin       bool     `json:"remember_login"`        // tick "记住登录状态"
@@ -90,6 +91,7 @@ func DefaultConfig() Config {
 		IntervalMax:         4,
 		MaxCount:            0,
 		AccountSwitchDelay:  2,
+		LoopAccounts:        true,
 		SkipOnError:         true,
 		ForceRelogin:        false,
 		RememberLogin:       true,
