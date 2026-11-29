@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"math"
+	"math/rand"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -63,17 +65,19 @@ type Config struct {
 	SendMode            string       `json:"send_mode"`             // "once", "loop", "random"
 	IntervalMin         float64      `json:"interval_min"`          // delay between messages (seconds)
 	IntervalMax         float64      `json:"interval_max"`          // delay between messages (seconds)
-	MaxCount            int          `json:"max_count"`             // max messages per account in loop/random mode (0 = unlimited)
-	AccountSwitchDelay  float64      `json:"account_switch_delay"`  // delay before switching to next account (seconds)
-	LoopAccounts        bool         `json:"loop_accounts"`         // automatically loop back to account #1 after finishing all accounts until manually stopped
-	SkipOnError         bool         `json:"skip_on_error"`         // continue to next account if one account fails
-	ForceRelogin        bool         `json:"force_relogin"`         // always clear session before first account
-	RememberLogin       bool         `json:"remember_login"`        // tick "记住登录状态"
-	AutoStart           bool         `json:"auto_start"`            // auto-start task on launch
-	BrowserPath         string       `json:"browser_path"`          // optional custom Chrome/Edge path
-	KeepBrowser         bool         `json:"keep_browser"`          // kept for CLI compatibility
-	UpdateURL           string       `json:"update_url"`            // GitHub Releases API or latest.json URL
-	AutoCheckUpdate     bool         `json:"auto_check_update"`     // silent update check on launch
+	MaxCount              int          `json:"max_count"`                // max messages per account in loop/random mode (0 = unlimited)
+	AccountSwitchDelayMin float64      `json:"account_switch_delay_min"` // min random delay before switching accounts (seconds, default 180)
+	AccountSwitchDelayMax float64      `json:"account_switch_delay_max"` // max random delay before switching accounts (seconds, default 600)
+	AccountSwitchDelay    float64      `json:"account_switch_delay,omitempty"`
+	LoopAccounts          bool         `json:"loop_accounts"` // automatically loop back to account #1 after finishing all accounts until manually stopped
+	SkipOnError           bool         `json:"skip_on_error"` // continue to next account if one account fails
+	ForceRelogin          bool         `json:"force_relogin"` // always clear session before first account
+	RememberLogin         bool         `json:"remember_login"`
+	AutoStart             bool         `json:"auto_start"`
+	BrowserPath           string       `json:"browser_path"`
+	KeepBrowser           bool         `json:"keep_browser"`
+	UpdateURL             string       `json:"update_url"`
+	AutoCheckUpdate       bool         `json:"auto_check_update"`
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
@@ -81,44 +85,46 @@ const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autocha
 func DefaultConfig() Config {
 	defaultText := "👤 推荐人：鱼\n👤 新伙伴：杜"
 	return Config{
-		URL:                 "https://web.jasyqm.com/home",
-		AccountsText:        "",
-		TargetMode:          "group_id",
-		GroupID:             "",
-		TargetChat:          "我的收藏",
-		MessageText:         defaultText,
-		AutoReplaceReferrer: true,
-		AutoRandomAmount:    true,
-		AmountTiers:         DefaultAmountTiers(),
-		AutoChangeAvatar:    true,
-		AutoAvatarProb:      30,
-		AvatarKeyword:       "头像",
-		AvatarFetchCount:    20,
-		AvatarCursor:        0,
-		AvatarCollectPage:   0,
-		UsedAvatarHashes:    []string{},
-		AutoChangeNick:      true,
-		NickPoolText:        "",
-		NickCursor:          0,
-		AutoReplaceNewbie:   true,
-		NewbieNickPoolText:  "",
-		NewbieNickCursor:    0,
-		SplitByLine:         false,
-		Messages:            []string{defaultText},
-		SendMode:            "once",
-		IntervalMin:         2,
-		IntervalMax:         4,
-		MaxCount:            0,
-		AccountSwitchDelay:  2,
-		LoopAccounts:        true,
-		SkipOnError:         true,
-		ForceRelogin:        false,
-		RememberLogin:       true,
-		AutoStart:           false,
-		BrowserPath:         "",
-		KeepBrowser:         true,
-		UpdateURL:           DefaultUpdateURL,
-		AutoCheckUpdate:     true,
+		URL:                   "https://web.jasyqm.com/home",
+		AccountsText:          "",
+		TargetMode:            "group_id",
+		GroupID:               "",
+		TargetChat:            "我的收藏",
+		MessageText:           defaultText,
+		AutoReplaceReferrer:   true,
+		AutoRandomAmount:      true,
+		AmountTiers:           DefaultAmountTiers(),
+		AutoChangeAvatar:      true,
+		AutoAvatarProb:        30,
+		AvatarKeyword:         "头像",
+		AvatarFetchCount:      20,
+		AvatarCursor:          0,
+		AvatarCollectPage:     0,
+		UsedAvatarHashes:      []string{},
+		AutoChangeNick:        true,
+		NickPoolText:          "",
+		NickCursor:            0,
+		AutoReplaceNewbie:     true,
+		NewbieNickPoolText:    "",
+		NewbieNickCursor:      0,
+		SplitByLine:           false,
+		Messages:              []string{defaultText},
+		SendMode:              "once",
+		IntervalMin:           2,
+		IntervalMax:           4,
+		MaxCount:              0,
+		AccountSwitchDelayMin: 180,
+		AccountSwitchDelayMax: 600,
+		AccountSwitchDelay:    180,
+		LoopAccounts:          true,
+		SkipOnError:           true,
+		ForceRelogin:          false,
+		RememberLogin:         true,
+		AutoStart:             false,
+		BrowserPath:           "",
+		KeepBrowser:           true,
+		UpdateURL:             DefaultUpdateURL,
+		AutoCheckUpdate:       true,
 	}
 }
 
@@ -215,9 +221,13 @@ func (c *Config) Normalize() {
 	if c.IntervalMax < c.IntervalMin {
 		c.IntervalMax = c.IntervalMin
 	}
-	if c.AccountSwitchDelay < 0.5 {
-		c.AccountSwitchDelay = 0.5
+	if c.AccountSwitchDelayMin < 0.5 {
+		c.AccountSwitchDelayMin = 0.5
 	}
+	if c.AccountSwitchDelayMax < c.AccountSwitchDelayMin {
+		c.AccountSwitchDelayMax = c.AccountSwitchDelayMin
+	}
+	c.AccountSwitchDelay = c.AccountSwitchDelayMin
 	if c.MaxCount < 0 {
 		c.MaxCount = 0
 	}
@@ -226,6 +236,27 @@ func (c *Config) Normalize() {
 		c.MessageText = strings.Join(c.Messages, "\n")
 	}
 	c.Messages = c.BuildMessageList()
+}
+
+// PickAccountSwitchDelay picks a random switch wait duration in [minSec, maxSec].
+func PickAccountSwitchDelay(minSec, maxSec float64) float64 {
+	if minSec <= 0 {
+		minSec = 0.5
+	}
+	if maxSec <= minSec {
+		return minSec
+	}
+	val := minSec + rand.Float64()*(maxSec-minSec)
+	if maxSec-minSec >= 2 {
+		val = math.Round(val)
+		if val < minSec {
+			val = minSec
+		}
+		if val > maxSec {
+			val = maxSec
+		}
+	}
+	return val
 }
 
 func (c *Config) BuildMessageList() []string {

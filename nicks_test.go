@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -147,5 +149,67 @@ func TestAmountTierRecognitionAndReplacement(t *testing.T) {
 	line3, c3 := ApplyAmountTier("人民币：200", tiers[1], c1+c2)
 	if line1 != "充值金额：16000" || line2 != "人民币：2500" || line3 != "人民币：160" || c1 != 0 || c2 != 1 || c3 != 1 {
 		t.Fatalf("split-by-line mismatch: %q (%d), %q (%d), %q (%d)", line1, c1, line2, c2, line3, c3)
+	}
+}
+
+func TestAccountSwitchDelayRangeAndCountdown(t *testing.T) {
+	def := DefaultConfig()
+	if def.AccountSwitchDelayMin != 180 || def.AccountSwitchDelayMax != 600 {
+		t.Fatalf("expected default switch delay range 180~600, got %.1f~%.1f", def.AccountSwitchDelayMin, def.AccountSwitchDelayMax)
+	}
+
+	// Custom normalization when max < min
+	c := DefaultConfig()
+	c.AccountSwitchDelayMin = 300
+	c.AccountSwitchDelayMax = 100
+	c.Normalize()
+	if c.AccountSwitchDelayMin != 300 || c.AccountSwitchDelayMax != 300 {
+		t.Fatalf("expected max clamped up to min (300), got %.1f~%.1f", c.AccountSwitchDelayMin, c.AccountSwitchDelayMax)
+	}
+
+	// PickAccountSwitchDelay stays strictly within [180, 600] and produces varied random values
+	seen := make(map[int]struct{})
+	for i := 0; i < 200; i++ {
+		v := PickAccountSwitchDelay(180, 600)
+		if v < 180 || v > 600 {
+			t.Fatalf("picked switch delay %.1f out of [180, 600]", v)
+		}
+		seen[int(v)] = struct{}{}
+	}
+	if len(seen) < 20 {
+		t.Fatalf("expected varied random switch delays in [180, 600], got only %d distinct values", len(seen))
+	}
+
+	// Verify Chinese duration formatter
+	if got := formatDurationCN(342); got != "5分42秒 (342秒)" {
+		t.Fatalf("formatDurationCN(342) = %q", got)
+	}
+	if got := formatDurationCN(180); got != "3分 (180秒)" {
+		t.Fatalf("formatDurationCN(180) = %q", got)
+	}
+	if got := formatDurationCN(45); got != "45秒" {
+		t.Fatalf("formatDurationCN(45) = %q", got)
+	}
+
+	// Verify long countdown updates status and cancels instantaneously on Stop
+	bot := NewBot(t.TempDir(), false)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	ok := bot.waitSwitchCountdown(ctx, 300, func(remain int) string {
+		return "剩余 " + formatDurationCN(float64(remain))
+	})
+	elapsed := time.Since(start)
+	if ok {
+		t.Fatalf("expected waitSwitchCountdown to return false when canceled")
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("expected immediate cancellation, took %v", elapsed)
+	}
+	if st, _ := bot.Snapshot(); st.StateText == "" {
+		t.Fatalf("expected countdown StateText to be populated before cancel")
 	}
 }

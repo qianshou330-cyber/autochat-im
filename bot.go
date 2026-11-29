@@ -619,8 +619,13 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 					return
 				}
 				if hasNext && i+1 < len(accounts) {
-					b.Log("warn", "已开启失败跳过，%.1f 秒后自动切换下一个账号...", cfg.AccountSwitchDelay)
-					if !sleepCtx(runCtx, time.Duration(cfg.AccountSwitchDelay*float64(time.Second))) {
+					nextAcc := accounts[i+1].Account
+					waitSec := resolveSwitchDelay(cfg)
+					b.Log("warn", "已开启失败跳过，按随机间隔 [%g~%g秒] 本次等待 %s 后自动切换下一个账号 (%s)...",
+						cfg.AccountSwitchDelayMin, cfg.AccountSwitchDelayMax, formatDurationCN(waitSec), nextAcc)
+					if !b.waitSwitchCountdown(runCtx, waitSec, func(remain int) string {
+						return fmt.Sprintf("第 %d 轮 · 失败跳过等待切号：剩余 %s → %s", round, formatDurationCN(float64(remain)), nextAcc)
+					}) {
 						abortCanceled()
 						return
 					}
@@ -637,11 +642,12 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 
 			if i+1 < len(accounts) {
 				nextAcc := accounts[i+1].Account
-				b.setStatus(func(s *BotStatus) {
-					s.StateText = fmt.Sprintf("第 %d 轮 · 等待 %.1f 秒后切换下一个账号: %s", round, cfg.AccountSwitchDelay, nextAcc)
-				})
-				b.Log("info", "正在准备切换下一个账号 (%s)，等待 %.1f 秒...", nextAcc, cfg.AccountSwitchDelay)
-				if !sleepCtx(runCtx, time.Duration(cfg.AccountSwitchDelay*float64(time.Second))) {
+				waitSec := resolveSwitchDelay(cfg)
+				b.Log("info", "正在准备切换下一个账号 (%s)，按随机间隔 [%g~%g秒] 本次等待 %s...",
+					nextAcc, cfg.AccountSwitchDelayMin, cfg.AccountSwitchDelayMax, formatDurationCN(waitSec))
+				if !b.waitSwitchCountdown(runCtx, waitSec, func(remain int) string {
+					return fmt.Sprintf("第 %d 轮 · 随机等待切号：剩余 %s → %s", round, formatDurationCN(float64(remain)), nextAcc)
+				}) {
 					abortCanceled()
 					return
 				}
@@ -652,17 +658,17 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 			break
 		}
 
-		waitSec := cfg.AccountSwitchDelay
+		waitSec := resolveSwitchDelay(cfg)
 		if roundSuccess == 0 && waitSec < 2 {
 			// Guard against tight busy-looping if every account failed in a round
 			waitSec = 2
 		}
 		firstAcc := accounts[0].Account
-		b.setStatus(func(s *BotStatus) {
-			s.StateText = fmt.Sprintf("第 %d 轮全部完成，%.1f 秒后自动循环第 %d 轮（从 %s 开始）...", round, waitSec, round+1, firstAcc)
-		})
-		b.Log("ok", "🔄 第 %d 轮全部 %d 个账号已执行完，%.1f 秒后自动循环重新开始第 %d 轮（手动点击停止才会终止）...", round, len(accounts), waitSec, round+1)
-		if !sleepCtx(runCtx, time.Duration(waitSec*float64(time.Second))) {
+		b.Log("ok", "🔄 第 %d 轮全部 %d 个账号已执行完，按随机间隔 [%g~%g秒] 本次等待 %s 后自动循环开始第 %d 轮（手动停止才停）...",
+			round, len(accounts), cfg.AccountSwitchDelayMin, cfg.AccountSwitchDelayMax, formatDurationCN(waitSec), round+1)
+		if !b.waitSwitchCountdown(runCtx, waitSec, func(remain int) string {
+			return fmt.Sprintf("第 %d 轮完成 · 随机等待循环第 %d 轮：剩余 %s → %s", round, round+1, formatDurationCN(float64(remain)), firstAcc)
+		}) {
 			abortCanceled()
 			return
 		}
@@ -673,6 +679,64 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 		s.StateText = fmt.Sprintf("全部完成（成功 %d / 失败 %d · 共发 %d 条）", s.SuccessCount, s.FailCount, s.SentCount)
 	})
 	b.Log("ok", "🎉 全部 %d 个账号已执行完毕！", len(accounts))
+}
+
+func resolveSwitchDelay(cfg Config) float64 {
+	minSec := cfg.AccountSwitchDelayMin
+	maxSec := cfg.AccountSwitchDelayMax
+	if minSec <= 0 && maxSec <= 0 && cfg.AccountSwitchDelay > 0 {
+		return cfg.AccountSwitchDelay
+	}
+	return PickAccountSwitchDelay(minSec, maxSec)
+}
+
+func formatDurationCN(sec float64) string {
+	total := int(sec + 0.5)
+	if total < 1 {
+		return fmt.Sprintf("%.1f秒", sec)
+	}
+	if total < 60 {
+		return fmt.Sprintf("%d秒", total)
+	}
+	m := total / 60
+	s := total % 60
+	if s == 0 {
+		return fmt.Sprintf("%d分 (%d秒)", m, total)
+	}
+	return fmt.Sprintf("%d分%d秒 (%d秒)", m, s, total)
+}
+
+func (b *Bot) waitSwitchCountdown(runCtx context.Context, waitSec float64, labelFn func(remainSec int) string) bool {
+	if waitSec <= 0 {
+		return runCtx.Err() == nil
+	}
+	if waitSec <= 1.5 {
+		if labelFn != nil {
+			b.setStatus(func(s *BotStatus) { s.StateText = labelFn(int(waitSec + 0.5)) })
+		}
+		return sleepCtx(runCtx, time.Duration(waitSec*float64(time.Second)))
+	}
+	deadline := time.Now().Add(time.Duration(waitSec * float64(time.Second)))
+	for {
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			return runCtx.Err() == nil
+		}
+		if labelFn != nil {
+			remSec := int(remain.Seconds() + 0.99)
+			if remSec < 1 {
+				remSec = 1
+			}
+			b.setStatus(func(s *BotStatus) { s.StateText = labelFn(remSec) })
+		}
+		step := time.Second
+		if remain < step {
+			step = remain
+		}
+		if !sleepCtx(runCtx, step) {
+			return false
+		}
+	}
 }
 
 func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, acc AccountCred, idx, total int) (int, error) {

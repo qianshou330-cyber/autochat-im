@@ -658,7 +658,8 @@ func TestBatchLoopAccountsCyclesUntilManualStop(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.LoopAccounts = true
 		cfg.SkipOnError = true
-		cfg.AccountSwitchDelay = 0.01 // fast test delay
+		cfg.AccountSwitchDelayMin = 0.01
+		cfg.AccountSwitchDelayMax = 0.01
 		bot.runBatchLoop(runCtx, cfg, accounts)
 
 		st, _ := bot.Snapshot()
@@ -687,7 +688,8 @@ func TestBatchLoopAccountsCyclesUntilManualStop(t *testing.T) {
 		}
 		cfg := DefaultConfig()
 		cfg.LoopAccounts = false
-		cfg.AccountSwitchDelay = 0.01
+		cfg.AccountSwitchDelayMin = 0.01
+		cfg.AccountSwitchDelayMax = 0.01
 		bot.runBatchLoop(context.Background(), cfg, accounts)
 
 		st, _ := bot.Snapshot()

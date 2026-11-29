@@ -982,20 +982,25 @@
             placeholder="每行粘贴一个账号和密码，支持空格 / Tab / ---- / : / , 分隔&#10;例如：&#10;user001 123456&#10;user002----abcdef&#10;发完内置文本后自动切换下一个账号"></textarea>
           <div class="hint">仅保存在你本地 config.json，不会上传到网络。</div>
         </div>
-        <div class="row-2" style="align-items:center;">
+        <div class="row-2" style="align-items:end;margin-bottom:6px;">
           <div>
-            <label class="field-label">切号间隔 (秒)</label>
-            <input type="number" id="account_switch_delay" min="0.5" step="0.5" value="2" />
+            <label class="field-label">切号随机间隔最小 (秒)</label>
+            <input type="number" id="account_switch_delay_min" min="0.5" step="1" value="180" />
           </div>
-          <label class="check-item" style="margin-top:16px;">
-            <input type="checkbox" id="skip_on_error" checked />
-            单号出错跳过继续下个号
-          </label>
+          <div>
+            <label class="field-label">切号随机间隔最大 (秒)</label>
+            <input type="number" id="account_switch_delay_max" min="0.5" step="1" value="600" />
+          </div>
         </div>
-        <div style="margin-top:6px;">
+        <div class="hint" style="margin:-2px 0 6px;">默认 180~600 秒（3~10 分钟）随机等待切号，可按需自定义调节。</div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
           <label class="check-item" style="color:#1d4ed8;font-weight:600;">
             <input type="checkbox" id="loop_accounts" checked />
             账号用完后自动循环重新开始（手动点击停止才停）
+          </label>
+          <label class="check-item">
+            <input type="checkbox" id="skip_on_error" checked />
+            单号出错跳过继续下个号
           </label>
         </div>
         <div id="acctQueue" class="acct-queue"></div>
@@ -1657,7 +1662,8 @@
         interval_min: parseFloat(document.getElementById('interval_min').value) || 2,
         interval_max: parseFloat(document.getElementById('interval_max').value) || 4,
         max_count: parseInt(document.getElementById('max_count').value, 10) || 0,
-        account_switch_delay: parseFloat(document.getElementById('account_switch_delay').value) || 2,
+        account_switch_delay_min: parseFloat(document.getElementById('account_switch_delay_min').value) || 180,
+        account_switch_delay_max: parseFloat(document.getElementById('account_switch_delay_max').value) || 600,
         loop_accounts: document.getElementById('loop_accounts').checked,
         skip_on_error: document.getElementById('skip_on_error').checked,
         force_relogin: document.getElementById('force_relogin').checked,
@@ -1693,7 +1699,8 @@
       document.getElementById('interval_min').value = cfg.interval_min ?? 2;
       document.getElementById('interval_max').value = cfg.interval_max ?? 4;
       document.getElementById('max_count').value = cfg.max_count ?? 0;
-      document.getElementById('account_switch_delay').value = cfg.account_switch_delay ?? 2;
+      document.getElementById('account_switch_delay_min').value = cfg.account_switch_delay_min ?? 180;
+      document.getElementById('account_switch_delay_max').value = cfg.account_switch_delay_max ?? 600;
       document.getElementById('loop_accounts').checked = cfg.loop_accounts !== false;
       document.getElementById('skip_on_error').checked = cfg.skip_on_error !== false;
       document.getElementById('force_relogin').checked = !!cfg.force_relogin;
