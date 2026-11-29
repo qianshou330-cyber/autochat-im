@@ -30,3 +30,11 @@ func openURLFallback(url string) error {
 	}
 	return exec.Command("xdg-open", url).Start()
 }
+
+func findBrowserFromRegistry(exeName string) string {
+	return ""
+}
+
+func showInfoNotice(title, text string) {}
+
+func showErrorNoticeSync(title, text string) {}

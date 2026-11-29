@@ -71,6 +71,7 @@ func main() {
 
 	bot := NewBot(appDir, !*cliMode)
 	updater := NewUpdater(bot)
+	envInstaller := NewEnvInstaller(bot, appDir)
 
 	if *justUpdated {
 		bot.Log("ok", "软件已成功在线更新并自动重启至 v%s！", AppVersion)
@@ -147,6 +148,7 @@ func main() {
 		st, logs := bot.Snapshot()
 		updInfo, updProg := updater.Snapshot()
 		avatars, _ := ListAvatars(appDir)
+		envSt := InspectBrowserEnv(appDir, c.BrowserPath)
 		writeJSON(w, map[string]any{
 			"version":         AppVersion,
 			"author":          AppAuthor,
@@ -156,6 +158,8 @@ func main() {
 			"logs":            logs,
 			"avatars":         avatars,
 			"avatars_dir":     AvatarsDir(appDir),
+			"env_status":      envSt,
+			"env_progress":    envInstaller.Snapshot(),
 			"update_info":     updInfo,
 			"update_progress": updProg,
 		})
@@ -353,6 +357,43 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "items": []AvatarInfo{}})
 	})
 
+	mux.HandleFunc("/api/env/check", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		bp := cfg.BrowserPath
+		cfgMu.RUnlock()
+		writeJSON(w, map[string]any{
+			"ok":       true,
+			"env":      InspectBrowserEnv(appDir, bp),
+			"progress": envInstaller.Snapshot(),
+		})
+	})
+
+	mux.HandleFunc("/api/env/install-chrome", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		err := envInstaller.StartInstall(func(chromePath string) {
+			cfgMu.RLock()
+			c := cfg
+			cfgMu.RUnlock()
+			envNow := InspectBrowserEnv(appDir, c.BrowserPath)
+			bot.broadcast("env_status", envNow)
+			if !*noBootBrowser {
+				go func() {
+					if rerr := bot.RestartEmbeddedBrowser(c); rerr != nil {
+						bot.Log("error", "启用便携版 Chrome 内核失败: %v", rerr)
+					}
+				}()
+			}
+		}, nil)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("/api/clear-logs", func(w http.ResponseWriter, r *http.Request) {
 		bot.ClearLogs()
 		writeJSON(w, map[string]any{"ok": true})
@@ -527,24 +568,68 @@ func main() {
 	uiURL := fmt.Sprintf("http://%s", ln.Addr().String())
 	bot.Log("info", "软件已启动 (v%s · 作者：%s): %s", AppVersion, AppAuthor, uiURL)
 
-	// Immediately boot the left-side visual Chrome browser on startup!
-	if !*noBootBrowser {
-		cfgMu.RLock()
-		bootCfg := cfg
-		cfgMu.RUnlock()
-		go bot.BootEmbeddedBrowser(bootCfg)
-	}
-
-	var uiCmd *exec.Cmd
+	var uiMu sync.Mutex
 	var uiProfile string
-	if !*noOpen {
-		browserPath, _ := FindBrowser(cfg.BrowserPath)
-		uiCmd, uiProfile, _ = LaunchControlPanel(browserPath, uiURL, appDir)
-		if uiCmd != nil {
+	launchUIWindow := func(browserPath string) {
+		cmd, prof, _ := LaunchControlPanel(browserPath, uiURL, appDir)
+		if prof != "" {
+			uiMu.Lock()
+			uiProfile = prof
+			uiMu.Unlock()
+		}
+		if cmd != nil {
 			go func(c *exec.Cmd) {
 				_ = c.Wait()
 				lifecycle.MarkUIProcessExited(time.Now().UnixMilli())
-			}(uiCmd)
+			}(cmd)
+		}
+	}
+
+	// Startup environment check: detect Google Chrome / Portable Chrome / Microsoft Edge.
+	// If NO Chromium browser exists on the machine, automatically download & extract a portable
+	// Google Chrome kernel (zero admin rights) and auto-open the desktop window once ready.
+	startupEnv := InspectBrowserEnv(appDir, cfg.BrowserPath)
+	if startupEnv.Ready {
+		bot.Log("ok", "运行环境检测通过：%s（%s）", startupEnv.ActiveEngine, startupEnv.ActivePath)
+		if !*noBootBrowser {
+			cfgMu.RLock()
+			bootCfg := cfg
+			cfgMu.RUnlock()
+			go bot.BootEmbeddedBrowser(bootCfg)
+		}
+		if !*noOpen {
+			launchUIWindow(startupEnv.ActivePath)
+		}
+	} else {
+		bot.Log("warn", "运行环境检测：未检测到本机安装 Chrome 或 Edge 浏览器，正在自动下载便携版谷歌 Chrome 内核...")
+		bot.Viewport.BroadcastError("未检测到本机安装谷歌 Chrome / Edge 浏览器，正在自动下载内置便携版 Chrome 内核，完成后将自动启动...")
+		if !*noOpen {
+			showInfoNotice(
+				"算力IM 自动登录发言助手 · 首次环境自动配置",
+				"检测到当前电脑未安装谷歌 Chrome 或 Edge 浏览器。\n\n软件正在后台自动从高速镜像下载【内置便携版谷歌 Chrome 内核】（免安装、无需管理员权限），完成后会自动弹出主界面，请稍候...",
+			)
+			// Try opening fallback system browser if any exists so the user can watch the live progress bar.
+			launchUIWindow("")
+		}
+		if !*noBootBrowser {
+			_ = envInstaller.StartInstall(func(chromePath string) {
+				cfgMu.RLock()
+				c := cfg
+				cfgMu.RUnlock()
+				bot.broadcast("env_status", InspectBrowserEnv(appDir, c.BrowserPath))
+				go bot.BootEmbeddedBrowser(c)
+				if !*noOpen && !lifecycle.everStreamed.Load() {
+					launchUIWindow(chromePath)
+				}
+			}, func(installErr error) {
+				if !*noOpen && !lifecycle.everStreamed.Load() {
+					showErrorNoticeSync(
+						"算力IM 自动登录发言助手 · 运行环境配置失败",
+						fmt.Sprintf("自动下载内置便携版谷歌 Chrome 内核失败：%v\n\n请检查网络连接后重新双击本软件重试，或先手动安装 Google Chrome / Microsoft Edge 浏览器。", installErr),
+					)
+					triggerQuit()
+				}
+			})
 		}
 	}
 
@@ -576,7 +661,7 @@ func main() {
 
 	// Multi-layer window-close detector: exits cleanly within ~1s of clicking X
 	// so no automation continues running in background and the .exe is immediately unlocked,
-	// while NEVER quitting during cold-start/update-restart or while any UI stream is connected.
+	// while NEVER quitting during cold-start/update-restart, portable Chrome download, or while any UI stream is connected.
 	if !*noOpen {
 		go func() {
 			ticker := time.NewTicker(250 * time.Millisecond)
@@ -586,6 +671,9 @@ func main() {
 				case <-quitCh:
 					return
 				case <-ticker.C:
+					if envInstaller.IsInstalling() {
+						continue
+					}
 					activeStreams := int(activeSSE.Load()) + bot.Viewport.ActiveClients()
 					if lifecycle.ShouldQuit(time.Now().UnixMilli(), activeStreams) {
 						triggerQuit()
@@ -614,8 +702,11 @@ func main() {
 	// Deliberately do NOT kill uiCmd's process tree to avoid harming shared Chrome/Edge or a newly restarted window.
 	_ = server.Close()
 	bot.CloseBrowser()
-	if uiProfile != "" {
-		_ = os.RemoveAll(uiProfile)
+	uiMu.Lock()
+	profToRemove := uiProfile
+	uiMu.Unlock()
+	if profToRemove != "" {
+		_ = os.RemoveAll(profToRemove)
 	}
 	os.Exit(0)
 }

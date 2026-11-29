@@ -358,7 +358,7 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 	b.closeBrowserLocked()
 	b.mu.Unlock()
 
-	browserPath, err := FindBrowser(cfg.BrowserPath)
+	browserPath, err := FindBrowserWithAppDir(b.appDir, cfg.BrowserPath)
 	if err != nil {
 		return nil, false, err
 	}

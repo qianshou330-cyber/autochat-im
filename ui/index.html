@@ -677,6 +677,9 @@
       <span class="stat-badge">已发送：<b id="sentCount">0</b> 条</span>
     </div>
     <div class="header-right">
+      <button id="btnEnvStatus" class="btn btn-outline btn-sm" onclick="openEnvModal(true)" title="点击查看浏览器内核运行环境或自动安装便携版谷歌 Chrome 内核">
+        环境检测中...
+      </button>
       <button id="btnCheckUpdate" class="btn btn-outline btn-sm update-btn" onclick="openUpdateModal(true)">
         检查更新
         <span class="update-dot"></span>
@@ -711,7 +714,10 @@
         <div id="browserLoading" class="browser-loading">
           <div class="spinner" id="browserSpinner"></div>
           <div id="browserLoadingText" style="text-align:center;max-width:460px;padding:0 16px;line-height:1.6;">正在启动左侧可视化 Chrome 浏览器...</div>
-          <button id="browserRetryBtn" class="btn btn-primary btn-sm hidden" style="margin-top:6px;flex:0 0 auto;padding:7px 18px;font-size:12.5px;" onclick="restartBrowser()">重试启动浏览器</button>
+          <div id="browserErrorActions" class="hidden" style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;justify-content:center;">
+            <button id="browserRetryBtn" class="btn btn-primary btn-sm" style="flex:0 0 auto;padding:7px 16px;font-size:12.5px;" onclick="restartBrowser()">重试启动浏览器</button>
+            <button id="browserInstallChromeBtn" class="btn btn-outline btn-sm" style="flex:0 0 auto;padding:7px 16px;font-size:12.5px;" onclick="openEnvModal(true)">自动下载便携版 Chrome 内核</button>
+          </div>
         </div>
         <canvas id="browserCanvas" tabindex="0"></canvas>
         <input id="imeProxy" type="text" autocomplete="off" />
@@ -939,6 +945,45 @@
         <button class="btn btn-outline btn-sm" onclick="checkUpdateNow()">重新检查</button>
         <button class="btn btn-outline btn-sm" onclick="closeUpdateModal()">稍后提醒</button>
         <button id="btnApplyUpdate" class="btn btn-primary btn-sm" style="flex:0 0 auto;min-width:150px;" onclick="applyUpdateNow()" disabled>立即更新并自动重启</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Browser Environment Check & Portable Chrome Auto-Install Modal -->
+  <div id="envModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>运行环境检测与 Chrome 内核安装</h2>
+        <button class="modal-close" onclick="closeEnvModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="ver-compare">
+          <div>
+            <div style="font-size:11.5px;color:#64748b;">当前生效内核</div>
+            <div id="envActiveEngine" class="ver-pill">检测中...</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:11.5px;color:#64748b;">环境状态</div>
+            <div id="envReadyBadge" class="ver-pill">检测中...</div>
+          </div>
+        </div>
+
+        <div id="envSummaryMsg" style="font-size:13px;color:#334155;margin-bottom:8px;line-height:1.55;">正在检测本机谷歌 Chrome / Edge 浏览器环境...</div>
+        <div id="envPathBox" class="update-notes" style="font-family:Consolas,monospace;font-size:11.5px;margin-bottom:10px;"></div>
+
+        <div id="envProgressWrap" class="progress-wrap">
+          <div class="progress-track"><div id="envProgressBar" class="progress-bar"></div></div>
+          <div id="envProgressMsg" class="progress-msg">准备下载...</div>
+        </div>
+
+        <div class="hint" style="margin-top:4px;">
+          说明：本软件依赖 Chromium 浏览器内核驱动左屏可视化窗口；若电脑未安装谷歌浏览器，可点击下方按钮免安装自动下载官方【便携版谷歌 Chrome 内核】（优先国内高速镜像，不修改系统设置、无需管理员权限）。
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline btn-sm" onclick="recheckEnvNow()">重新检测</button>
+        <button class="btn btn-outline btn-sm" onclick="closeEnvModal()">关闭</button>
+        <button id="btnInstallChrome" class="btn btn-primary btn-sm" style="flex:0 0 auto;min-width:170px;" onclick="installPortableChromeNow()">自动下载便携版 Chrome 内核</button>
       </div>
     </div>
   </div>
@@ -1216,7 +1261,7 @@
     const loadingEl = document.getElementById('browserLoading');
     const loadingSpinner = document.getElementById('browserSpinner');
     const loadingText = document.getElementById('browserLoadingText');
-    const retryBtn = document.getElementById('browserRetryBtn');
+    const errorActions = document.getElementById('browserErrorActions');
     const imeProxy = document.getElementById('imeProxy');
     let viewW = 960, viewH = 740;
     let resizeTimer = null;
@@ -1228,11 +1273,11 @@
       if (isError) {
         loadingSpinner.classList.add('hidden');
         loadingText.style.color = '#f87171';
-        retryBtn.classList.remove('hidden');
+        errorActions.classList.remove('hidden');
       } else {
         loadingSpinner.classList.remove('hidden');
         loadingText.style.color = '#94a3b8';
-        retryBtn.classList.add('hidden');
+        errorActions.classList.add('hidden');
       }
     }
 
@@ -1588,6 +1633,152 @@
       }
     }
 
+    // ---- Browser Environment Check & Portable Chrome Auto-Install ----
+    let latestEnvStatus = null;
+    let isInstallingChrome = false;
+
+    function renderEnvStatus(env, autoPopup) {
+      if (!env) return;
+      latestEnvStatus = env;
+      const btn = document.getElementById('btnEnvStatus');
+      const engineEl = document.getElementById('envActiveEngine');
+      const readyEl = document.getElementById('envReadyBadge');
+      const summaryEl = document.getElementById('envSummaryMsg');
+      const pathBox = document.getElementById('envPathBox');
+      const installBtn = document.getElementById('btnInstallChrome');
+
+      engineEl.textContent = env.active_engine || '未知';
+      summaryEl.textContent = env.summary || '';
+
+      const lines = [];
+      lines.push('谷歌 Chrome：' + (env.has_google_chrome ? '已就绪' : '未检测到'));
+      lines.push('内置便携版 Chrome 内核：' + (env.has_portable_chrome ? '已安装' : '未下载'));
+      lines.push('Microsoft Edge 内核：' + (env.has_edge ? '已检测到' : '未检测到'));
+      if (env.active_path) lines.push('当前内核路径：' + env.active_path);
+      if (env.portable_dir) lines.push('便携内核目录：' + env.portable_dir);
+      pathBox.textContent = lines.join('\n');
+
+      if (env.ready && env.has_google_chrome) {
+        btn.textContent = env.has_portable_chrome && env.active_engine.includes('便携') ? '✓ 便携 Chrome 内核' : '✓ Chrome 内核就绪';
+        btn.style.color = '#15803d';
+        btn.style.borderColor = '#86efac';
+        btn.style.background = '#f0fdf4';
+        readyEl.textContent = '已就绪';
+        readyEl.className = 'ver-pill new';
+        if (!isInstallingChrome) {
+          installBtn.disabled = false;
+          installBtn.textContent = env.has_portable_chrome ? '重新下载便携版 Chrome 内核' : '下载内置便携版 Chrome 内核';
+        }
+      } else if (env.ready) {
+        btn.textContent = '⚡ ' + (env.active_engine || 'Edge 内核');
+        btn.style.color = '#1d4ed8';
+        btn.style.borderColor = '#93c5fd';
+        btn.style.background = '#eff6ff';
+        readyEl.textContent = '兼容运行中';
+        readyEl.className = 'ver-pill';
+        if (!isInstallingChrome) {
+          installBtn.disabled = false;
+          installBtn.textContent = '自动下载便携版 Chrome 内核';
+        }
+      } else {
+        btn.textContent = '⚠ 缺少 Chrome 内核';
+        btn.style.color = '#b91c1c';
+        btn.style.borderColor = '#fca5a5';
+        btn.style.background = '#fef2f2';
+        readyEl.textContent = '需要自动安装';
+        readyEl.className = 'ver-pill';
+        if (!isInstallingChrome) {
+          installBtn.disabled = false;
+          installBtn.textContent = '立即自动下载便携版 Chrome 内核';
+        }
+        if (autoPopup) {
+          document.getElementById('envModal').classList.add('show');
+        }
+      }
+    }
+
+    function handleEnvProgress(prog) {
+      if (!prog || !prog.stage || prog.stage === 'idle') return;
+      const wrap = document.getElementById('envProgressWrap');
+      const bar = document.getElementById('envProgressBar');
+      const msg = document.getElementById('envProgressMsg');
+      const installBtn = document.getElementById('btnInstallChrome');
+
+      wrap.classList.add('show');
+      bar.style.width = Math.max(0, Math.min(100, prog.percent || 0)) + '%';
+      msg.textContent = prog.message || '';
+
+      if (prog.stage === 'resolving' || prog.stage === 'downloading' || prog.stage === 'extracting') {
+        isInstallingChrome = true;
+        installBtn.disabled = true;
+        installBtn.textContent = '正在下载安装中 (' + (prog.percent || 0) + '%)...';
+        showBrowserLoading(prog.message || '正在自动下载便携版 Chrome 内核...', false);
+      } else if (prog.stage === 'done') {
+        isInstallingChrome = false;
+        installBtn.disabled = false;
+        installBtn.textContent = '重新下载便携版 Chrome 内核';
+        showToast('🎉 便携版谷歌 Chrome 内核安装完成，正在启动浏览器！');
+        showBrowserLoading('便携版谷歌 Chrome 内核已就绪，正在打开网页...', false);
+        recheckEnvNow();
+      } else if (prog.stage === 'error') {
+        isInstallingChrome = false;
+        installBtn.disabled = false;
+        installBtn.textContent = '重试下载便携版 Chrome 内核';
+        showToast('下载便携版 Chrome 内核失败：' + (prog.message || '未知错误'));
+      }
+    }
+
+    function openEnvModal(refresh) {
+      document.getElementById('envModal').classList.add('show');
+      if (refresh || !latestEnvStatus) {
+        recheckEnvNow();
+      } else {
+        renderEnvStatus(latestEnvStatus, false);
+      }
+    }
+
+    function closeEnvModal() {
+      document.getElementById('envModal').classList.remove('show');
+    }
+
+    async function recheckEnvNow() {
+      try {
+        const res = await fetch('/api/env/check', { cache: 'no-store' });
+        const data = await res.json();
+        if (data.env) renderEnvStatus(data.env, false);
+        if (data.progress && data.progress.stage && data.progress.stage !== 'idle') {
+          handleEnvProgress(data.progress);
+        }
+      } catch (e) {
+        showToast('环境检测失败：' + e.message);
+      }
+    }
+
+    async function installPortableChromeNow() {
+      isInstallingChrome = true;
+      const installBtn = document.getElementById('btnInstallChrome');
+      installBtn.disabled = true;
+      installBtn.textContent = '正在启动下载...';
+      document.getElementById('envProgressWrap').classList.add('show');
+      document.getElementById('envProgressBar').style.width = '2%';
+      document.getElementById('envProgressMsg').textContent = '正在连接高速镜像获取便携版谷歌 Chrome 内核...';
+      try {
+        const res = await fetch('/api/env/install-chrome', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) {
+          isInstallingChrome = false;
+          installBtn.disabled = false;
+          installBtn.textContent = '重试下载便携版 Chrome 内核';
+          showToast(data.error || '启动安装失败');
+        }
+      } catch (e) {
+        isInstallingChrome = false;
+        installBtn.disabled = false;
+        installBtn.textContent = '重试下载便携版 Chrome 内核';
+        showToast('请求失败：' + e.message);
+      }
+    }
+
     async function loadState(attempt = 1) {
       try {
         const res = await fetch('/api/state', { cache: 'no-store' });
@@ -1599,6 +1790,15 @@
         applyConfig(data.config);
         applyStatus(data.status);
         renderAvatarPool(data.avatars || []);
+        if (data.env_status) {
+          renderEnvStatus(data.env_status, data.env_status.needs_install);
+        }
+        if (data.env_progress && data.env_progress.stage && data.env_progress.stage !== 'idle') {
+          handleEnvProgress(data.env_progress);
+          if (data.env_progress.stage === 'resolving' || data.env_progress.stage === 'downloading' || data.env_progress.stage === 'extracting') {
+            document.getElementById('envModal').classList.add('show');
+          }
+        }
         const box = document.getElementById('logBox');
         box.innerHTML = '';
         (data.logs || []).forEach(appendLog);
@@ -1690,6 +1890,8 @@
           if (msg.type === 'log') appendLog(msg.data);
           else if (msg.type === 'status') applyStatus(msg.data);
           else if (msg.type === 'clear_logs') document.getElementById('logBox').innerHTML = '';
+          else if (msg.type === 'env_status') renderEnvStatus(msg.data, false);
+          else if (msg.type === 'env_progress') handleEnvProgress(msg.data);
           else if (msg.type === 'update_available') renderUpdateInfo(msg.data, true);
           else if (msg.type === 'update_progress') handleUpdateProgress(msg.data);
         } catch (err) {}
