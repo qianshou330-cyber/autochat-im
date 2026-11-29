@@ -143,9 +143,25 @@ func parseSemver(v string) [3]int {
 	return out
 }
 
-var sha256LineRe = regexp.MustCompile(`(?i)sha256[:\s=]+([0-9a-f]{64})`)
+var (
+	sha256LineRe    = regexp.MustCompile(`(?i)sha256[:\s=]+([0-9a-f]{64})`)
+	ghReleaseAPIRe  = regexp.MustCompile(`^https://api\.github\.com/repos/([^/]+/[^/]+)/releases/latest/?$`)
+)
 
-// CheckUpdate queries either a generic latest.json manifest or a GitHub Releases API endpoint.
+func buildManifestCandidates(updateURL string) []string {
+	if m := ghReleaseAPIRe.FindStringSubmatch(updateURL); len(m) == 2 {
+		cdnURL := "https://github.com/" + m[1] + "/releases/latest/download/latest.json"
+		return []string{
+			cdnURL,
+			"https://ghfast.top/" + cdnURL,
+			updateURL,
+		}
+	}
+	return []string{updateURL}
+}
+
+// CheckUpdate queries either a generic latest.json manifest or a GitHub Releases API endpoint,
+// automatically preferring the zero-rate-limit GitHub Releases CDN latest.json with mirror fallback.
 func (u *Updater) CheckUpdate(ctx context.Context, updateURL string) UpdateInfo {
 	info := UpdateInfo{
 		CurrentVersion: AppVersion,
@@ -157,34 +173,52 @@ func (u *Updater) CheckUpdate(ctx context.Context, updateURL string) UpdateInfo 
 		return info
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateURL, nil)
-	if err != nil {
-		info.Error = fmt.Sprintf("更新地址格式错误: %v", err)
-		return info
-	}
-	req.Header.Set("User-Agent", "AutoChat/"+AppVersion)
-	req.Header.Set("Accept", "application/vnd.github+json, application/json")
+	client := &http.Client{Timeout: 12 * time.Second}
+	candidates := buildManifestCandidates(updateURL)
+	var body []byte
+	var lastErr string
 
-	resp, err := client.Do(req)
-	if err != nil {
-		info.Error = fmt.Sprintf("连接更新服务器失败: %v", err)
-		return info
-	}
-	defer resp.Body.Close()
+	for _, candidate := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
+		if err != nil {
+			lastErr = fmt.Sprintf("更新地址格式错误: %v", err)
+			continue
+		}
+		req.Header.Set("User-Agent", "AutoChat/"+AppVersion)
+		req.Header.Set("Accept", "application/vnd.github+json, application/json")
 
-	if resp.StatusCode == http.StatusNotFound {
-		info.Error = "更新源暂未发布任何版本（404），待发布新版本后即可自动检测"
-		return info
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		info.Error = fmt.Sprintf("更新服务器返回异常状态码: HTTP %d", resp.StatusCode)
-		return info
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = fmt.Sprintf("连接更新服务器失败: %v", err)
+			continue
+		}
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		resp.Body.Close()
+
+		if resp.StatusCode == http.StatusNotFound {
+			lastErr = "更新源暂未发布任何版本（404）"
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Sprintf("更新服务器返回异常状态码: HTTP %d", resp.StatusCode)
+			continue
+		}
+		if rerr != nil {
+			lastErr = fmt.Sprintf("读取更新信息失败: %v", rerr)
+			continue
+		}
+		if len(data) > 0 && strings.HasPrefix(strings.TrimSpace(string(data)), "{") {
+			body = data
+			break
+		}
+		lastErr = "更新源返回了非 JSON 内容"
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		info.Error = fmt.Sprintf("读取更新信息失败: %v", err)
+	if len(body) == 0 {
+		if lastErr == "" {
+			lastErr = "无法获取更新信息"
+		}
+		info.Error = lastErr
 		return info
 	}
 

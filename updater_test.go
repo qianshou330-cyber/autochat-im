@@ -100,3 +100,26 @@ user7|pass7
 		}
 	}
 }
+
+func TestRenderMessageTemplate(t *testing.T) {
+	raw := "👤 推荐人：鱼\n👤 新伙伴：杜"
+	got := RenderMessageTemplate(raw, "user001", "小明", "12:00:00", 1, true)
+	want := "👤 推荐人：小明\n👤 新伙伴：杜"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	// Test ASCII colon, spaces, and $ in nickname (must not break regex replacement)
+	got2 := RenderMessageTemplate("推荐人: oldname\n大家好我是{nick}({昵称})", "acc2", "阿强$1", "12:00:00", 2, true)
+	want2 := "推荐人: 阿强$1\n大家好我是阿强$1(阿强$1)"
+	if got2 != want2 {
+		t.Fatalf("got %q, want %q", got2, want2)
+	}
+
+	// When disabled, 推荐人 line is unchanged while explicit {nick} still works
+	got3 := RenderMessageTemplate("👤 推荐人：鱼\n欢迎 {nick}", "acc3", "小红", "12:00:00", 3, false)
+	want3 := "👤 推荐人：鱼\n欢迎 小红"
+	if got3 != want3 {
+		t.Fatalf("got %q, want %q", got3, want3)
+	}
+}

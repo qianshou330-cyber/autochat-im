@@ -694,17 +694,23 @@
       <div class="card">
         <div class="card-title">
           <span>📝 自定义内置文本</span>
-          <span class="mini-badge">左侧自动复制粘贴发送</span>
+          <span class="mini-badge">自动采集昵称并粘贴发送</span>
         </div>
         <div class="field">
-          <textarea id="message_text" placeholder="在这里自定义填写要发送的内置文本，左侧浏览器会自动复制粘贴并发送..."></textarea>
+          <textarea id="message_text" placeholder="👤 推荐人：鱼&#10;👤 新伙伴：杜&#10;（发言时自动将「推荐人：...」替换为当前登录账号的真实昵称）"></textarea>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-          <label class="check-item">
-            <input type="checkbox" id="split_by_line" />
-            按每行拆成多条发送
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+            <input type="checkbox" id="auto_replace_referrer" checked />
+            自动把「推荐人：...」替换为当前账号昵称
           </label>
-          <span class="hint" style="margin:0;">变量：<code>{time}</code> <code>{account}</code> <code>{index}</code></span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <label class="check-item">
+              <input type="checkbox" id="split_by_line" />
+              按每行拆成多条发送
+            </label>
+            <span class="hint" style="margin:0;">变量：<code>{nick}</code> <code>{time}</code> <code>{account}</code></span>
+          </div>
         </div>
       </div>
 
@@ -914,6 +920,7 @@
         target_chat: document.getElementById('target_chat').value.trim(),
         browser_path: document.getElementById('browser_path').value.trim(),
         message_text: document.getElementById('message_text').value,
+        auto_replace_referrer: document.getElementById('auto_replace_referrer').checked,
         split_by_line: document.getElementById('split_by_line').checked,
         send_mode: document.getElementById('send_mode').value,
         interval_min: parseFloat(document.getElementById('interval_min').value) || 2,
@@ -936,6 +943,7 @@
       document.getElementById('target_chat').value = cfg.target_chat || '我的收藏';
       document.getElementById('browser_path').value = cfg.browser_path || '';
       document.getElementById('message_text').value = cfg.message_text || (cfg.messages || []).join('\n');
+      document.getElementById('auto_replace_referrer').checked = cfg.auto_replace_referrer !== false;
       document.getElementById('split_by_line').checked = !!cfg.split_by_line;
       document.getElementById('send_mode').value = cfg.send_mode || 'once';
       document.getElementById('interval_min').value = cfg.interval_min ?? 2;
@@ -975,7 +983,8 @@
           const left = document.createElement('span');
           left.className = 'acct-name';
           const icon = item.state === 'done' ? '✅ ' : item.state === 'error' ? '❌ ' : item.state === 'running' ? '▶ ' : '⏳ ';
-          left.textContent = icon + item.index + '. ' + item.account;
+          const nickSuffix = item.nick && item.nick !== item.account ? ' (' + item.nick + ')' : '';
+          left.textContent = icon + item.index + '. ' + item.account + nickSuffix;
           const right = document.createElement('span');
           right.className = 'acct-detail';
           right.title = item.detail || '';

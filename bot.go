@@ -26,6 +26,7 @@ type LogEntry struct {
 type AccountStatus struct {
 	Index   int    `json:"index"`
 	Account string `json:"account"`
+	Nick    string `json:"nick,omitempty"`
 	State   string `json:"state"` // pending, running, done, error
 	Detail  string `json:"detail"`
 }
@@ -34,6 +35,7 @@ type BotStatus struct {
 	State           string          `json:"state"`      // idle, running, waiting_verify, stopping, done, error
 	StateText       string          `json:"state_text"` // human readable Chinese state
 	CurrentAccount  string          `json:"current_account"`
+	CurrentNick     string          `json:"current_nick"`
 	AccountIndex    int             `json:"account_index"`
 	AccountTotal    int             `json:"account_total"`
 	SuccessCount    int             `json:"success_count"`
@@ -600,19 +602,34 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 		}
 	}
 
+	// Collect the currently logged-in account's real nickname for referrer/{nick} replacement
+	accountNick := b.fetchCurrentUserNick(runCtx, browserCtx)
+	if accountNick != "" {
+		b.Log("ok", "已自动采集当前账号昵称: %s", accountNick)
+	} else {
+		accountNick = acc.Account
+		b.Log("warn", "未能采集到账号昵称，将暂用账号名 %s 替代", acc.Account)
+	}
+	b.setStatus(func(s *BotStatus) {
+		s.CurrentNick = accountNick
+		if idx >= 0 && idx < len(s.AccountStatuses) {
+			s.AccountStatuses[idx].Nick = accountNick
+		}
+	})
+
 	// Open target chat (Group ID via + -> 加好友/群 -> 查找 -> 查看, OR Favorites/Chat Name)
 	var activeChat string
 	var err error
 	if cfg.TargetMode == "group_id" {
 		b.updateAccountState(idx, "running", fmt.Sprintf("查找群号 %s...", cfg.GroupID))
 		b.setStatus(func(s *BotStatus) {
-			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：查找群号 %s...", idx+1, total, acc.Account, cfg.GroupID)
+			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：查找群号 %s...", idx+1, total, accountNick, cfg.GroupID)
 		})
 		activeChat, err = b.openGroupByID(runCtx, browserCtx, cfg.GroupID)
 	} else {
 		b.updateAccountState(idx, "running", fmt.Sprintf("打开会话「%s」...", cfg.TargetChat))
 		b.setStatus(func(s *BotStatus) {
-			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：进入「%s」...", idx+1, total, acc.Account, cfg.TargetChat)
+			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：进入「%s」...", idx+1, total, accountNick, cfg.TargetChat)
 		})
 		activeChat, err = b.openTargetChat(runCtx, browserCtx, cfg.TargetChat)
 	}
@@ -627,16 +644,101 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 		return 0, context.Canceled
 	}
 
-	b.updateAccountState(idx, "running", "粘贴内置文本并发送...")
+	b.updateAccountState(idx, "running", "替换昵称并粘贴发送...")
 	b.setStatus(func(s *BotStatus) {
-		s.StateText = fmt.Sprintf("账号 %d/%d (%s)：正在发送自定义内置文本...", idx+1, total, acc.Account)
+		s.StateText = fmt.Sprintf("账号 %d/%d (%s)：正在粘贴并发送文本...", idx+1, total, accountNick)
 	})
 
-	sentForAccount, err := b.sendMessagesLoop(runCtx, browserCtx, cfg, acc.Account)
+	sentForAccount, err := b.sendMessagesLoop(runCtx, browserCtx, cfg, acc.Account, accountNick)
 	if err != nil {
 		return sentForAccount, err
 	}
 	return sentForAccount, nil
+}
+
+// fetchCurrentUserNick collects the currently logged-in account's nickname using:
+// 1) Vue/Vuex store ($store.state.User.currUser.nick)
+// 2) Same-origin /mytio/user/curr.tio_x API call
+// 3) Navbar avatar user-card DOM fallback
+func (b *Bot) fetchCurrentUserNick(runCtx, browserCtx context.Context) string {
+	// Layer 1 + Layer 2: Vuex store or direct same-origin /mytio/user/curr.tio_x
+	for attempt := 0; attempt < 4; attempt++ {
+		if runCtx.Err() != nil {
+			return ""
+		}
+		ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
+		nick, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(() => {
+			try {
+				const app = document.querySelector('#app');
+				const rootVue = app && app.__vue__;
+				const storeUser = rootVue && rootVue.$store && rootVue.$store.state && rootVue.$store.state.User && rootVue.$store.state.User.currUser;
+				if (storeUser && storeUser.nick && String(storeUser.nick).trim()) {
+					return String(storeUser.nick).trim();
+				}
+			} catch (e) {}
+			try {
+				const nav = document.querySelector('.navbar');
+				const navVue = nav && nav.__vue__;
+				const u = navVue && (navVue.currUser || (navVue.$store && navVue.$store.state && navVue.$store.state.User && navVue.$store.state.User.currUser));
+				if (u && u.nick && String(u.nick).trim()) {
+					return String(u.nick).trim();
+				}
+			} catch (e) {}
+			try {
+				const xhr = new XMLHttpRequest();
+				xhr.open('GET', '/mytio/user/curr.tio_x?appid=1', false);
+				xhr.withCredentials = true;
+				xhr.send(null);
+				if (xhr.status >= 200 && xhr.status < 300) {
+					const data = JSON.parse(xhr.responseText || '{}');
+					if (data && data.ok && data.data && data.data.nick) {
+						return String(data.data.nick).trim();
+					}
+				}
+			} catch (e) {}
+			return '';
+		})()`))
+		cancel()
+		if err == nil && strings.TrimSpace(nick) != "" {
+			return strings.TrimSpace(nick)
+		}
+		if !sleepCtx(runCtx, 350*time.Millisecond) {
+			return ""
+		}
+	}
+
+	// Layer 3: Navbar avatar user-card DOM fallback
+	ctx, cancel := context.WithTimeout(browserCtx, 6*time.Second)
+	clicked, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+		const av = document.querySelector('.navbar .nav-top .user-avatar') || document.querySelector('.navbar .nav-top .el-image');
+		if (!av) return false;
+		av.click();
+		return true;
+	})()`))
+	cancel()
+
+	if clicked {
+		if !sleepCtx(runCtx, 450*time.Millisecond) {
+			return ""
+		}
+		ctx2, cancel2 := context.WithTimeout(browserCtx, 4*time.Second)
+		nick, _ := chromedp.Run(ctx2, chromedp.Evaluate[string](`(() => {
+			let n = '';
+			const loginEl = document.querySelector('.user-loginname');
+			if (loginEl && loginEl.previousElementSibling) {
+				n = (loginEl.previousElementSibling.innerText || '').trim();
+			}
+			if (!n) {
+				const el = document.querySelector('.user-nick');
+				if (el) n = (el.innerText || '').trim();
+			}
+			document.documentElement.click();
+			return n;
+		})()`))
+		cancel2()
+		return strings.TrimSpace(nick)
+	}
+	return ""
 }
 
 func (b *Bot) waitPageState(runCtx, browserCtx context.Context, timeout time.Duration) (string, error) {
@@ -1194,7 +1296,7 @@ func (b *Bot) readActiveChatName(browserCtx context.Context) string {
 	return name
 }
 
-func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, accountName string) (int, error) {
+func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, accountName, accountNick string) (int, error) {
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	sent := 0
 	idx := 0
@@ -1219,9 +1321,7 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 			rawMsg = cfg.Messages[rng.Intn(len(cfg.Messages))]
 		}
 
-		msg := strings.ReplaceAll(rawMsg, "{time}", time.Now().Format("15:04:05"))
-		msg = strings.ReplaceAll(msg, "{index}", fmt.Sprintf("%d", sent+1))
-		msg = strings.ReplaceAll(msg, "{account}", accountName)
+		msg := RenderMessageTemplate(rawMsg, accountName, accountNick, time.Now().Format("15:04:05"), sent+1, cfg.AutoReplaceReferrer)
 
 		if err := b.sendSingleMessage(runCtx, browserCtx, msg); err != nil {
 			return sent, err
@@ -1230,7 +1330,7 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 		sent++
 		b.setStatus(func(s *BotStatus) { s.SentCount++ })
 		preview := strings.ReplaceAll(msg, "\n", " ↵ ")
-		b.Log("ok", "[%s 已粘贴发送 #%d] %s", accountName, sent, preview)
+		b.Log("ok", "[%s(%s) 已粘贴发送 #%d] %s", accountName, accountNick, sent, preview)
 
 		if cfg.SendMode == "once" && idx >= len(cfg.Messages) {
 			return sent, nil

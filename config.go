@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -24,50 +25,52 @@ type Config struct {
 	TargetMode         string   `json:"target_mode"`          // "group_id" or "chat_name"
 	GroupID            string   `json:"group_id"`             // e.g. "1231231"
 	TargetChat         string   `json:"target_chat"`          // e.g. "我的收藏"
-	MessageText        string   `json:"message_text"`         // custom built-in text to copy/paste & send
-	SplitByLine        bool     `json:"split_by_line"`        // false = paste whole text; true = send line by line
-	Messages           []string `json:"messages"`             // computed list of messages per account
-	SendMode           string   `json:"send_mode"`            // "once", "loop", "random"
-	IntervalMin        float64  `json:"interval_min"`         // delay between messages (seconds)
-	IntervalMax        float64  `json:"interval_max"`         // delay between messages (seconds)
-	MaxCount           int      `json:"max_count"`            // max messages per account in loop/random mode (0 = unlimited)
-	AccountSwitchDelay float64  `json:"account_switch_delay"` // delay before switching to next account (seconds)
-	SkipOnError        bool     `json:"skip_on_error"`        // continue to next account if one account fails
-	ForceRelogin       bool     `json:"force_relogin"`        // always clear session before first account
-	RememberLogin      bool     `json:"remember_login"`       // tick "记住登录状态"
-	AutoStart          bool     `json:"auto_start"`           // auto-start task on launch
-	BrowserPath        string   `json:"browser_path"`         // optional custom Chrome/Edge path
-	KeepBrowser        bool     `json:"keep_browser"`         // kept for CLI compatibility
-	UpdateURL          string   `json:"update_url"`           // GitHub Releases API or latest.json URL
-	AutoCheckUpdate    bool     `json:"auto_check_update"`    // silent update check on launch
+	MessageText         string   `json:"message_text"`          // custom built-in text to copy/paste & send
+	AutoReplaceReferrer bool     `json:"auto_replace_referrer"` // auto-replace "推荐人：xxx" with current account nickname
+	SplitByLine         bool     `json:"split_by_line"`         // false = paste whole text; true = send line by line
+	Messages            []string `json:"messages"`              // computed list of messages per account
+	SendMode            string   `json:"send_mode"`             // "once", "loop", "random"
+	IntervalMin         float64  `json:"interval_min"`          // delay between messages (seconds)
+	IntervalMax         float64  `json:"interval_max"`          // delay between messages (seconds)
+	MaxCount            int      `json:"max_count"`             // max messages per account in loop/random mode (0 = unlimited)
+	AccountSwitchDelay  float64  `json:"account_switch_delay"`  // delay before switching to next account (seconds)
+	SkipOnError         bool     `json:"skip_on_error"`         // continue to next account if one account fails
+	ForceRelogin        bool     `json:"force_relogin"`         // always clear session before first account
+	RememberLogin       bool     `json:"remember_login"`        // tick "记住登录状态"
+	AutoStart           bool     `json:"auto_start"`            // auto-start task on launch
+	BrowserPath         string   `json:"browser_path"`          // optional custom Chrome/Edge path
+	KeepBrowser         bool     `json:"keep_browser"`          // kept for CLI compatibility
+	UpdateURL           string   `json:"update_url"`            // GitHub Releases API or latest.json URL
+	AutoCheckUpdate     bool     `json:"auto_check_update"`     // silent update check on launch
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
 
 func DefaultConfig() Config {
-	defaultText := "你好，这是自定义内置文本，可在右侧工具栏随时修改。"
+	defaultText := "👤 推荐人：鱼\n👤 新伙伴：杜"
 	return Config{
-		URL:                "https://web.jasyqm.com/home",
-		AccountsText:       "",
-		TargetMode:         "group_id",
-		GroupID:            "",
-		TargetChat:         "我的收藏",
-		MessageText:        defaultText,
-		SplitByLine:        false,
-		Messages:           []string{defaultText},
-		SendMode:           "once",
-		IntervalMin:        2,
-		IntervalMax:        4,
-		MaxCount:           0,
-		AccountSwitchDelay: 2,
-		SkipOnError:        true,
-		ForceRelogin:       false,
-		RememberLogin:      true,
-		AutoStart:          false,
-		BrowserPath:        "",
-		KeepBrowser:        true,
-		UpdateURL:          DefaultUpdateURL,
-		AutoCheckUpdate:    true,
+		URL:                 "https://web.jasyqm.com/home",
+		AccountsText:        "",
+		TargetMode:          "group_id",
+		GroupID:             "",
+		TargetChat:          "我的收藏",
+		MessageText:         defaultText,
+		AutoReplaceReferrer: true,
+		SplitByLine:         false,
+		Messages:            []string{defaultText},
+		SendMode:            "once",
+		IntervalMin:         2,
+		IntervalMax:         4,
+		MaxCount:            0,
+		AccountSwitchDelay:  2,
+		SkipOnError:         true,
+		ForceRelogin:        false,
+		RememberLogin:       true,
+		AutoStart:           false,
+		BrowserPath:         "",
+		KeepBrowser:         true,
+		UpdateURL:           DefaultUpdateURL,
+		AutoCheckUpdate:     true,
 	}
 }
 
@@ -140,9 +143,36 @@ func (c *Config) BuildMessageList() []string {
 }
 
 var (
-	labeledPairRe = regexp.MustCompile(`(?i)(?:账号|帐号|用户名?|user(?:name)?|account)\s*[:：=]\s*(\S+)\s+(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*(\S+)`)
-	multiSepRe    = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
+	labeledPairRe  = regexp.MustCompile(`(?i)(?:账号|帐号|用户名?|user(?:name)?|account)\s*[:：=]\s*(\S+)\s+(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*(\S+)`)
+	multiSepRe     = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
+	referrerLineRe = regexp.MustCompile(`(?m)(推荐人\s*[:：]\s*)([^\r\n]*)`)
 )
+
+// RenderMessageTemplate applies dynamic placeholders ({nick}, {昵称}, {time}, {account}, {index})
+// and, when autoReplaceReferrer is enabled, automatically replaces the name after "推荐人：" / "推荐人:"
+// with the currently logged-in account's collected nickname.
+func RenderMessageTemplate(raw, account, nick, nowTime string, index int, autoReplaceReferrer bool) string {
+	effectiveNick := strings.TrimSpace(nick)
+	if effectiveNick == "" {
+		effectiveNick = account
+	}
+	msg := raw
+	if autoReplaceReferrer && effectiveNick != "" {
+		msg = referrerLineRe.ReplaceAllStringFunc(msg, func(match string) string {
+			sub := referrerLineRe.FindStringSubmatch(match)
+			if len(sub) < 2 {
+				return match
+			}
+			return sub[1] + effectiveNick
+		})
+	}
+	msg = strings.ReplaceAll(msg, "{nick}", effectiveNick)
+	msg = strings.ReplaceAll(msg, "{昵称}", effectiveNick)
+	msg = strings.ReplaceAll(msg, "{time}", nowTime)
+	msg = strings.ReplaceAll(msg, "{index}", strconv.Itoa(index))
+	msg = strings.ReplaceAll(msg, "{account}", account)
+	return msg
+}
 
 // ParseAccounts parses batch-pasted account/password lines supporting spaces, tabs, ----, :, ,, |.
 func ParseAccounts(raw string) []AccountCred {
