@@ -642,6 +642,32 @@
     }
     .nick-footer-row .hint { margin: 0; flex: 1; }
     .nick-footer-row .btn { flex: 0 0 auto; padding: 2px 7px; font-size: 11px; }
+    .nick-collect-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin: 0 0 6px;
+      flex-wrap: nowrap;
+    }
+    .nick-collect-row select {
+      flex: 1;
+      min-width: 0;
+      padding: 4px 6px;
+      font-size: 11.5px;
+    }
+    .nick-collect-row input[type="number"] {
+      width: 60px;
+      flex-shrink: 0;
+      text-align: center;
+      padding: 4px 4px;
+      font-size: 12px;
+    }
+    .nick-collect-row .btn {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      padding: 4px 8px;
+      font-size: 11.5px;
+    }
 
     details.adv-card summary {
       cursor: pointer;
@@ -905,11 +931,22 @@
             自动从推荐人昵称库改昵称（改完一轮自动从头循环）
           </label>
         </div>
+        <div class="nick-collect-row">
+          <select id="ref_nick_style" title="选择自动采集的中文名称类型">
+            <option value="mixed">混合（姓名+昵称）</option>
+            <option value="realname">真实中文姓名</option>
+            <option value="nickname">自然中文昵称</option>
+          </select>
+          <input type="number" id="ref_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
+          <button id="btnCollectRefNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('referrer')">自动采集</button>
+          <button id="btnCollectBothNicks" class="btn btn-outline btn-sm" type="button" onclick="collectChineseNicks('both')" title="一键同时为推荐人库与新人库各采集指定数量，确保两库零重复">双库各采</button>
+          <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('referrer')" title="清空推荐人昵称库">清空</button>
+        </div>
         <div class="field" style="margin-bottom:0;">
           <textarea id="nick_pool_text" oninput="updateNickCount()"
-            placeholder="每行粘贴一个推荐人名字（也可用逗号/顿号隔开），例如：&#10;林深&#10;阿鱼&#10;清风&#10;留空则保持账号原昵称不变"></textarea>
+            placeholder="可点击上方「自动采集」一键生成 300 个不重复中文名字/昵称，也可手动每行粘贴一个，例如：&#10;林深&#10;阿鱼&#10;清风"></textarea>
           <div class="nick-footer-row">
-            <span class="hint">按顺序自动改账号昵称并同步替换「推荐人：...」，用完自动循环。</span>
+            <span class="hint">自动避开新人昵称库不重复，改完一轮自动循环。</span>
             <button class="btn btn-outline btn-sm" type="button" onclick="resetNickCycle('referrer')" title="将推荐人昵称库循环进度重置到第 1 个">从第1个开始</button>
           </div>
         </div>
@@ -927,11 +964,21 @@
             发言时自动识别「新伙伴/新人：...」并调用新人昵称库替换（用完循环）
           </label>
         </div>
+        <div class="nick-collect-row">
+          <select id="newbie_nick_style" title="选择自动采集的中文名称类型">
+            <option value="mixed">混合（姓名+昵称）</option>
+            <option value="realname">真实中文姓名</option>
+            <option value="nickname">自然中文昵称</option>
+          </select>
+          <input type="number" id="newbie_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
+          <button id="btnCollectNewbieNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('newbie')">自动采集</button>
+          <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('newbie')" title="清空新人昵称库">清空</button>
+        </div>
         <div class="field" style="margin-bottom:0;">
           <textarea id="newbie_nick_pool_text" oninput="updateNewbieNickCount()"
-            placeholder="每行粘贴一个新人昵称（也可用逗号/顿号隔开），例如：&#10;小杜&#10;小明&#10;小红&#10;留空则保持内置文本中原有的新伙伴/新人名字"></textarea>
+            placeholder="可点击上方「自动采集」一键生成 300 个不重复中文名字/昵称（绝不与推荐人重复），也可手动粘贴"></textarea>
           <div class="nick-footer-row">
-            <span class="hint">自动识别文本里的 新伙伴：/新人：/新成员：/新朋友：/{新人}，替换后自动发言并循环。</span>
+            <span class="hint">自动识别 新伙伴：/新人：/新成员：/{新人} 替换发言，与推荐人零重复。</span>
             <button class="btn btn-outline btn-sm" type="button" onclick="resetNickCycle('newbie')" title="将新人昵称库循环进度重置到第 1 个">从第1个开始</button>
           </div>
         </div>
@@ -1217,6 +1264,67 @@
       } catch (e) {
         showToast('重置失败：' + e.message);
       }
+    }
+
+    async function collectChineseNicks(target) {
+      const isNewbie = target === 'newbie';
+      const countEl = document.getElementById(isNewbie ? 'newbie_nick_count' : 'ref_nick_count');
+      const styleEl = document.getElementById(isNewbie ? 'newbie_nick_style' : 'ref_nick_style');
+      const cnt = Math.max(1, Math.min(2000, parseInt(countEl.value, 10) || 300));
+      const style = styleEl ? styleEl.value : 'mixed';
+      const btnId = target === 'newbie' ? 'btnCollectNewbieNicks' : (target === 'both' ? 'btnCollectBothNicks' : 'btnCollectRefNicks');
+      const btn = document.getElementById(btnId);
+      const origText = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '采集中...'; }
+      try {
+        const res = await fetch('/api/nicks/collect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target,
+            count: cnt,
+            style,
+            nick_pool_text: document.getElementById('nick_pool_text').value,
+            newbie_nick_pool_text: document.getElementById('newbie_nick_pool_text').value
+          })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          document.getElementById('nick_pool_text').value = data.nick_pool_text || '';
+          document.getElementById('newbie_nick_pool_text').value = data.newbie_nick_pool_text || '';
+          if (typeof data.nick_cursor === 'number') currentNickCursor = data.nick_cursor;
+          if (typeof data.newbie_nick_cursor === 'number') currentNewbieNickCursor = data.newbie_nick_cursor;
+          updateNickCount();
+          updateNewbieNickCount();
+          if (target === 'referrer') {
+            showToast('推荐人库已采集 ' + data.added_referrer + ' 个中文名字/昵称（与新人库零重复，共 ' + data.referrer_count + ' 个）');
+          } else if (target === 'newbie') {
+            showToast('新人库已采集 ' + data.added_newbie + ' 个中文名字/昵称（与推荐人库零重复，共 ' + data.newbie_count + ' 个）');
+          } else {
+            showToast('双库采集完成：推荐人 ' + data.referrer_count + ' 个、新人 ' + data.newbie_count + ' 个（两库零重复）');
+          }
+        } else {
+          showToast('采集失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('采集失败：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+      }
+    }
+
+    async function clearNickPool(target) {
+      if (target === 'newbie') {
+        document.getElementById('newbie_nick_pool_text').value = '';
+        currentNewbieNickCursor = 0;
+        updateNewbieNickCount();
+      } else {
+        document.getElementById('nick_pool_text').value = '';
+        currentNickCursor = 0;
+        updateNickCount();
+      }
+      await saveConfig();
+      await resetNickCycle(target);
     }
 
     function renderAvatarPool(poolOrItems) {

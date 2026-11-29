@@ -2115,7 +2115,14 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 			b.mu.Lock()
 			ncur := b.newbieNickCursor
 			b.mu.Unlock()
-			newbieNick, newbieUsedIdx, newbieNextCur, newbieWrapped = PickCyclingNick(newbiePool, ncur)
+			for tries := 0; tries < len(newbiePool); tries++ {
+				cand, uIdx, nCur, wrap := PickCyclingNick(newbiePool, ncur)
+				newbieNick, newbieUsedIdx, newbieNextCur, newbieWrapped = cand, uIdx, nCur, wrap
+				if cand != "" && (!strings.EqualFold(cand, strings.TrimSpace(accountNick)) || len(newbiePool) == 1) {
+					break
+				}
+				ncur = nCur
+			}
 			if newbieNick != "" {
 				usedNewbiePool = true
 			}

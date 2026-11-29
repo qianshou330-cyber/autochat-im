@@ -461,6 +461,145 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "nick_cursor": nc, "newbie_nick_cursor": nnc})
 	})
 
+	mux.HandleFunc("/api/nicks/collect", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Target             string  `json:"target"`                // "referrer", "newbie", or "both"
+			Count              int     `json:"count"`                 // default 300
+			Style              string  `json:"style"`                 // "mixed", "realname", "nickname"
+			Replace            bool    `json:"replace"`               // true = replace target pool; false = append new unique names
+			NickPoolText       *string `json:"nick_pool_text"`        // live UI text to preserve & exclude
+			NewbieNickPoolText *string `json:"newbie_nick_pool_text"` // live UI text to preserve & exclude
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		cnt := req.Count
+		if cnt <= 0 {
+			cnt = DefaultNickCollectCount
+		}
+		if cnt > MaxNickCollectCount {
+			cnt = MaxNickCollectCount
+		}
+		target := strings.ToLower(strings.TrimSpace(req.Target))
+		if target != "referrer" && target != "newbie" && target != "both" {
+			target = "both"
+		}
+
+		cfgMu.Lock()
+		refRaw := cfg.NickPoolText
+		newbieRaw := cfg.NewbieNickPoolText
+		if req.NickPoolText != nil {
+			refRaw = *req.NickPoolText
+		}
+		if req.NewbieNickPoolText != nil {
+			newbieRaw = *req.NewbieNickPoolText
+		}
+		refList, newbieList, _ := DedupeNickPools(ParseNickPool(refRaw), ParseNickPool(newbieRaw))
+
+		buildExclude := func(a, b []string) map[string]struct{} {
+			ex := make(map[string]struct{}, len(a)+len(b))
+			for _, x := range a {
+				ex[x] = struct{}{}
+			}
+			for _, x := range b {
+				ex[x] = struct{}{}
+			}
+			return ex
+		}
+
+		var addedRef, addedNewbie int
+		switch target {
+		case "referrer":
+			if req.Replace {
+				refList = nil
+				cfg.NickCursor = 0
+			}
+			wasEmpty := len(refList) == 0
+			fresh := GenerateChineseNicks(cnt, req.Style, buildExclude(refList, newbieList))
+			addedRef = len(fresh)
+			refList = append(refList, fresh...)
+			if wasEmpty {
+				cfg.NickCursor = 0
+			}
+		case "newbie":
+			if req.Replace {
+				newbieList = nil
+				cfg.NewbieNickCursor = 0
+			}
+			wasEmpty := len(newbieList) == 0
+			fresh := GenerateChineseNicks(cnt, req.Style, buildExclude(refList, newbieList))
+			addedNewbie = len(fresh)
+			newbieList = append(newbieList, fresh...)
+			if wasEmpty {
+				cfg.NewbieNickCursor = 0
+			}
+		default: // "both"
+			if req.Replace {
+				refList = nil
+				newbieList = nil
+				cfg.NickCursor = 0
+				cfg.NewbieNickCursor = 0
+			}
+			wasRefEmpty := len(refList) == 0
+			wasNewbieEmpty := len(newbieList) == 0
+			freshRef := GenerateChineseNicks(cnt, req.Style, buildExclude(refList, newbieList))
+			addedRef = len(freshRef)
+			refList = append(refList, freshRef...)
+			freshNewbie := GenerateChineseNicks(cnt, req.Style, buildExclude(refList, newbieList))
+			addedNewbie = len(freshNewbie)
+			newbieList = append(newbieList, freshNewbie...)
+			if wasRefEmpty {
+				cfg.NickCursor = 0
+			}
+			if wasNewbieEmpty {
+				cfg.NewbieNickCursor = 0
+			}
+		}
+
+		// Final mathematical guarantee: zero duplicates within or across pools
+		refList, newbieList, _ = DedupeNickPools(refList, newbieList)
+		cfg.NickPoolText = FormatNickPool(refList)
+		cfg.NewbieNickPoolText = FormatNickPool(newbieList)
+		_ = SaveConfig(cfgPath, cfg)
+
+		ac, nc, nnc := cfg.AvatarCursor, cfg.NickCursor, cfg.NewbieNickCursor
+		usedCopy := append([]string(nil), cfg.UsedAvatarHashes...)
+		refTextOut := cfg.NickPoolText
+		newbieTextOut := cfg.NewbieNickPoolText
+		cfgMu.Unlock()
+
+		bot.SyncPersistedState(ac, nc, nnc, usedCopy)
+		bot.broadcast("cursors_update", map[string]any{
+			"avatar_cursor":      ac,
+			"nick_cursor":        nc,
+			"newbie_nick_cursor": nnc,
+		})
+
+		switch target {
+		case "referrer":
+			bot.Log("ok", "推荐人昵称库自动采集完成：新增 %d 个中文名字/昵称（已避开新人昵称库无重复），当前共 %d 个", addedRef, len(refList))
+		case "newbie":
+			bot.Log("ok", "新人昵称库自动采集完成：新增 %d 个中文名字/昵称（已避开推荐人昵称库无重复），当前共 %d 个", addedNewbie, len(newbieList))
+		default:
+			bot.Log("ok", "双库自动采集完成：推荐人新增 %d 个（共 %d 个）、新人新增 %d 个（共 %d 个），两库零重复", addedRef, len(refList), addedNewbie, len(newbieList))
+		}
+
+		writeJSON(w, map[string]any{
+			"ok":                    true,
+			"target":                target,
+			"added_referrer":        addedRef,
+			"added_newbie":          addedNewbie,
+			"referrer_count":        len(refList),
+			"newbie_count":          len(newbieList),
+			"nick_pool_text":        refTextOut,
+			"newbie_nick_pool_text": newbieTextOut,
+			"nick_cursor":           nc,
+			"newbie_nick_cursor":    nnc,
+		})
+	})
+
 	mux.HandleFunc("/api/env/check", func(w http.ResponseWriter, r *http.Request) {
 		cfgMu.RLock()
 		bp := cfg.BrowserPath
