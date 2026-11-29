@@ -351,36 +351,121 @@ func main() {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+		_ = EnsureAvatarsDir(appDir)
+		if err := r.ParseMultipartForm(64 << 20); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": "读取上传图片失败: " + err.Error()})
 			return
 		}
-		added := 0
+		if r.MultipartForm != nil {
+			defer func() { _ = r.MultipartForm.RemoveAll() }()
+		}
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedAvatarHashes...)
+		cfgMu.RUnlock()
+		usedSet := makeUsedSet(used)
+
+		added, skippedDup, skippedUsed, skippedInvalid := 0, 0, 0, 0
+		const maxUploadFileBytes = 15 * 1024 * 1024
 		if r.MultipartForm != nil {
 			for _, fhs := range r.MultipartForm.File {
 				for _, fh := range fhs {
 					f, err := fh.Open()
 					if err != nil {
+						skippedInvalid++
 						continue
 					}
-					raw, rerr := io.ReadAll(io.LimitReader(f, 10*1024*1024))
+					raw, rerr := io.ReadAll(io.LimitReader(f, maxUploadFileBytes+1))
 					_ = f.Close()
-					if rerr != nil {
+					if rerr != nil || len(raw) == 0 || len(raw) > maxUploadFileBytes {
+						skippedInvalid++
 						continue
 					}
-					if _, created, serr := SaveNormalizedAvatar(appDir, raw); serr == nil && created {
+					_, status, serr := SaveNormalizedAvatarWithStatus(appDir, raw, usedSet)
+					if serr != nil {
+						skippedInvalid++
+						continue
+					}
+					switch status {
+					case AvatarSavedNew:
 						added++
+					case AvatarSkippedUsed:
+						skippedUsed++
+					default:
+						skippedDup++
 					}
 				}
 			}
 		}
+
+		pool, _ := ListAvatarsWithUsed(appDir, used)
+		bot.broadcast("avatars_update", pool)
+
+		source := strings.TrimSpace(r.FormValue("source"))
+		folderName := strings.TrimSpace(r.FormValue("folder_name"))
+		batchIdx := strings.TrimSpace(r.FormValue("batch_index"))
+		batchTotal := strings.TrimSpace(r.FormValue("batch_total"))
+		label := "本地图片"
+		if source == "folder" {
+			if folderName != "" {
+				label = "文件夹「" + folderName + "」"
+			} else {
+				label = "头像文件夹"
+			}
+		}
+		if batchIdx != "" && batchTotal != "" && batchTotal != "1" {
+			bot.Log("info", "📁 %s 导入进度 (%s/%s)：本批新增 %d 张（重复 %d / 已用 %d / 无效 %d），当前可用 %d / 共 %d 张",
+				label, batchIdx, batchTotal, added, skippedDup, skippedUsed, skippedInvalid, pool.Unused, pool.Total)
+		} else {
+			bot.Log("ok", "已从%s导入 %d 张新头像（跳过重复 %d / 已用 %d / 无效 %d），当前可用 %d / 共 %d 张",
+				label, added, skippedDup, skippedUsed, skippedInvalid, pool.Unused, pool.Total)
+		}
+		writeJSON(w, map[string]any{
+			"ok":              true,
+			"added":           added,
+			"skipped_dup":     skippedDup,
+			"skipped_used":    skippedUsed,
+			"skipped_invalid": skippedInvalid,
+			"total":           pool.Total,
+			"pool":            pool,
+			"items":           pool.Items,
+		})
+	})
+
+	mux.HandleFunc("/api/avatars/import-folder", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Dir string `json:"dir"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "请求参数解析失败: " + err.Error()})
+			return
+		}
 		cfgMu.RLock()
 		used := append([]string(nil), cfg.UsedAvatarHashes...)
 		cfgMu.RUnlock()
-		pool, _ := ListAvatarsWithUsed(appDir, used)
-		bot.broadcast("avatars_update", pool)
-		bot.Log("ok", "已本地导入 %d 张头像，当前可用 %d / 共 %d 张", added, pool.Unused, pool.Total)
-		writeJSON(w, map[string]any{"ok": true, "added": added, "total": pool.Total, "pool": pool, "items": pool.Items})
+
+		res, err := ImportAvatarsFromDir(appDir, req.Dir, used)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		bot.broadcast("avatars_update", res.Pool)
+		bot.Log("ok", "📁 已从文件夹「%s」导入 %d 张新头像（共扫描 %d 张，跳过重复 %d / 已用 %d / 无效 %d），当前可用 %d / 共 %d 张",
+			filepath.Base(strings.TrimSpace(req.Dir)), res.Added, res.TotalFiles, res.SkippedDup, res.SkippedUsed, res.SkippedInvalid, res.Pool.Unused, res.Pool.Total)
+		writeJSON(w, map[string]any{
+			"ok":              true,
+			"added":           res.Added,
+			"skipped_dup":     res.SkippedDup,
+			"skipped_used":    res.SkippedUsed,
+			"skipped_invalid": res.SkippedInvalid,
+			"total_files":     res.TotalFiles,
+			"total":           res.Pool.Total,
+			"pool":            res.Pool,
+			"items":           res.Pool.Items,
+		})
 	})
 
 	mux.HandleFunc("/api/avatars/prune-used", func(w http.ResponseWriter, r *http.Request) {

@@ -13,6 +13,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -273,6 +274,25 @@ func ClearUsedAvatarFiles(appDir string, usedHashes []string) (int, error) {
 	return removed, nil
 }
 
+// AvatarSaveStatus indicates whether an imported avatar was saved as new, skipped as duplicate, or skipped as already used.
+type AvatarSaveStatus int
+
+const (
+	AvatarSavedNew AvatarSaveStatus = iota
+	AvatarSkippedDuplicate
+	AvatarSkippedUsed
+)
+
+// AvatarImportResult summarizes a batch or folder avatar import operation.
+type AvatarImportResult struct {
+	Added          int               `json:"added"`
+	SkippedDup     int               `json:"skipped_dup"`
+	SkippedUsed    int               `json:"skipped_used"`
+	SkippedInvalid int               `json:"skipped_invalid"`
+	TotalFiles     int               `json:"total_files"`
+	Pool           AvatarPoolSummary `json:"pool"`
+}
+
 // SaveNormalizedAvatar validates, center-crops & scales raw image bytes into a crisp 300x300 JPEG,
 // and saves it deduplicated by SHA-256 into <appDir>/avatars.
 func SaveNormalizedAvatar(appDir string, raw []byte) (AvatarInfo, bool, error) {
@@ -282,19 +302,26 @@ func SaveNormalizedAvatar(appDir string, raw []byte) (AvatarInfo, bool, error) {
 // SaveNormalizedAvatarWithUsed normalizes and saves an avatar into <appDir>/avatars,
 // automatically skipping images whose normalized hash is already present in usedSet or on disk.
 func SaveNormalizedAvatarWithUsed(appDir string, raw []byte, usedSet map[string]struct{}) (AvatarInfo, bool, error) {
+	info, status, err := SaveNormalizedAvatarWithStatus(appDir, raw, usedSet)
+	return info, status == AvatarSavedNew, err
+}
+
+// SaveNormalizedAvatarWithStatus normalizes and saves an avatar while distinguishing newly added,
+// duplicate on-disk, and previously used avatars.
+func SaveNormalizedAvatarWithStatus(appDir string, raw []byte, usedSet map[string]struct{}) (AvatarInfo, AvatarSaveStatus, error) {
 	jpegBytes, err := normalizeAvatarJPEG(raw)
 	if err != nil {
-		return AvatarInfo{}, false, err
+		return AvatarInfo{}, AvatarSkippedDuplicate, err
 	}
 	h := hashBytesShort(jpegBytes)
 	if usedSet != nil {
 		if _, alreadyUsed := usedSet[h]; alreadyUsed {
-			return AvatarInfo{Hash: h, Used: true}, false, nil
+			return AvatarInfo{Hash: h, Used: true}, AvatarSkippedUsed, nil
 		}
 	}
 	dir := AvatarsDir(appDir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return AvatarInfo{}, false, err
+		return AvatarInfo{}, AvatarSkippedDuplicate, err
 	}
 	name := "avatar_" + h[:12] + ".jpg"
 	dst := filepath.Join(dir, name)
@@ -304,17 +331,109 @@ func SaveNormalizedAvatarWithUsed(appDir string, raw []byte, usedSet map[string]
 			Size: st.Size(),
 			Hash: h,
 			URL:  "/api/avatars/file?name=" + url.QueryEscape(name),
-		}, false, nil
+		}, AvatarSkippedDuplicate, nil
 	}
 	if err := os.WriteFile(dst, jpegBytes, 0644); err != nil {
-		return AvatarInfo{}, false, err
+		return AvatarInfo{}, AvatarSkippedDuplicate, err
 	}
 	return AvatarInfo{
 		Name: name,
 		Size: int64(len(jpegBytes)),
 		Hash: h,
 		URL:  "/api/avatars/file?name=" + url.QueryEscape(name),
-	}, true, nil
+	}, AvatarSavedNew, nil
+}
+
+// ImportAvatarsFromDir recursively scans srcDir for supported avatar images (jpg/jpeg/png/gif/webp/bmp),
+// normalizes them in natural order, deduplicates against existing & used hashes, and saves them into <appDir>/avatars.
+func ImportAvatarsFromDir(appDir, srcDir string, usedHashes []string) (AvatarImportResult, error) {
+	var res AvatarImportResult
+	srcDir = strings.TrimSpace(srcDir)
+	if srcDir == "" {
+		return res, errors.New("请先选择有效的头像文件夹")
+	}
+	st, err := os.Stat(srcDir)
+	if err != nil {
+		return res, fmt.Errorf("无法读取文件夹: %w", err)
+	}
+	if !st.IsDir() {
+		return res, errors.New("所选路径不是文件夹")
+	}
+	_ = EnsureAvatarsDir(appDir)
+
+	absDst, _ := filepath.Abs(AvatarsDir(appDir))
+	absSrc, _ := filepath.Abs(srcDir)
+	if absDst != "" && strings.EqualFold(filepath.Clean(absSrc), filepath.Clean(absDst)) {
+		pool, _ := ListAvatarsWithUsed(appDir, usedHashes)
+		res.Pool = pool
+		return res, nil
+	}
+
+	type candidateFile struct {
+		rel  string
+		full string
+	}
+	var files []candidateFile
+	_ = filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if absDst != "" {
+				if ap, aerr := filepath.Abs(path); aerr == nil && strings.EqualFold(filepath.Clean(ap), filepath.Clean(absDst)) {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if !isAvatarExt(d.Name()) {
+			return nil
+		}
+		rel, rerr := filepath.Rel(srcDir, path)
+		if rerr != nil {
+			rel = d.Name()
+		}
+		files = append(files, candidateFile{rel: rel, full: path})
+		return nil
+	})
+
+	sort.Slice(files, func(i, j int) bool {
+		return naturalLess(files[i].rel, files[j].rel)
+	})
+	res.TotalFiles = len(files)
+
+	usedSet := makeUsedSet(usedHashes)
+	const maxAvatarFileBytes = 15 * 1024 * 1024
+	for _, cf := range files {
+		f, oerr := os.Open(cf.full)
+		if oerr != nil {
+			res.SkippedInvalid++
+			continue
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(f, maxAvatarFileBytes+1))
+		_ = f.Close()
+		if rerr != nil || len(raw) == 0 || len(raw) > maxAvatarFileBytes {
+			res.SkippedInvalid++
+			continue
+		}
+		_, status, serr := SaveNormalizedAvatarWithStatus(appDir, raw, usedSet)
+		if serr != nil {
+			res.SkippedInvalid++
+			continue
+		}
+		switch status {
+		case AvatarSavedNew:
+			res.Added++
+		case AvatarSkippedUsed:
+			res.SkippedUsed++
+		default:
+			res.SkippedDup++
+		}
+	}
+
+	pool, _ := ListAvatarsWithUsed(appDir, usedHashes)
+	res.Pool = pool
+	return res, nil
 }
 
 // LoadAvatarUploadBytes reads a local avatar file safely and ensures it is a compact JPEG ready for TioIM upload.

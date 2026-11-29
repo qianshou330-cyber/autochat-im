@@ -588,8 +588,15 @@
       align-items: center;
       gap: 6px;
       overflow-x: auto;
-      padding: 4px 2px 2px;
+      padding: 4px 4px 3px;
       min-height: 40px;
+      border: 1px dashed transparent;
+      border-radius: 6px;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .avatar-strip.drag-over {
+      background: #eff6ff;
+      border-color: #3b82f6;
     }
     .avatar-item {
       position: relative;
@@ -1089,7 +1096,7 @@
           </label>
         </div>
         <div id="avatarExhaustedWarn" class="avatar-warn">
-          ⚠️ 本地头像已全部使用完毕，软件会自动避开已用头像（不重复使用）；请手动点击「采集头像」采集新头像，或点「打开目录」往 avatars 文件夹放入新图片！
+          ⚠️ 本地头像已全部使用完毕，软件会自动避开已用头像（不重复使用）；请点「📁 导入文件夹」整目录导入新头像，或点「采集头像」手动采集！
         </div>
         <div class="avatar-ctrl-row">
           <input type="text" id="avatar_keyword" placeholder="关键词或搜索链接，默认：头像" value="头像" />
@@ -1097,15 +1104,17 @@
           <button id="btnCollectAvatars" class="btn btn-primary btn-sm" onclick="collectAvatarsNow()">采集头像</button>
         </div>
         <div class="avatar-tools-row">
-          <button class="btn btn-outline btn-sm" onclick="openAvatarsDir()" title="打开程序同目录 avatars 文件夹，可直接拖放自定义头像图片">📂 打开头像目录</button>
+          <button id="btnImportAvatarFolder" class="btn btn-outline btn-sm" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;font-weight:600;" onclick="document.getElementById('avatarFolderInput').click()" title="选择整个文件夹，自动导入文件夹内（含子文件夹）所有图片">📁 导入文件夹</button>
+          <button id="btnImportAvatarFiles" class="btn btn-outline btn-sm" onclick="document.getElementById('avatarFileInput').click()" title="从电脑选择单张或多张图片导入">导入图片</button>
+          <button class="btn btn-outline btn-sm" onclick="openAvatarsDir()" title="打开程序同目录 avatars 文件夹，可直接放入自定义头像图片">📂 打开目录</button>
           <button class="btn btn-outline btn-sm" onclick="refreshAvatarsNow()" title="重新扫描 avatars 文件夹中最新放入的图片">↻ 刷新</button>
-          <button class="btn btn-outline btn-sm" onclick="document.getElementById('avatarFileInput').click()" title="从电脑选择导入本地头像图片">导入</button>
           <button class="btn btn-outline btn-sm" onclick="pruneUsedAvatarsNow()" title="删除已使用过的图片文件，保留防重复记录">清理已用</button>
           <button class="btn btn-outline btn-sm" onclick="clearAvatarsNow()" title="清空 avatars 文件夹并重置所有使用记录">清空重置</button>
-          <input id="avatarFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalAvatars(this.files)" />
+          <input id="avatarFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'folder')" />
+          <input id="avatarFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'files')" />
         </div>
-        <div id="avatarStrip" class="avatar-strip">
-          <span class="avatar-empty">可直接将头像图片放入同目录 avatars 文件夹（软件自动顺序调取且不重复），或点击「采集头像」手动采集。</span>
+        <div id="avatarStrip" class="avatar-strip" title="支持直接将整个头像文件夹或图片拖放到此处导入">
+          <span class="avatar-empty">点「📁 导入文件夹」一次导入整目录图片（也支持直接把文件夹拖到这里），或点击「采集头像」手动采集。</span>
         </div>
       </div>
 
@@ -1455,7 +1464,7 @@
       if (list.length === 0) {
         const span = document.createElement('span');
         span.className = 'avatar-empty';
-        span.textContent = '暂无本地头像，点「打开头像目录」放入自定义图片，或点击「采集头像」手动采集。';
+        span.textContent = '暂无本地头像，点「📁 导入文件夹」整目录导入（或直接拖入文件夹），也可点「采集头像」手动采集。';
         strip.appendChild(span);
         return;
       }
@@ -1547,27 +1556,233 @@
       }
     }
 
-    async function uploadLocalAvatars(files) {
+    let avatarImporting = false;
+
+    function isSupportedAvatarFile(file) {
+      if (!file) return false;
+      const name = (file.name || '').toLowerCase();
+      if (/\.(jpe?g|png|gif|webp|bmp)$/.test(name)) return true;
+      const mime = (file.type || '').toLowerCase();
+      return /^image\/(jpeg|jpg|png|gif|webp|bmp)$/.test(mime);
+    }
+
+    function getAvatarRelPath(file) {
+      return (file && (file.webkitRelativePath || file._relPath || file.name)) || '';
+    }
+
+    async function uploadLocalAvatars(files, mode = 'files', explicitFolderName = '') {
       if (!files || !files.length) return;
-      const fd = new FormData();
-      for (const f of files) {
-        fd.append('files', f, f.name);
+      if (avatarImporting) {
+        showToast('正在导入头像中，请稍候...');
+        return;
       }
+
+      const allFiles = Array.from(files);
+      const imageFiles = allFiles.filter(isSupportedAvatarFile);
+      const ignoredCount = allFiles.length - imageFiles.length;
+
+      let folderName = explicitFolderName || '';
+      if (!folderName && mode === 'folder') {
+        const samplePath = getAvatarRelPath(imageFiles[0] || allFiles[0]);
+        if (samplePath && samplePath.includes('/')) {
+          folderName = samplePath.split('/')[0];
+        }
+      }
+
+      if (imageFiles.length === 0) {
+        showToast(mode === 'folder'
+          ? '所选文件夹中未找到图片文件（支持 jpg/png/webp/gif/bmp）'
+          : '未找到有效的图片文件（支持 jpg/png/webp/gif/bmp）');
+        document.getElementById('avatarFolderInput').value = '';
+        document.getElementById('avatarFileInput').value = '';
+        return;
+      }
+
+      imageFiles.sort((a, b) => getAvatarRelPath(a).localeCompare(getAvatarRelPath(b), undefined, { numeric: true, sensitivity: 'base' }));
+
+      // Split large folders into smooth batches (max 20 files / ~15MB per request)
+      const MAX_FILES_PER_BATCH = 20;
+      const MAX_BYTES_PER_BATCH = 15 * 1024 * 1024;
+      const batches = [];
+      let curBatch = [];
+      let curBytes = 0;
+      for (const f of imageFiles) {
+        const sz = f.size || 0;
+        if (curBatch.length >= MAX_FILES_PER_BATCH || (curBatch.length > 0 && curBytes + sz > MAX_BYTES_PER_BATCH)) {
+          batches.push(curBatch);
+          curBatch = [];
+          curBytes = 0;
+        }
+        curBatch.push(f);
+        curBytes += sz;
+      }
+      if (curBatch.length > 0) batches.push(curBatch);
+
+      const btnFolder = document.getElementById('btnImportAvatarFolder');
+      const btnFiles = document.getElementById('btnImportAvatarFiles');
+      const activeBtn = mode === 'folder' ? btnFolder : btnFiles;
+      const origFolderLabel = btnFolder ? btnFolder.textContent : '📁 导入文件夹';
+      const origFilesLabel = btnFiles ? btnFiles.textContent : '导入图片';
+
+      avatarImporting = true;
+      if (btnFolder) btnFolder.disabled = true;
+      if (btnFiles) btnFiles.disabled = true;
+
+      let totalAdded = 0;
+      let totalDup = 0;
+      let totalUsed = 0;
+      let totalInvalid = 0;
+      let processed = 0;
+      let lastPool = null;
+      let lastErr = '';
+
       try {
-        const res = await fetch('/api/avatars/upload', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (data.pool || data.items) renderAvatarPool(data.pool || data.items);
-        if (data.ok) {
-          const p = data.pool || {};
-          showToast('成功导入 ' + (data.added || 0) + ' 张头像，当前可用 ' + (p.unused ?? 0) + ' / 共 ' + (data.total || 0) + ' 张');
+        for (let bi = 0; bi < batches.length; bi++) {
+          const batch = batches[bi];
+          if (activeBtn) {
+            activeBtn.textContent = '导入中 ' + processed + '/' + imageFiles.length + '...';
+          }
+          const fd = new FormData();
+          fd.append('source', mode === 'folder' ? 'folder' : 'files');
+          if (folderName) fd.append('folder_name', folderName);
+          fd.append('batch_index', String(bi + 1));
+          fd.append('batch_total', String(batches.length));
+          for (const f of batch) {
+            fd.append('files', f, f.name);
+          }
+          const res = await fetch('/api/avatars/upload', { method: 'POST', body: fd });
+          const data = await res.json();
+          if (data.pool || data.items) {
+            lastPool = data.pool || null;
+            renderAvatarPool(data.pool || data.items);
+          }
+          if (!data.ok) {
+            lastErr = data.error || '未知错误';
+            break;
+          }
+          totalAdded += data.added || 0;
+          totalDup += data.skipped_dup || 0;
+          totalUsed += data.skipped_used || 0;
+          totalInvalid += data.skipped_invalid || 0;
+          processed += batch.length;
+        }
+
+        if (lastErr) {
+          showToast('导入中断：' + lastErr + '（已导入 ' + totalAdded + ' 张）');
         } else {
-          showToast('导入失败：' + (data.error || '未知错误'));
+          const prefix = mode === 'folder'
+            ? (folderName ? ('文件夹「' + folderName + '」导入完成') : '文件夹导入完成')
+            : '图片导入完成';
+          const skipParts = [];
+          if (totalDup > 0) skipParts.push('重复 ' + totalDup);
+          if (totalUsed > 0) skipParts.push('已用 ' + totalUsed);
+          if (totalInvalid > 0) skipParts.push('无效 ' + totalInvalid);
+          if (ignoredCount > 0) skipParts.push('非图片 ' + ignoredCount);
+          const skipText = skipParts.length ? ('（跳过' + skipParts.join('、') + '）') : '';
+          const poolText = lastPool ? ('，当前可用 ' + (lastPool.unused ?? 0) + ' / 共 ' + (lastPool.total ?? 0) + ' 张') : '';
+          showToast(prefix + '：新增 ' + totalAdded + ' 张' + skipText + poolText);
         }
       } catch (e) {
         showToast('导入失败：' + e.message);
       } finally {
+        avatarImporting = false;
+        if (btnFolder) {
+          btnFolder.disabled = false;
+          btnFolder.textContent = origFolderLabel;
+        }
+        if (btnFiles) {
+          btnFiles.disabled = false;
+          btnFiles.textContent = origFilesLabel;
+        }
+        document.getElementById('avatarFolderInput').value = '';
         document.getElementById('avatarFileInput').value = '';
       }
+    }
+
+    async function readAllDirectoryEntries(dirReader) {
+      const all = [];
+      while (true) {
+        const batch = await new Promise((resolve, reject) => dirReader.readEntries(resolve, reject));
+        if (!batch || batch.length === 0) break;
+        all.push(...batch);
+      }
+      return all;
+    }
+
+    async function collectFilesFromEntry(entry, prefix = '') {
+      if (!entry) return [];
+      if (entry.isFile) {
+        return new Promise((resolve) => {
+          entry.file((f) => {
+            try {
+              Object.defineProperty(f, '_relPath', { value: prefix + f.name });
+            } catch (_) {}
+            resolve([f]);
+          }, () => resolve([]));
+        });
+      }
+      if (entry.isDirectory) {
+        const entries = await readAllDirectoryEntries(entry.createReader());
+        const out = [];
+        for (const child of entries) {
+          const sub = await collectFilesFromEntry(child, prefix + entry.name + '/');
+          out.push(...sub);
+        }
+        return out;
+      }
+      return [];
+    }
+
+    function initAvatarDropZone() {
+      const strip = document.getElementById('avatarStrip');
+      if (!strip) return;
+      ['dragenter', 'dragover'].forEach((evt) => {
+        strip.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          strip.classList.add('drag-over');
+        });
+      });
+      ['dragleave', 'dragend'].forEach((evt) => {
+        strip.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          strip.classList.remove('drag-over');
+        });
+      });
+      strip.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        strip.classList.remove('drag-over');
+        const dt = e.dataTransfer;
+        if (!dt) return;
+        const items = dt.items ? Array.from(dt.items) : [];
+        const entries = items
+          .map((it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null))
+          .filter(Boolean);
+        if (entries.length > 0) {
+          let hasDir = false;
+          let folderName = '';
+          const collected = [];
+          for (const entry of entries) {
+            if (entry.isDirectory) {
+              hasDir = true;
+              if (!folderName) folderName = entry.name || '';
+            }
+            const sub = await collectFilesFromEntry(entry, '');
+            collected.push(...sub);
+          }
+          if (collected.length > 0) {
+            uploadLocalAvatars(collected, hasDir ? 'folder' : 'files', folderName);
+          } else {
+            showToast('拖入的文件夹中没有找到图片文件');
+          }
+          return;
+        }
+        if (dt.files && dt.files.length > 0) {
+          uploadLocalAvatars(dt.files, 'files');
+        }
+      });
     }
 
     async function pruneUsedAvatarsNow() {
@@ -2439,6 +2654,7 @@
     }, 2500);
 
     // Launch state fetch, SSE stream, and visual Chrome WebSocket in parallel so none blocks the others.
+    initAvatarDropZone();
     loadState();
     connectSSE();
     connectBrowserWS();

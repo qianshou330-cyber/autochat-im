@@ -698,3 +698,79 @@ func TestBatchLoopAccountsCyclesUntilManualStop(t *testing.T) {
 		}
 	})
 }
+
+func TestImportAvatarsFromDirRecursiveAndDedup(t *testing.T) {
+	appDir := t.TempDir()
+	srcDir := t.TempDir()
+
+	// Create nested folder structure with valid images, duplicate, already-used, invalid/tiny, and non-image files
+	sub1 := filepath.Join(srcDir, "女生头像")
+	sub2 := filepath.Join(srcDir, "男生头像", "高清")
+	if err := os.MkdirAll(sub1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sub2, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	imgA := makeTestPNG(120, 120, color.RGBA{R: 220, G: 60, B: 60, A: 255})
+	imgB := makeTestJPG(160, 120, color.RGBA{R: 50, G: 180, B: 90, A: 255})
+	imgUsed := makeTestPNG(120, 120, color.RGBA{R: 40, G: 90, B: 230, A: 255})
+	imgTiny := makeTestPNG(20, 20, color.RGBA{R: 200, G: 200, B: 50, A: 255})
+
+	// Compute normalized hash of imgUsed so we can mark it as already used
+	usedNorm, err := normalizeAvatarJPEG(imgUsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usedHash := hashBytesShort(usedNorm)
+
+	files := map[string][]byte{
+		filepath.Join(srcDir, "1.png"):         imgA,
+		filepath.Join(sub1, "2.jpg"):           imgB,
+		filepath.Join(sub1, "dup_of_1.png"):    imgA,
+		filepath.Join(sub2, "used_avatar.png"): imgUsed,
+		filepath.Join(sub2, "tiny.png"):        imgTiny,
+		filepath.Join(sub2, "corrupt.jpg"):     []byte("not a valid image"),
+		filepath.Join(srcDir, "说明.txt"):       []byte("non-image file should be ignored"),
+	}
+	for p, data := range files {
+		if err := os.WriteFile(p, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// First import from whole folder
+	res, err := ImportAvatarsFromDir(appDir, srcDir, []string{usedHash})
+	if err != nil {
+		t.Fatalf("ImportAvatarsFromDir failed: %v", err)
+	}
+	if res.TotalFiles != 6 {
+		t.Fatalf("TotalFiles = %d, want 6 (ignoring .txt)", res.TotalFiles)
+	}
+	if res.Added != 2 || res.SkippedDup != 1 || res.SkippedUsed != 1 || res.SkippedInvalid != 2 {
+		t.Fatalf("unexpected import result: %+v", res)
+	}
+	if res.Pool.Total != 2 || res.Pool.Unused != 2 {
+		t.Fatalf("unexpected pool after import: total=%d unused=%d", res.Pool.Total, res.Pool.Unused)
+	}
+
+	// Re-importing the same folder must deduplicate everything cleanly
+	res2, err := ImportAvatarsFromDir(appDir, srcDir, []string{usedHash})
+	if err != nil {
+		t.Fatalf("second ImportAvatarsFromDir failed: %v", err)
+	}
+	if res2.Added != 0 || res2.SkippedDup != 3 || res2.SkippedUsed != 1 || res2.SkippedInvalid != 2 {
+		t.Fatalf("unexpected second import result: %+v", res2)
+	}
+
+	// Importing the app's own avatars dir into itself must safely no-op
+	resSelf, err := ImportAvatarsFromDir(appDir, AvatarsDir(appDir), []string{usedHash})
+	if err != nil {
+		t.Fatalf("self-folder ImportAvatarsFromDir failed: %v", err)
+	}
+	if resSelf.Added != 0 || resSelf.Pool.Total != 2 {
+		t.Fatalf("unexpected self-folder result: %+v", resSelf)
+	}
+}
+
