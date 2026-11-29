@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,7 +83,16 @@ func main() {
 
 	var cfgMu sync.RWMutex
 	var activeSSE atomic.Int32
+	var avatarCollecting atomic.Bool
 	lifecycle := newWindowLifecycle(time.Now().UnixMilli())
+
+	bot.SetCursorsCallback(func(avatarCursor, nickCursor int) {
+		cfgMu.Lock()
+		cfg.AvatarCursor = avatarCursor
+		cfg.NickCursor = nickCursor
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+	})
 
 	quitCh := make(chan struct{})
 	var quitOnce sync.Once
@@ -135,6 +146,7 @@ func main() {
 		cfgMu.RUnlock()
 		st, logs := bot.Snapshot()
 		updInfo, updProg := updater.Snapshot()
+		avatars, _ := ListAvatars(appDir)
 		writeJSON(w, map[string]any{
 			"version":         AppVersion,
 			"author":          AppAuthor,
@@ -142,6 +154,8 @@ func main() {
 			"config":          c,
 			"status":          st,
 			"logs":            logs,
+			"avatars":         avatars,
+			"avatars_dir":     AvatarsDir(appDir),
 			"update_info":     updInfo,
 			"update_progress": updProg,
 		})
@@ -157,12 +171,15 @@ func main() {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		cfgMu.Lock()
+		newCfg.AvatarCursor = cfg.AvatarCursor
+		newCfg.NickCursor = cfg.NickCursor
 		newCfg.Normalize()
 		if err := SaveConfig(cfgPath, newCfg); err != nil {
+			cfgMu.Unlock()
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		cfgMu.Lock()
 		cfg = newCfg
 		cfgMu.Unlock()
 		bot.Log("info", "配置已保存到本地 config.json")
@@ -179,9 +196,11 @@ func main() {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		cfgMu.Lock()
+		newCfg.AvatarCursor = cfg.AvatarCursor
+		newCfg.NickCursor = cfg.NickCursor
 		newCfg.Normalize()
 		_ = SaveConfig(cfgPath, newCfg)
-		cfgMu.Lock()
 		cfg = newCfg
 		cfgMu.Unlock()
 
@@ -207,6 +226,131 @@ func main() {
 			}
 		}()
 		writeJSON(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/avatars", func(w http.ResponseWriter, r *http.Request) {
+		items, err := ListAvatars(appDir)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ok":    true,
+			"dir":   AvatarsDir(appDir),
+			"count": len(items),
+			"items": items,
+		})
+	})
+
+	mux.HandleFunc("/api/avatars/file", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		if name == "" || filepath.Base(name) != name || !isAvatarExt(name) {
+			http.NotFound(w, r)
+			return
+		}
+		full := filepath.Join(AvatarsDir(appDir), name)
+		data, err := os.ReadFile(full)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.EqualFold(filepath.Ext(name), ".png") {
+			w.Header().Set("Content-Type", "image/png")
+		} else {
+			w.Header().Set("Content-Type", "image/jpeg")
+		}
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("/api/avatars/collect", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !avatarCollecting.CompareAndSwap(false, true) {
+			writeJSON(w, map[string]any{"ok": false, "error": "正在采集中，请稍候..."})
+			return
+		}
+		defer avatarCollecting.Store(false)
+
+		var req struct {
+			Keyword string `json:"keyword"`
+			Count   int    `json:"count"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		cfgMu.Lock()
+		if strings.TrimSpace(req.Keyword) != "" {
+			cfg.AvatarKeyword = strings.TrimSpace(req.Keyword)
+		}
+		if req.Count >= 1 && req.Count <= 100 {
+			cfg.AvatarFetchCount = req.Count
+		}
+		kw := cfg.AvatarKeyword
+		cnt := cfg.AvatarFetchCount
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		added, total, err := CollectAvatars(ctx, appDir, kw, cnt, bot.Log)
+		items, _ := ListAvatars(appDir)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "added": added, "total": total, "items": items})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "added": added, "total": total, "dir": AvatarsDir(appDir), "items": items})
+	})
+
+	mux.HandleFunc("/api/avatars/upload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "读取上传图片失败: " + err.Error()})
+			return
+		}
+		added := 0
+		if r.MultipartForm != nil {
+			for _, fhs := range r.MultipartForm.File {
+				for _, fh := range fhs {
+					f, err := fh.Open()
+					if err != nil {
+						continue
+					}
+					raw, rerr := io.ReadAll(io.LimitReader(f, 10*1024*1024))
+					_ = f.Close()
+					if rerr != nil {
+						continue
+					}
+					if _, created, serr := SaveNormalizedAvatar(appDir, raw); serr == nil && created {
+						added++
+					}
+				}
+			}
+		}
+		items, _ := ListAvatars(appDir)
+		bot.Log("ok", "已本地导入 %d 张头像，当前头像库共 %d 张", added, len(items))
+		writeJSON(w, map[string]any{"ok": true, "added": added, "total": len(items), "items": items})
+	})
+
+	mux.HandleFunc("/api/avatars/clear", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if err := ClearAvatars(appDir); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.Lock()
+		cfg.AvatarCursor = 0
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+		bot.Log("info", "已清空本地 avatars 头像库")
+		writeJSON(w, map[string]any{"ok": true, "items": []AvatarInfo{}})
 	})
 
 	mux.HandleFunc("/api/clear-logs", func(w http.ResponseWriter, r *http.Request) {

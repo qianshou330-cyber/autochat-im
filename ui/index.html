@@ -520,6 +520,41 @@
     .log-warn { color: #fbbf24; }
     .log-error { color: #f87171; }
 
+    .avatar-ctrl-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 6px 0;
+    }
+    .avatar-ctrl-row input[type="text"] { flex: 1; min-width: 0; }
+    .avatar-ctrl-row input[type="number"] { width: 58px; flex-shrink: 0; text-align: center; }
+    .avatar-ctrl-row .btn { flex: 0 0 auto; white-space: nowrap; }
+    .avatar-strip {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      overflow-x: auto;
+      padding: 4px 2px 2px;
+      min-height: 38px;
+    }
+    .avatar-thumb {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 1.5px solid #cbd5e1;
+      flex-shrink: 0;
+      background: #e2e8f0;
+    }
+    .avatar-empty {
+      font-size: 11px;
+      color: #64748b;
+    }
+    #nick_pool_text {
+      min-height: 60px;
+      font-size: 12px;
+    }
+
     details.adv-card summary {
       cursor: pointer;
       font-size: 12px;
@@ -758,6 +793,50 @@
         <div id="acctQueue" class="acct-queue"></div>
       </div>
 
+      <!-- 3.5. Referrer Nickname Pool (Auto-Rename before joining group) -->
+      <div class="card">
+        <div class="card-title">
+          <span>🏷️ 推荐人昵称库（进群前自动改昵称）</span>
+          <span id="nickCountBadge" class="mini-badge">已识别 0 个昵称</span>
+        </div>
+        <div style="margin-bottom:6px;">
+          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+            <input type="checkbox" id="auto_change_nick" checked />
+            进群发言前自动调用昵称库修改当前账号昵称
+          </label>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <textarea id="nick_pool_text" oninput="updateNickCount()"
+            placeholder="每行粘贴一个推荐人名字（也可用逗号/顿号隔开），例如：&#10;林深&#10;阿鱼&#10;清风&#10;留空则保持账号原昵称不变"></textarea>
+          <div class="hint">按顺序自动轮流调用修改昵称，修改后发言时会自动同步替换「推荐人：...」。</div>
+        </div>
+      </div>
+
+      <!-- 3.6. Local Avatar Pool (Auto-Collect & Auto-Change before joining group) -->
+      <div class="card">
+        <div class="card-title">
+          <span>🖼️ 本地头像库（进群前自动换头像）</span>
+          <span id="avatarCountBadge" class="mini-badge">本地 0 张</span>
+        </div>
+        <div>
+          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+            <input type="checkbox" id="auto_change_avatar" checked />
+            进群发言前自动更换本地头像（按顺序轮用）
+          </label>
+        </div>
+        <div class="avatar-ctrl-row">
+          <input type="text" id="avatar_keyword" placeholder="关键词或搜索链接，默认：头像" value="头像" />
+          <input type="number" id="avatar_fetch_count" min="1" max="100" value="20" title="每次采集数量" />
+          <button id="btnCollectAvatars" class="btn btn-primary btn-sm" onclick="collectAvatarsNow()">采集头像</button>
+          <button class="btn btn-outline btn-sm" onclick="document.getElementById('avatarFileInput').click()" title="从电脑导入本地头像图片">导入</button>
+          <button class="btn btn-outline btn-sm" onclick="clearAvatarsNow()" title="清空本地 avatars 文件夹">清空</button>
+          <input id="avatarFileInput" type="file" accept="image/jpeg,image/png" multiple class="hidden" onchange="uploadLocalAvatars(this.files)" />
+        </div>
+        <div id="avatarStrip" class="avatar-strip">
+          <span class="avatar-empty">暂无本地头像，点「采集头像」自动下载到程序同目录 avatars 文件夹（也可直接放图片进去）。</span>
+        </div>
+      </div>
+
       <!-- 4. Run Controls -->
       <div class="card">
         <div class="row-3" style="margin-bottom:9px;">
@@ -906,6 +985,118 @@
       document.getElementById('acctCountBadge').textContent = '已识别 ' + n + ' 个账号';
     }
 
+    function countParsedNicks(raw) {
+      const lines = (raw || '').split(/\r?\n/);
+      let count = 0;
+      for (const l of lines) {
+        const s = l.trim();
+        if (!s || s.startsWith('#') || s.startsWith('//')) continue;
+        const parts = s.split(/[,，、;；|\t]+/).map(x => x.trim()).filter(Boolean);
+        count += parts.length;
+      }
+      return count;
+    }
+
+    function updateNickCount() {
+      const n = countParsedNicks(document.getElementById('nick_pool_text').value);
+      document.getElementById('nickCountBadge').textContent = '已识别 ' + n + ' 个昵称';
+    }
+
+    function renderAvatarPool(items) {
+      const list = Array.isArray(items) ? items : [];
+      document.getElementById('avatarCountBadge').textContent = '本地 ' + list.length + ' 张';
+      const strip = document.getElementById('avatarStrip');
+      strip.innerHTML = '';
+      if (list.length === 0) {
+        const span = document.createElement('span');
+        span.className = 'avatar-empty';
+        span.textContent = '暂无本地头像，点「采集头像」自动下载到程序同目录 avatars 文件夹（也可点「导入」添加）。';
+        strip.appendChild(span);
+        return;
+      }
+      const previewMax = Math.min(list.length, 30);
+      for (let i = 0; i < previewMax; i++) {
+        const img = document.createElement('img');
+        img.className = 'avatar-thumb';
+        img.src = list[i].url;
+        img.alt = list[i].name;
+        img.title = list[i].name;
+        img.loading = 'lazy';
+        strip.appendChild(img);
+      }
+      if (list.length > previewMax) {
+        const more = document.createElement('span');
+        more.className = 'avatar-empty';
+        more.style.whiteSpace = 'nowrap';
+        more.textContent = '+' + (list.length - previewMax) + ' 张';
+        strip.appendChild(more);
+      }
+    }
+
+    async function collectAvatarsNow() {
+      const btn = document.getElementById('btnCollectAvatars');
+      const kw = document.getElementById('avatar_keyword').value.trim() || '头像';
+      const cnt = parseInt(document.getElementById('avatar_fetch_count').value, 10) || 20;
+      btn.disabled = true;
+      btn.textContent = '采集中...';
+      try {
+        const res = await fetch('/api/avatars/collect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keyword: kw, count: cnt })
+        });
+        const data = await res.json();
+        if (data.items) renderAvatarPool(data.items);
+        if (data.ok) {
+          showToast('采集完成：新增 ' + (data.added || 0) + ' 张，共 ' + (data.total || 0) + ' 张');
+        } else {
+          showToast('采集失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('采集请求失败：' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '采集头像';
+      }
+    }
+
+    async function uploadLocalAvatars(files) {
+      if (!files || !files.length) return;
+      const fd = new FormData();
+      for (const f of files) {
+        fd.append('files', f, f.name);
+      }
+      try {
+        const res = await fetch('/api/avatars/upload', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (data.items) renderAvatarPool(data.items);
+        if (data.ok) {
+          showToast('成功导入 ' + (data.added || 0) + ' 张头像，共 ' + (data.total || 0) + ' 张');
+        } else {
+          showToast('导入失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('导入失败：' + e.message);
+      } finally {
+        document.getElementById('avatarFileInput').value = '';
+      }
+    }
+
+    async function clearAvatarsNow() {
+      try {
+        const res = await fetch('/api/avatars/clear', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          renderAvatarPool([]);
+          showToast('已清空本地头像库');
+        } else {
+          showToast('清空失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('清空失败：' + e.message);
+      }
+    }
+
     function collectConfig() {
       return {
         url: document.getElementById('url').value.trim(),
@@ -916,6 +1107,11 @@
         browser_path: document.getElementById('browser_path').value.trim(),
         message_text: document.getElementById('message_text').value,
         auto_replace_referrer: document.getElementById('auto_replace_referrer').checked,
+        auto_change_avatar: document.getElementById('auto_change_avatar').checked,
+        avatar_keyword: document.getElementById('avatar_keyword').value.trim() || '头像',
+        avatar_fetch_count: parseInt(document.getElementById('avatar_fetch_count').value, 10) || 20,
+        auto_change_nick: document.getElementById('auto_change_nick').checked,
+        nick_pool_text: document.getElementById('nick_pool_text').value,
         split_by_line: document.getElementById('split_by_line').checked,
         send_mode: document.getElementById('send_mode').value,
         interval_min: parseFloat(document.getElementById('interval_min').value) || 2,
@@ -939,6 +1135,11 @@
       document.getElementById('browser_path').value = cfg.browser_path || '';
       document.getElementById('message_text').value = cfg.message_text || (cfg.messages || []).join('\n');
       document.getElementById('auto_replace_referrer').checked = cfg.auto_replace_referrer !== false;
+      document.getElementById('auto_change_avatar').checked = cfg.auto_change_avatar !== false;
+      document.getElementById('avatar_keyword').value = cfg.avatar_keyword || '头像';
+      document.getElementById('avatar_fetch_count').value = cfg.avatar_fetch_count || 20;
+      document.getElementById('auto_change_nick').checked = cfg.auto_change_nick !== false;
+      document.getElementById('nick_pool_text').value = cfg.nick_pool_text || '';
       document.getElementById('split_by_line').checked = !!cfg.split_by_line;
       document.getElementById('send_mode').value = cfg.send_mode || 'once';
       document.getElementById('interval_min').value = cfg.interval_min ?? 2;
@@ -953,6 +1154,7 @@
       document.getElementById('update_url').value = cfg.update_url || '';
       setTargetMode(cfg.target_mode || 'group_id');
       updateAccountCount();
+      updateNickCount();
     }
 
     function applyStatus(st) {
@@ -1396,6 +1598,7 @@
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
         applyConfig(data.config);
         applyStatus(data.status);
+        renderAvatarPool(data.avatars || []);
         const box = document.getElementById('logBox');
         box.innerHTML = '';
         (data.logs || []).forEach(appendLog);

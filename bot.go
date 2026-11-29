@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +56,9 @@ type Bot struct {
 	appDir          string
 	embeddedView    bool // true in GUI split-screen mode (runs headless Chrome streamed into left pane)
 	loggedInAccount string
+	avatarCursor    int
+	nickCursor      int
+	onCursorsUpdate func(avatarCursor, nickCursor int)
 
 	Viewport *ViewportBridge
 
@@ -87,6 +91,12 @@ func NewBot(appDir string, embeddedView bool) *Bot {
 	}
 	b.Viewport = NewViewportBridge(b)
 	return b
+}
+
+func (b *Bot) SetCursorsCallback(fn func(avatarCursor, nickCursor int)) {
+	b.mu.Lock()
+	b.onCursorsUpdate = fn
+	b.mu.Unlock()
 }
 
 func (b *Bot) Subscribe() chan string {
@@ -471,6 +481,11 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 		})
 	}
 
+	b.mu.Lock()
+	b.avatarCursor = cfg.AvatarCursor
+	b.nickCursor = cfg.NickCursor
+	b.mu.Unlock()
+
 	browserCtx, _, err := b.ensureBrowser(cfg, false)
 	if err != nil {
 		b.Log("error", "启动内置浏览器失败: %v", err)
@@ -644,8 +659,45 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 		}
 	}
 
-	// Collect the currently logged-in account's real nickname for referrer/{nick} replacement
+	// Step A: Auto-change avatar from local ./avatars pool before entering group / speaking
+	if cfg.AutoChangeAvatar {
+		b.updateAccountState(idx, "running", "自动更换头像...")
+		b.setStatus(func(s *BotStatus) {
+			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：正在更换本地头像...", idx+1, total, acc.Account)
+		})
+		if err := b.autoApplyAvatarBeforeChat(runCtx, browserCtx, cfg); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return 0, context.Canceled
+			}
+			b.Log("warn", "自动更换头像提示: %v（继续后续流程）", err)
+		}
+	}
+
+	// Step B: Auto-change nickname from built-in referrer nickname pool before entering group / speaking
+	var renamedNick string
+	if cfg.AutoChangeNick {
+		nicks := ParseNickPool(cfg.NickPoolText)
+		if len(nicks) > 0 {
+			b.updateAccountState(idx, "running", "自动修改昵称...")
+			b.setStatus(func(s *BotStatus) {
+				s.StateText = fmt.Sprintf("账号 %d/%d (%s)：正在从昵称库修改昵称...", idx+1, total, acc.Account)
+			})
+			if newNick, err := b.autoApplyNickBeforeChat(runCtx, browserCtx, nicks); err != nil {
+				if errors.Is(err, context.Canceled) {
+					return 0, context.Canceled
+				}
+				b.Log("warn", "自动修改昵称提示: %v（将继续采集当前昵称）", err)
+			} else {
+				renamedNick = newNick
+			}
+		}
+	}
+
+	// Step C: Collect the currently logged-in account's real nickname for referrer/{nick} replacement
 	accountNick := b.fetchCurrentUserNick(runCtx, browserCtx)
+	if accountNick == "" && renamedNick != "" {
+		accountNick = renamedNick
+	}
 	if accountNick != "" {
 		b.Log("ok", "已自动采集当前账号昵称: %s", accountNick)
 	} else {
@@ -659,7 +711,7 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 		}
 	})
 
-	// Open target chat (Group ID via + -> 加好友/群 -> 查找 -> 查看, OR Favorites/Chat Name)
+	// Step D: Open target chat (Group ID via + -> 加好友/群 -> 查找 -> 查看/自动加群, OR Favorites/Chat Name)
 	var activeChat string
 	var err error
 	if cfg.TargetMode == "group_id" {
@@ -696,6 +748,273 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 		return sentForAccount, err
 	}
 	return sentForAccount, nil
+}
+
+func (b *Bot) notifyCursors() {
+	b.mu.Lock()
+	ac, nc := b.avatarCursor, b.nickCursor
+	cb := b.onCursorsUpdate
+	b.mu.Unlock()
+	if cb != nil {
+		cb(ac, nc)
+	}
+}
+
+func (b *Bot) autoApplyAvatarBeforeChat(runCtx, browserCtx context.Context, cfg Config) error {
+	items, err := ListAvatars(b.appDir)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		b.Log("info", "本地头像库为空，进群前先自动采集头像到本地...")
+		if _, total, cerr := CollectAvatars(runCtx, b.appDir, cfg.AvatarKeyword, cfg.AvatarFetchCount, b.Log); cerr != nil || total == 0 {
+			if cerr != nil {
+				return cerr
+			}
+			return errors.New("本地头像库为空")
+		}
+	}
+
+	b.mu.Lock()
+	cur := b.avatarCursor
+	b.mu.Unlock()
+
+	av, nextCursor, err := PickNextAvatar(b.appDir, cur)
+	if err != nil {
+		return err
+	}
+	raw, err := LoadAvatarUploadBytes(b.appDir, av.Name)
+	if err != nil {
+		return fmt.Errorf("读取本地头像 %s 失败: %w", av.Name, err)
+	}
+
+	var uploadErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if runCtx.Err() != nil {
+			return context.Canceled
+		}
+		if uploadErr = b.updateUserAvatar(runCtx, browserCtx, raw, av.Name); uploadErr == nil {
+			break
+		}
+		if attempt == 0 && !sleepCtx(runCtx, 800*time.Millisecond) {
+			return context.Canceled
+		}
+	}
+	if uploadErr != nil {
+		return uploadErr
+	}
+
+	b.mu.Lock()
+	b.avatarCursor = nextCursor
+	b.mu.Unlock()
+	b.notifyCursors()
+	b.Log("ok", "已自动更换头像为本地图片: %s", av.Name)
+	if !sleepCtx(runCtx, 400*time.Millisecond) {
+		return context.Canceled
+	}
+	return nil
+}
+
+func (b *Bot) autoApplyNickBeforeChat(runCtx, browserCtx context.Context, nicks []string) (string, error) {
+	if len(nicks) == 0 {
+		return "", nil
+	}
+	b.mu.Lock()
+	cur := b.nickCursor
+	b.mu.Unlock()
+	if cur < 0 {
+		cur = 0
+	}
+	targetNick := strings.TrimSpace(nicks[cur%len(nicks)])
+	if targetNick == "" {
+		return "", nil
+	}
+	nextCursor := (cur + 1) % len(nicks)
+
+	var updateErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+		if updateErr = b.updateUserNick(runCtx, browserCtx, targetNick); updateErr == nil {
+			break
+		}
+		if attempt == 0 && !sleepCtx(runCtx, 800*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
+	if updateErr != nil {
+		return "", updateErr
+	}
+
+	b.mu.Lock()
+	b.nickCursor = nextCursor
+	b.mu.Unlock()
+	b.notifyCursors()
+	b.Log("ok", "已从推荐人昵称库自动修改昵称为: %s", targetNick)
+	if !sleepCtx(runCtx, 350*time.Millisecond) {
+		return targetNick, context.Canceled
+	}
+	return targetNick, nil
+}
+
+// updateUserAvatar uploads a JPEG avatar via TioIM's /mytio/user/updateAvatar.tio_x
+// and refreshes the Vuex currUser store so the visual browser sidebar updates immediately.
+func (b *Bot) updateUserAvatar(runCtx, browserCtx context.Context, jpegBytes []byte, fileName string) error {
+	if runCtx.Err() != nil {
+		return context.Canceled
+	}
+	if fileName == "" {
+		fileName = "avatar.jpg"
+	}
+	b64 := base64.StdEncoding.EncodeToString(jpegBytes)
+
+	type apiRes struct {
+		OK  bool   `json:"ok"`
+		Msg string `json:"msg"`
+	}
+	js := fmt.Sprintf(`(async (b64, fname) => {
+		try {
+			const bin = atob(b64);
+			const bytes = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+			const blob = new Blob([bytes], { type: 'image/jpeg' });
+			const fd = new FormData();
+			fd.append('uploadFile', blob, fname);
+			const headers = {};
+			try {
+				const raw = localStorage.getItem('tio_token');
+				if (raw) {
+					let tok = raw;
+					try { tok = JSON.parse(raw); } catch (e) {}
+					if (tok) headers.token = tok;
+				}
+			} catch (e) {}
+			const resp = await fetch('/mytio/user/updateAvatar.tio_x', {
+				method: 'POST',
+				headers,
+				body: fd,
+				credentials: 'include'
+			});
+			const data = await resp.json();
+			if (data && data.ok) {
+				try {
+					const app = document.querySelector('#app');
+					if (app && app.__vue__ && app.__vue__.$store) {
+						await app.__vue__.$store.dispatch('getCurrUser');
+					}
+				} catch (e) {}
+				return { ok: true, msg: '' };
+			}
+			return { ok: false, msg: (data && data.msg) ? String(data.msg) : ('HTTP ' + resp.status) };
+		} catch (e) {
+			return { ok: false, msg: String(e && e.message || e) };
+		}
+	})(%q, %q)`, b64, fileName)
+
+	ctx, cancel := context.WithTimeout(browserCtx, 20*time.Second)
+	stop := context.AfterFunc(runCtx, cancel)
+	defer func() {
+		stop()
+		cancel()
+	}()
+
+	res, err := chromedp.Run(ctx, chromedp.Evaluate[apiRes](js, chromedp.EvalAwaitPromise))
+	if err != nil {
+		return fmt.Errorf("上传头像请求失败: %w", err)
+	}
+	if !res.OK {
+		return fmt.Errorf("服务端拒绝更换头像: %s", res.Msg)
+	}
+	return nil
+}
+
+// updateUserNick updates the logged-in account's nickname via TioIM's /mytio/user/updatUser.tio_x
+// while preserving existing profile fields (sign, sex, fdvalidtype, searchflag) and refreshing Vuex.
+func (b *Bot) updateUserNick(runCtx, browserCtx context.Context, newNick string) error {
+	if runCtx.Err() != nil {
+		return context.Canceled
+	}
+	newNick = strings.TrimSpace(newNick)
+	if newNick == "" {
+		return errors.New("昵称不能为空")
+	}
+
+	type apiRes struct {
+		OK  bool   `json:"ok"`
+		Msg string `json:"msg"`
+	}
+	js := fmt.Sprintf(`(async (newNick) => {
+		try {
+			const headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+			const rawToken = localStorage.getItem('tio_token');
+			if (rawToken) {
+				let tok = rawToken;
+				try { tok = JSON.parse(rawToken); } catch (e) {}
+				if (tok) headers.token = tok;
+			}
+			let curr = {};
+			try {
+				const app = document.querySelector('#app');
+				if (app && app.__vue__ && app.__vue__.$store && app.__vue__.$store.state.User && app.__vue__.$store.state.User.currUser) {
+					curr = Object.assign({}, app.__vue__.$store.state.User.currUser);
+				}
+			} catch (e) {}
+			if (!curr || !curr.id) {
+				try {
+					const r0 = await fetch('/mytio/user/curr.tio_x?appid=1', { headers: headers.token ? { token: headers.token } : {}, credentials: 'include' });
+					const d0 = await r0.json();
+					if (d0 && d0.ok && d0.data) curr = d0.data;
+				} catch (e) {}
+			}
+			const params = new URLSearchParams();
+			params.set('nick', newNick);
+			params.set('sign', curr.sign || '');
+			params.set('sex', String(curr.sex || 3));
+			params.set('fdvalidtype', String(curr.fdvalidtype == 1 ? 1 : 2));
+			params.set('searchflag', String(curr.searchflag == 1 ? 1 : 2));
+
+			const resp = await fetch('/mytio/user/updatUser.tio_x', {
+				method: 'POST',
+				headers,
+				body: params.toString(),
+				credentials: 'include'
+			});
+			const data = await resp.json();
+			if (data && data.ok) {
+				try {
+					const app = document.querySelector('#app');
+					if (app && app.__vue__ && app.__vue__.$store) {
+						const st = app.__vue__.$store;
+						if (st.state.User && st.state.User.currUser) {
+							st.commit('setCurrUser', Object.assign({}, st.state.User.currUser, { nick: newNick }));
+						}
+						await st.dispatch('getCurrUser');
+					}
+				} catch (e) {}
+				return { ok: true, msg: '' };
+			}
+			return { ok: false, msg: (data && data.msg) ? String(data.msg) : ('HTTP ' + resp.status) };
+		} catch (e) {
+			return { ok: false, msg: String(e && e.message || e) };
+		}
+	})(%q)`, newNick)
+
+	ctx, cancel := context.WithTimeout(browserCtx, 15*time.Second)
+	stop := context.AfterFunc(runCtx, cancel)
+	defer func() {
+		stop()
+		cancel()
+	}()
+
+	res, err := chromedp.Run(ctx, chromedp.Evaluate[apiRes](js, chromedp.EvalAwaitPromise))
+	if err != nil {
+		return fmt.Errorf("修改昵称请求失败: %w", err)
+	}
+	if !res.OK {
+		return fmt.Errorf("服务端拒绝修改昵称: %s", res.Msg)
+	}
+	return nil
 }
 
 // fetchCurrentUserNick collects the currently logged-in account's nickname using:

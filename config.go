@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,15 +19,22 @@ type AccountCred struct {
 // Config holds all user-editable settings persisted ONLY locally in config.json next to AutoChat.exe.
 // No real credentials are ever hardcoded in the binary or uploaded to GitHub.
 type Config struct {
-	URL                string   `json:"url"`
-	AccountsText       string   `json:"accounts_text"`        // batch list: one "account password" per line
-	Account            string   `json:"account,omitempty"`    // legacy single-account fallback
-	Password           string   `json:"password,omitempty"`   // legacy single-account fallback
-	TargetMode         string   `json:"target_mode"`          // "group_id" or "chat_name"
-	GroupID            string   `json:"group_id"`             // e.g. "1231231"
-	TargetChat         string   `json:"target_chat"`          // e.g. "我的收藏"
+	URL                 string   `json:"url"`
+	AccountsText        string   `json:"accounts_text"`         // batch list: one "account password" per line
+	Account             string   `json:"account,omitempty"`     // legacy single-account fallback
+	Password            string   `json:"password,omitempty"`    // legacy single-account fallback
+	TargetMode          string   `json:"target_mode"`           // "group_id" or "chat_name"
+	GroupID             string   `json:"group_id"`              // e.g. "1231231"
+	TargetChat          string   `json:"target_chat"`           // e.g. "我的收藏"
 	MessageText         string   `json:"message_text"`          // custom built-in text to copy/paste & send
 	AutoReplaceReferrer bool     `json:"auto_replace_referrer"` // auto-replace "推荐人：xxx" with current account nickname
+	AutoChangeAvatar    bool     `json:"auto_change_avatar"`    // auto-change avatar from local ./avatars pool before joining group
+	AvatarKeyword       string   `json:"avatar_keyword"`        // search keyword or search URL for collecting local avatars
+	AvatarFetchCount    int      `json:"avatar_fetch_count"`    // number of avatars to fetch per collect run
+	AvatarCursor        int      `json:"avatar_cursor"`         // next avatar index in rotation
+	AutoChangeNick      bool     `json:"auto_change_nick"`      // auto-rename account from NickPoolText before joining group
+	NickPoolText        string   `json:"nick_pool_text"`        // manually pasted referrer nickname pool
+	NickCursor          int      `json:"nick_cursor"`           // next nickname index in rotation
 	SplitByLine         bool     `json:"split_by_line"`         // false = paste whole text; true = send line by line
 	Messages            []string `json:"messages"`              // computed list of messages per account
 	SendMode            string   `json:"send_mode"`             // "once", "loop", "random"
@@ -56,6 +64,13 @@ func DefaultConfig() Config {
 		TargetChat:          "我的收藏",
 		MessageText:         defaultText,
 		AutoReplaceReferrer: true,
+		AutoChangeAvatar:    true,
+		AvatarKeyword:       "头像",
+		AvatarFetchCount:    20,
+		AvatarCursor:        0,
+		AutoChangeNick:      true,
+		NickPoolText:        "",
+		NickCursor:          0,
 		SplitByLine:         false,
 		Messages:            []string{defaultText},
 		SendMode:            "once",
@@ -102,6 +117,22 @@ func (c *Config) Normalize() {
 			c.TargetMode = "chat_name"
 		}
 	}
+	c.AvatarKeyword = strings.TrimSpace(c.AvatarKeyword)
+	if c.AvatarKeyword == "" {
+		c.AvatarKeyword = "头像"
+	}
+	if c.AvatarFetchCount < 1 {
+		c.AvatarFetchCount = 20
+	}
+	if c.AvatarFetchCount > 100 {
+		c.AvatarFetchCount = 100
+	}
+	if c.AvatarCursor < 0 {
+		c.AvatarCursor = 0
+	}
+	if c.NickCursor < 0 {
+		c.NickCursor = 0
+	}
 	if c.SendMode != "once" && c.SendMode != "loop" && c.SendMode != "random" {
 		c.SendMode = "once"
 	}
@@ -146,7 +177,49 @@ var (
 	labeledPairRe  = regexp.MustCompile(`(?i)(?:账号|帐号|用户名?|user(?:name)?|account)\s*[:：=]\s*(\S+)\s+(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*(\S+)`)
 	multiSepRe     = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
 	referrerLineRe = regexp.MustCompile(`(?m)(推荐人\s*[:：]\s*)([^\r\n]*)`)
+	nickSplitRe    = regexp.MustCompile(`[,，、;；|\t]+`)
 )
+
+// ParseNickPool parses manually pasted referrer nicknames (one per line or comma/semicolon/顿号 separated).
+func ParseNickPool(raw string) []string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		parts := nickSplitRe.Split(line, -1)
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// ExtractAvatarKeyword extracts the search keyword from either plain text (e.g. "头像")
+// or a pasted search URL (e.g. "https://www.google.com/search?q=%E5%A4%B4%E5%83%8F...").
+func ExtractAvatarKeyword(input string) string {
+	s := strings.TrimSpace(input)
+	if s == "" {
+		return "头像"
+	}
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		if u, err := url.Parse(s); err == nil {
+			q := u.Query()
+			for _, key := range []string{"q", "word", "wd", "query", "oq", "keyword"} {
+				if val := strings.TrimSpace(q.Get(key)); val != "" {
+					return val
+				}
+			}
+		}
+		return "头像"
+	}
+	return s
+}
 
 // RenderMessageTemplate applies dynamic placeholders ({nick}, {昵称}, {time}, {account}, {index})
 // and, when autoReplaceReferrer is enabled, automatically replaces the name after "推荐人：" / "推荐人:"
