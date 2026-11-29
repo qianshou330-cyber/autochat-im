@@ -38,3 +38,10 @@ func findBrowserFromRegistry(exeName string) string {
 func showInfoNotice(title, text string) {}
 
 func showErrorNoticeSync(title, text string) {}
+
+func openFolderInExplorer(dir string) error {
+	if runtime.GOOS == "darwin" {
+		return exec.Command("open", dir).Start()
+	}
+	return exec.Command("xdg-open", dir).Start()
+}

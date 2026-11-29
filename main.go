@@ -48,6 +48,7 @@ func main() {
 	CleanupOldBinary()
 
 	appDir := GetAppDir()
+	_ = EnsureAvatarsDir(appDir)
 	cfgPath := ConfigPath(*cfgFile)
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
@@ -87,10 +88,11 @@ func main() {
 	var avatarCollecting atomic.Bool
 	lifecycle := newWindowLifecycle(time.Now().UnixMilli())
 
-	bot.SetCursorsCallback(func(avatarCursor, nickCursor int) {
+	bot.SetStatePersistCallback(func(avatarCursor, nickCursor int, usedAvatarHashes []string) {
 		cfgMu.Lock()
 		cfg.AvatarCursor = avatarCursor
 		cfg.NickCursor = nickCursor
+		cfg.UsedAvatarHashes = append([]string(nil), usedAvatarHashes...)
 		_ = SaveConfig(cfgPath, cfg)
 		cfgMu.Unlock()
 	})
@@ -147,7 +149,7 @@ func main() {
 		cfgMu.RUnlock()
 		st, logs := bot.Snapshot()
 		updInfo, updProg := updater.Snapshot()
-		avatars, _ := ListAvatars(appDir)
+		avatarPool, _ := ListAvatarsWithUsed(appDir, c.UsedAvatarHashes)
 		envSt := InspectBrowserEnv(appDir, c.BrowserPath)
 		writeJSON(w, map[string]any{
 			"version":         AppVersion,
@@ -156,8 +158,9 @@ func main() {
 			"config":          c,
 			"status":          st,
 			"logs":            logs,
-			"avatars":         avatars,
-			"avatars_dir":     AvatarsDir(appDir),
+			"avatars":         avatarPool.Items,
+			"avatar_pool":     avatarPool,
+			"avatars_dir":     avatarPool.Dir,
 			"env_status":      envSt,
 			"env_progress":    envInstaller.Snapshot(),
 			"update_info":     updInfo,
@@ -170,7 +173,7 @@ func main() {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		var newCfg Config
+		newCfg := DefaultConfig()
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -178,6 +181,8 @@ func main() {
 		cfgMu.Lock()
 		newCfg.AvatarCursor = cfg.AvatarCursor
 		newCfg.NickCursor = cfg.NickCursor
+		newCfg.AvatarCollectPage = cfg.AvatarCollectPage
+		newCfg.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
 		newCfg.Normalize()
 		if err := SaveConfig(cfgPath, newCfg); err != nil {
 			cfgMu.Unlock()
@@ -195,7 +200,7 @@ func main() {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		var newCfg Config
+		newCfg := DefaultConfig()
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -203,6 +208,8 @@ func main() {
 		cfgMu.Lock()
 		newCfg.AvatarCursor = cfg.AvatarCursor
 		newCfg.NickCursor = cfg.NickCursor
+		newCfg.AvatarCollectPage = cfg.AvatarCollectPage
+		newCfg.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
 		newCfg.Normalize()
 		_ = SaveConfig(cfgPath, newCfg)
 		cfg = newCfg
@@ -233,17 +240,35 @@ func main() {
 	})
 
 	mux.HandleFunc("/api/avatars", func(w http.ResponseWriter, r *http.Request) {
-		items, err := ListAvatars(appDir)
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedAvatarHashes...)
+		cfgMu.RUnlock()
+		pool, err := ListAvatarsWithUsed(appDir, used)
 		if err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, map[string]any{
 			"ok":    true,
-			"dir":   AvatarsDir(appDir),
-			"count": len(items),
-			"items": items,
+			"dir":   pool.Dir,
+			"count": pool.Total,
+			"pool":  pool,
+			"items": pool.Items,
 		})
+	})
+
+	mux.HandleFunc("/api/avatars/open-dir", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_ = EnsureAvatarsDir(appDir)
+		dir := AvatarsDir(appDir)
+		if err := openFolderInExplorer(dir); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "dir": dir})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "dir": dir})
 	})
 
 	mux.HandleFunc("/api/avatars/file", func(w http.ResponseWriter, r *http.Request) {
@@ -258,11 +283,7 @@ func main() {
 			http.NotFound(w, r)
 			return
 		}
-		if strings.EqualFold(filepath.Ext(name), ".png") {
-			w.Header().Set("Content-Type", "image/png")
-		} else {
-			w.Header().Set("Content-Type", "image/jpeg")
-		}
+		w.Header().Set("Content-Type", avatarContentType(name))
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(data)
 	})
@@ -286,25 +307,39 @@ func main() {
 
 		cfgMu.Lock()
 		if strings.TrimSpace(req.Keyword) != "" {
-			cfg.AvatarKeyword = strings.TrimSpace(req.Keyword)
+			newKw := strings.TrimSpace(req.Keyword)
+			if newKw != cfg.AvatarKeyword {
+				cfg.AvatarCollectPage = 0
+			}
+			cfg.AvatarKeyword = newKw
 		}
 		if req.Count >= 1 && req.Count <= 100 {
 			cfg.AvatarFetchCount = req.Count
 		}
 		kw := cfg.AvatarKeyword
 		cnt := cfg.AvatarFetchCount
+		startPage := cfg.AvatarCollectPage
+		used := append([]string(nil), cfg.UsedAvatarHashes...)
 		_ = SaveConfig(cfgPath, cfg)
 		cfgMu.Unlock()
 
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()
-		added, total, err := CollectAvatars(ctx, appDir, kw, cnt, bot.Log)
-		items, _ := ListAvatars(appDir)
+		added, nextPage, total, err := CollectAvatarsWithOptions(ctx, appDir, kw, cnt, startPage, used, bot.Log)
+
+		cfgMu.Lock()
+		cfg.AvatarCollectPage = nextPage
+		_ = SaveConfig(cfgPath, cfg)
+		usedNow := append([]string(nil), cfg.UsedAvatarHashes...)
+		cfgMu.Unlock()
+
+		pool, _ := ListAvatarsWithUsed(appDir, usedNow)
+		bot.broadcast("avatars_update", pool)
 		if err != nil {
-			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "added": added, "total": total, "items": items})
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "added": added, "total": total, "pool": pool, "items": pool.Items})
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "added": added, "total": total, "dir": AvatarsDir(appDir), "items": items})
+		writeJSON(w, map[string]any{"ok": true, "added": added, "total": total, "dir": pool.Dir, "pool": pool, "items": pool.Items})
 	})
 
 	mux.HandleFunc("/api/avatars/upload", func(w http.ResponseWriter, r *http.Request) {
@@ -335,9 +370,32 @@ func main() {
 				}
 			}
 		}
-		items, _ := ListAvatars(appDir)
-		bot.Log("ok", "已本地导入 %d 张头像，当前头像库共 %d 张", added, len(items))
-		writeJSON(w, map[string]any{"ok": true, "added": added, "total": len(items), "items": items})
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedAvatarHashes...)
+		cfgMu.RUnlock()
+		pool, _ := ListAvatarsWithUsed(appDir, used)
+		bot.broadcast("avatars_update", pool)
+		bot.Log("ok", "已本地导入 %d 张头像，当前可用 %d / 共 %d 张", added, pool.Unused, pool.Total)
+		writeJSON(w, map[string]any{"ok": true, "added": added, "total": pool.Total, "pool": pool, "items": pool.Items})
+	})
+
+	mux.HandleFunc("/api/avatars/prune-used", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedAvatarHashes...)
+		cfgMu.RUnlock()
+		removed, err := ClearUsedAvatarFiles(appDir, used)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		pool, _ := ListAvatarsWithUsed(appDir, used)
+		bot.broadcast("avatars_update", pool)
+		bot.Log("info", "已清理 %d 张已使用过的头像图片文件（仍保留防重复记录），剩余可用 %d 张", removed, pool.Unused)
+		writeJSON(w, map[string]any{"ok": true, "removed": removed, "pool": pool, "items": pool.Items})
 	})
 
 	mux.HandleFunc("/api/avatars/clear", func(w http.ResponseWriter, r *http.Request) {
@@ -351,10 +409,15 @@ func main() {
 		}
 		cfgMu.Lock()
 		cfg.AvatarCursor = 0
+		cfg.AvatarCollectPage = 0
+		cfg.UsedAvatarHashes = []string{}
 		_ = SaveConfig(cfgPath, cfg)
 		cfgMu.Unlock()
-		bot.Log("info", "已清空本地 avatars 头像库")
-		writeJSON(w, map[string]any{"ok": true, "items": []AvatarInfo{}})
+		bot.ResetAvatarState(0, nil)
+		pool, _ := ListAvatarsWithUsed(appDir, nil)
+		bot.broadcast("avatars_update", pool)
+		bot.Log("info", "已清空本地 avatars 头像库并重置使用记录")
+		writeJSON(w, map[string]any{"ok": true, "pool": pool, "items": []AvatarInfo{}})
 	})
 
 	mux.HandleFunc("/api/env/check", func(w http.ResponseWriter, r *http.Request) {

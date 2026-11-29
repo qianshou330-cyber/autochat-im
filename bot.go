@@ -53,12 +53,15 @@ type Bot struct {
 	mu             sync.Mutex
 	browserStartMu sync.Mutex
 
-	appDir          string
-	embeddedView    bool // true in GUI split-screen mode (runs headless Chrome streamed into left pane)
-	loggedInAccount string
-	avatarCursor    int
-	nickCursor      int
-	onCursorsUpdate func(avatarCursor, nickCursor int)
+	appDir            string
+	embeddedView      bool // true in GUI split-screen mode (runs headless Chrome streamed into left pane)
+	loggedInAccount   string
+	avatarCursor      int
+	nickCursor        int
+	usedAvatarHashes  []string
+	onCursorsUpdate   func(avatarCursor, nickCursor int)
+	onStatePersist    func(avatarCursor, nickCursor int, usedAvatarHashes []string)
+	randPercent       func() int
 
 	Viewport *ViewportBridge
 
@@ -97,6 +100,38 @@ func (b *Bot) SetCursorsCallback(fn func(avatarCursor, nickCursor int)) {
 	b.mu.Lock()
 	b.onCursorsUpdate = fn
 	b.mu.Unlock()
+}
+
+func (b *Bot) SetStatePersistCallback(fn func(avatarCursor, nickCursor int, usedAvatarHashes []string)) {
+	b.mu.Lock()
+	b.onStatePersist = fn
+	b.mu.Unlock()
+}
+
+func (b *Bot) ResetAvatarState(cursor int, usedHashes []string) {
+	b.mu.Lock()
+	b.avatarCursor = cursor
+	b.usedAvatarHashes = append([]string(nil), usedHashes...)
+	b.mu.Unlock()
+}
+
+func (b *Bot) shouldChangeAvatar(prob int) (bool, int) {
+	if prob <= 0 {
+		return false, 100
+	}
+	if prob >= 100 {
+		return true, 0
+	}
+	b.mu.Lock()
+	fn := b.randPercent
+	b.mu.Unlock()
+	var roll int
+	if fn != nil {
+		roll = fn()
+	} else {
+		roll = rand.Intn(100)
+	}
+	return roll < prob, roll
 }
 
 func (b *Bot) Subscribe() chan string {
@@ -484,6 +519,7 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 	b.mu.Lock()
 	b.avatarCursor = cfg.AvatarCursor
 	b.nickCursor = cfg.NickCursor
+	b.usedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
 	b.mu.Unlock()
 
 	browserCtx, _, err := b.ensureBrowser(cfg, false)
@@ -659,17 +695,23 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 		}
 	}
 
-	// Step A: Auto-change avatar from local ./avatars pool before entering group / speaking
+	// Step A: Probabilistic (default 30%) sequential non-repeating avatar change before entering group / speaking
 	if cfg.AutoChangeAvatar {
-		b.updateAccountState(idx, "running", "自动更换头像...")
-		b.setStatus(func(s *BotStatus) {
-			s.StateText = fmt.Sprintf("账号 %d/%d (%s)：正在更换本地头像...", idx+1, total, acc.Account)
-		})
-		if err := b.autoApplyAvatarBeforeChat(runCtx, browserCtx, cfg); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return 0, context.Canceled
+		hit, roll := b.shouldChangeAvatar(cfg.AutoAvatarProb)
+		if !hit {
+			b.Log("info", "账号 %s 自动换头像概率 %d%%（本次随机 %d），跳过换头像并保持原头像", acc.Account, cfg.AutoAvatarProb, roll)
+		} else {
+			b.Log("info", "账号 %s 命中自动换头像概率（%d%%），准备顺序选取未使用的本地头像...", acc.Account, cfg.AutoAvatarProb)
+			b.updateAccountState(idx, "running", "自动更换头像...")
+			b.setStatus(func(s *BotStatus) {
+				s.StateText = fmt.Sprintf("账号 %d/%d (%s)：正在更换本地头像...", idx+1, total, acc.Account)
+			})
+			if err := b.autoApplyAvatarBeforeChat(runCtx, browserCtx, cfg); err != nil {
+				if errors.Is(err, context.Canceled) {
+					return 0, context.Canceled
+				}
+				b.Log("warn", "自动更换头像提示: %v（继续后续流程）", err)
 			}
-			b.Log("warn", "自动更换头像提示: %v（继续后续流程）", err)
 		}
 	}
 
@@ -753,40 +795,58 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 func (b *Bot) notifyCursors() {
 	b.mu.Lock()
 	ac, nc := b.avatarCursor, b.nickCursor
+	usedCopy := append([]string(nil), b.usedAvatarHashes...)
 	cb := b.onCursorsUpdate
+	persistCb := b.onStatePersist
 	b.mu.Unlock()
 	if cb != nil {
 		cb(ac, nc)
 	}
+	if persistCb != nil {
+		persistCb(ac, nc, usedCopy)
+	}
+}
+
+func (b *Bot) markAvatarHashesUsed(hashes ...string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	seen := makeUsedSet(b.usedAvatarHashes)
+	for _, h := range hashes {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if _, ok := seen[h]; !ok {
+			seen[h] = struct{}{}
+			b.usedAvatarHashes = append(b.usedAvatarHashes, h)
+		}
+	}
+	return append([]string(nil), b.usedAvatarHashes...)
 }
 
 func (b *Bot) autoApplyAvatarBeforeChat(runCtx, browserCtx context.Context, cfg Config) error {
-	items, err := ListAvatars(b.appDir)
-	if err != nil {
-		return err
-	}
-	if len(items) == 0 {
-		b.Log("info", "本地头像库为空，进群前先自动采集头像到本地...")
-		if _, total, cerr := CollectAvatars(runCtx, b.appDir, cfg.AvatarKeyword, cfg.AvatarFetchCount, b.Log); cerr != nil || total == 0 {
-			if cerr != nil {
-				return cerr
-			}
-			return errors.New("本地头像库为空")
-		}
-	}
-
 	b.mu.Lock()
 	cur := b.avatarCursor
+	used := append([]string(nil), b.usedAvatarHashes...)
 	b.mu.Unlock()
 
-	av, nextCursor, err := PickNextAvatar(b.appDir, cur)
+	av, nextCursor, summary, err := PickNextUnusedAvatar(b.appDir, cur, used)
 	if err != nil {
+		b.broadcast("avatars_update", summary)
+		if errors.Is(err, ErrAvatarsEmpty) {
+			return errors.New("本地 avatars 文件夹暂无可用头像图片，已跳过换头像，请手动放入图片或点击「采集头像」")
+		}
+		if errors.Is(err, ErrAvatarsExhausted) {
+			return fmt.Errorf("本地头像库共 %d 张已全部使用完毕，已自动避开已用头像并跳过换头像；请人工手动点击「采集头像」或向 avatars 文件夹放入新图片", summary.Total)
+		}
 		return err
 	}
+
 	raw, err := LoadAvatarUploadBytes(b.appDir, av.Name)
 	if err != nil {
 		return fmt.Errorf("读取本地头像 %s 失败: %w", av.Name, err)
 	}
+	uploadHash := hashBytesShort(raw)
 
 	var uploadErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -804,11 +864,18 @@ func (b *Bot) autoApplyAvatarBeforeChat(runCtx, browserCtx context.Context, cfg 
 		return uploadErr
 	}
 
+	updatedUsed := b.markAvatarHashesUsed(av.Hash, uploadHash)
 	b.mu.Lock()
 	b.avatarCursor = nextCursor
 	b.mu.Unlock()
 	b.notifyCursors()
-	b.Log("ok", "已自动更换头像为本地图片: %s", av.Name)
+
+	freshSummary, _ := ListAvatarsWithUsed(b.appDir, updatedUsed)
+	b.broadcast("avatars_update", freshSummary)
+	b.Log("ok", "已自动更换头像为本地图片: %s（本地头像库剩余可用 %d/%d 张）", av.Name, freshSummary.Unused, freshSummary.Total)
+	if freshSummary.Exhausted {
+		b.Log("warn", "提示：本地头像库共 %d 张已全部用完一遍！后续将自动避开已用头像，请人工手动点击「采集头像」或向 avatars 文件夹放入新头像。", freshSummary.Total)
+	}
 	if !sleepCtx(runCtx, 400*time.Millisecond) {
 		return context.Canceled
 	}

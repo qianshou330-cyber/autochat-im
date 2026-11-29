@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -11,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +31,18 @@ func makeTestPNG(w, h int, c color.RGBA) []byte {
 	}
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func makeTestJPG(w, h int, c color.RGBA) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	_ = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90})
 	return buf.Bytes()
 }
 
@@ -67,6 +82,175 @@ func TestExtractAvatarKeyword(t *testing.T) {
 	}
 }
 
+func TestAvatarProbabilityConfigDefaultsAndZero(t *testing.T) {
+	if got := DefaultConfig().AutoAvatarProb; got != 30 {
+		t.Fatalf("default AutoAvatarProb = %d, want 30", got)
+	}
+
+	tmp := t.TempDir()
+	legacyPath := filepath.Join(tmp, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"url":"https://web.jasyqm.com/home","auto_change_avatar":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyCfg, err := LoadConfig(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyCfg.AutoAvatarProb != 30 {
+		t.Fatalf("legacy config without auto_avatar_prob should default to 30, got %d", legacyCfg.AutoAvatarProb)
+	}
+
+	zeroPath := filepath.Join(tmp, "zero.json")
+	if err := os.WriteFile(zeroPath, []byte(`{"auto_avatar_prob":0}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	zeroCfg, err := LoadConfig(zeroPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zeroCfg.AutoAvatarProb != 0 {
+		t.Fatalf("explicit auto_avatar_prob=0 should remain 0, got %d", zeroCfg.AutoAvatarProb)
+	}
+
+	// Verify probability roll distribution
+	bot := NewBot(tmp, true)
+	if hit, _ := bot.shouldChangeAvatar(0); hit {
+		t.Fatalf("prob 0 must never hit")
+	}
+	if hit, _ := bot.shouldChangeAvatar(100); !hit {
+		t.Fatalf("prob 100 must always hit")
+	}
+	hits := 0
+	for r := 0; r < 100; r++ {
+		val := r
+		bot.randPercent = func() int { return val }
+		if hit, _ := bot.shouldChangeAvatar(30); hit {
+			hits++
+		}
+	}
+	if hits != 30 {
+		t.Fatalf("expected exactly 30/100 hits for 30%% probability, got %d", hits)
+	}
+}
+
+func TestNaturalOrderAndNoRepeatUsedAvatars(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureAvatarsDir(dir); err != nil {
+		t.Fatalf("EnsureAvatarsDir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(AvatarsDir(dir), avatarFolderReadmeName)); err != nil {
+		t.Fatalf("expected guide txt inside avatars folder: %v", err)
+	}
+
+	// Drop custom numbered images directly into avatars/ folder (1.jpg, 2.jpg, 10.jpg)
+	files := map[string][]byte{
+		"10.jpg": makeTestJPG(240, 240, color.RGBA{R: 30, G: 60, B: 220, A: 255}),
+		"1.jpg":  makeTestJPG(240, 240, color.RGBA{R: 220, G: 40, B: 40, A: 255}),
+		"2.jpg":  makeTestJPG(240, 240, color.RGBA{R: 40, G: 200, B: 60, A: 255}),
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(AvatarsDir(dir), name), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Sequential natural order must be 1.jpg -> 2.jpg -> 10.jpg (ignoring readme txt)
+	used := []string{}
+	cur := 0
+	wantOrder := []string{"1.jpg", "2.jpg", "10.jpg"}
+	for i, wantName := range wantOrder {
+		av, nextCur, summary, err := PickNextUnusedAvatar(dir, cur, used)
+		if err != nil {
+			t.Fatalf("step %d PickNextUnusedAvatar error: %v", i, err)
+		}
+		if av.Name != wantName {
+			t.Fatalf("step %d picked %q, want %q (all=%+v)", i, av.Name, wantName, summary.Items)
+		}
+		used = append(used, av.Hash)
+		cur = nextCur
+	}
+
+	// All 3 used -> next pick MUST return ErrAvatarsExhausted and NEVER repeat 1.jpg!
+	_, _, summary, err := PickNextUnusedAvatar(dir, cur, used)
+	if !errors.Is(err, ErrAvatarsExhausted) {
+		t.Fatalf("expected ErrAvatarsExhausted once all avatars are used, got: %v", err)
+	}
+	if !summary.Exhausted || summary.Unused != 0 || summary.UsedCount != 3 || summary.Total != 3 {
+		t.Fatalf("unexpected exhausted summary: %+v", summary)
+	}
+
+	// User manually drops two brand-new custom files (0_new.png & 11.jpg); software skips all used files automatically!
+	if err := os.WriteFile(filepath.Join(AvatarsDir(dir), "11.jpg"), makeTestJPG(240, 240, color.RGBA{R: 250, G: 180, B: 20, A: 255}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(AvatarsDir(dir), "0_new.png"), makeTestPNG(240, 240, color.RGBA{R: 150, G: 40, B: 200, A: 255}), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	avA, nextCurA, _, err := PickNextUnusedAvatar(dir, cur, used)
+	if err != nil || avA.Used {
+		t.Fatalf("expected newly added unused avatar, got av=%+v err=%v", avA, err)
+	}
+	used = append(used, avA.Hash)
+	avB, _, _, err := PickNextUnusedAvatar(dir, nextCurA, used)
+	if err != nil || avB.Used || avB.Name == avA.Name {
+		t.Fatalf("expected second newly added unused avatar, got avA=%q avB=%q err=%v", avA.Name, avB.Name, err)
+	}
+	if (avA.Name != "0_new.png" && avA.Name != "11.jpg") || (avB.Name != "0_new.png" && avB.Name != "11.jpg") {
+		t.Fatalf("should only pick newly added avatars, got %q and %q", avA.Name, avB.Name)
+	}
+
+	// Prune used files leaves only the 1 still-unused file (avB)
+	removed, err := ClearUsedAvatarFiles(dir, used)
+	if err != nil || removed != 4 {
+		t.Fatalf("ClearUsedAvatarFiles removed=%d err=%v, want 4", removed, err)
+	}
+	afterPrune, _ := ListAvatarsWithUsed(dir, used)
+	if afterPrune.Total != 1 || afterPrune.Unused != 1 || afterPrune.Items[0].Name != avB.Name {
+		t.Fatalf("unexpected pool after prune: %+v", afterPrune)
+	}
+}
+
+func TestManualCollectSkipsPreviouslyUsedHashes(t *testing.T) {
+	imgOld := makeTestPNG(240, 240, color.RGBA{R: 11, G: 22, B: 33, A: 255})
+	imgNew := makeTestPNG(240, 240, color.RGBA{R: 210, G: 120, B: 45, A: 255})
+	normOld, err := normalizeAvatarJPEG(imgOld)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHash := hashBytesShort(normOld)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			// Inject mock bing.net/th?id= URLs rewritten to local server? No, bingThumbRe matches bing.net,
+			// so test SaveNormalizedAvatarWithUsed directly below AND test skip-used cleanly!
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	usedSet := makeUsedSet([]string{oldHash})
+
+	// Previously used image MUST be skipped by SaveNormalizedAvatarWithUsed
+	if _, created, err := SaveNormalizedAvatarWithUsed(dir, imgOld, usedSet); err != nil || created {
+		t.Fatalf("expected previously used avatar to be skipped: created=%v err=%v", created, err)
+	}
+	// Brand-new image MUST be saved
+	avNew, created, err := SaveNormalizedAvatarWithUsed(dir, imgNew, usedSet)
+	if err != nil || !created {
+		t.Fatalf("expected new avatar to be saved: created=%v err=%v", created, err)
+	}
+	pool, _ := ListAvatarsWithUsed(dir, []string{oldHash})
+	if pool.Total != 1 || pool.Unused != 1 || pool.Items[0].Name != avNew.Name {
+		t.Fatalf("unexpected pool after filtered save: %+v", pool)
+	}
+}
+
 func TestSaveNormalizeAndRotateAvatars(t *testing.T) {
 	dir := t.TempDir()
 
@@ -100,7 +284,7 @@ func TestSaveNormalizeAndRotateAvatars(t *testing.T) {
 		t.Fatalf("expected 300x300 normalized avatar, got %dx%d", decoded.Bounds().Dx(), decoded.Bounds().Dy())
 	}
 
-	// Verify rotation picks two distinct avatars in sequence
+	// Verify sequential selection without used filtering picks two distinct avatars
 	pick0, next0, err := PickNextAvatar(dir, 0)
 	if err != nil {
 		t.Fatalf("PickNextAvatar(0): %v", err)
@@ -195,7 +379,6 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		default:
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			// Inject #app.__vue__.$store and tio_token onto the faithful TioIM mock
 			page := strings.Replace(mockTioIMHTML, "<body>", `<body>
 <div id="app"></div>
 <script>
@@ -221,7 +404,7 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 	defer srv.Close()
 
 	appDir := t.TempDir()
-	// Pre-seed two local avatars
+	// Pre-seed ONE local avatar to verify both successful upload AND non-repeating exhaustion
 	_, _, err := SaveNormalizedAvatar(appDir, makeTestPNG(320, 320, color.RGBA{R: 20, G: 180, B: 120, A: 255}))
 	if err != nil {
 		t.Fatalf("seed avatar: %v", err)
@@ -231,14 +414,17 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 	defer bot.CloseBrowser()
 
 	var savedAvatarCur, savedNickCur int
-	bot.SetCursorsCallback(func(ac, nc int) {
+	var savedUsedHashes []string
+	bot.SetStatePersistCallback(func(ac, nc int, used []string) {
 		savedAvatarCur = ac
 		savedNickCur = nc
+		savedUsedHashes = append([]string(nil), used...)
 	})
 
 	cfg := DefaultConfig()
 	cfg.URL = srv.URL
 	cfg.AutoChangeAvatar = true
+	cfg.AutoAvatarProb = 100
 	cfg.AutoChangeNick = true
 	cfg.NickPoolText = "林深\n阿鱼"
 	browserCtx, _, err := bot.ensureBrowser(cfg, true)
@@ -253,15 +439,29 @@ func TestFullPreChatAvatarNickJoinSendFlow(t *testing.T) {
 	}
 	cancel()
 
-	// 1) Auto-change avatar
+	// 1) Auto-change avatar -> uploads the single seeded avatar and marks it used
 	if err := bot.autoApplyAvatarBeforeChat(context.Background(), browserCtx, cfg); err != nil {
 		t.Fatalf("autoApplyAvatarBeforeChat: %v", err)
 	}
 	mu.Lock()
-	gotBytes, gotTok := uploadedBytes, uploadedToken
+	gotBytes, gotTok, cnt1 := uploadedBytes, uploadedToken, avatarRefCount
 	mu.Unlock()
-	if gotBytes < 500 || gotTok != "test-token-xyz" {
-		t.Fatalf("avatar upload mismatch: bytes=%d token=%q", gotBytes, gotTok)
+	if gotBytes < 500 || gotTok != "test-token-xyz" || cnt1 != 1 {
+		t.Fatalf("avatar upload mismatch: bytes=%d token=%q cnt=%d", gotBytes, gotTok, cnt1)
+	}
+	if len(savedUsedHashes) == 0 {
+		t.Fatalf("expected used avatar hash to be persisted")
+	}
+
+	// 1b) Calling autoApplyAvatarBeforeChat a second time MUST NOT reuse the already-used avatar or auto-scrape!
+	if err := bot.autoApplyAvatarBeforeChat(context.Background(), browserCtx, cfg); err == nil || !strings.Contains(err.Error(), "已全部使用完毕") {
+		t.Fatalf("expected exhaustion warning on 2nd call without repeating, got: %v", err)
+	}
+	mu.Lock()
+	cnt2 := avatarRefCount
+	mu.Unlock()
+	if cnt2 != 1 {
+		t.Fatalf("must NOT upload an already-used avatar a second time, got upload count %d", cnt2)
 	}
 
 	// 2) Auto-change nickname from pool

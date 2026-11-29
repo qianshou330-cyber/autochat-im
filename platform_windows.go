@@ -106,3 +106,8 @@ func showErrorNoticeSync(title, text string) {
 	const mbTopmost = 0x00040000
 	_, _, _ = proc.Call(0, uintptr(unsafe.Pointer(mPtr)), uintptr(unsafe.Pointer(tPtr)), mbOK|mbIconError|mbTopmost)
 }
+
+func openFolderInExplorer(dir string) error {
+	cmd := exec.Command("explorer.exe", dir)
+	return cmd.Start()
+}

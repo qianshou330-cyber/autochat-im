@@ -7,3 +7,5 @@ autochat-linux
 bot_profile/
 ui_profile/
 release_notes.md
+avatars/*
+!avatars/头像存放说明.txt

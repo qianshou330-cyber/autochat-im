@@ -520,6 +520,48 @@
     .log-warn { color: #fbbf24; }
     .log-error { color: #f87171; }
 
+    .avatar-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .avatar-prob-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #334155;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 2px 6px;
+      flex-shrink: 0;
+    }
+    .avatar-prob-box input[type="number"] {
+      width: 46px;
+      padding: 2px 4px;
+      font-size: 12px;
+      text-align: center;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      background: #fff;
+    }
+    .avatar-warn {
+      display: none;
+      margin: 6px 0;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      font-size: 11.5px;
+      line-height: 1.45;
+      font-weight: 500;
+    }
+    .avatar-warn.show { display: block; }
     .avatar-ctrl-row {
       display: flex;
       align-items: center;
@@ -527,24 +569,61 @@
       margin: 6px 0;
     }
     .avatar-ctrl-row input[type="text"] { flex: 1; min-width: 0; }
-    .avatar-ctrl-row input[type="number"] { width: 58px; flex-shrink: 0; text-align: center; }
+    .avatar-ctrl-row input[type="number"] { width: 56px; flex-shrink: 0; text-align: center; }
     .avatar-ctrl-row .btn { flex: 0 0 auto; white-space: nowrap; }
-    .avatar-strip {
+    .avatar-tools-row {
       display: flex;
       align-items: center;
       gap: 5px;
+      flex-wrap: wrap;
+      margin: 0 0 6px;
+    }
+    .avatar-tools-row .btn {
+      flex: 0 0 auto;
+      padding: 3px 8px;
+      font-size: 11px;
+    }
+    .avatar-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       overflow-x: auto;
       padding: 4px 2px 2px;
-      min-height: 38px;
+      min-height: 40px;
+    }
+    .avatar-item {
+      position: relative;
+      width: 36px;
+      height: 36px;
+      flex-shrink: 0;
     }
     .avatar-thumb {
-      width: 34px;
-      height: 34px;
+      width: 36px;
+      height: 36px;
       border-radius: 50%;
       object-fit: cover;
       border: 1.5px solid #cbd5e1;
-      flex-shrink: 0;
+      display: block;
       background: #e2e8f0;
+    }
+    .avatar-item.used .avatar-thumb {
+      opacity: 0.42;
+      filter: grayscale(70%);
+      border-color: #94a3b8;
+    }
+    .avatar-used-tag {
+      position: absolute;
+      left: 50%;
+      bottom: -2px;
+      transform: translateX(-50%);
+      background: rgba(51, 65, 85, 0.9);
+      color: #f8fafc;
+      font-size: 9px;
+      line-height: 1.25;
+      padding: 0 4px;
+      border-radius: 4px;
+      white-space: nowrap;
+      pointer-events: none;
     }
     .avatar-empty {
       font-size: 11px;
@@ -818,28 +897,41 @@
         </div>
       </div>
 
-      <!-- 3.6. Local Avatar Pool (Auto-Collect & Auto-Change before joining group) -->
+      <!-- 3.6. Local Avatar Pool (Probabilistic, Sequential, Non-Repeating) -->
       <div class="card">
         <div class="card-title">
           <span>🖼️ 本地头像库（进群前自动换头像）</span>
-          <span id="avatarCountBadge" class="mini-badge">本地 0 张</span>
+          <span id="avatarCountBadge" class="mini-badge">可用 0 / 共 0 张</span>
         </div>
-        <div>
+        <div class="avatar-top-row">
           <label class="check-item" style="color:#1d4ed8;font-weight:600;">
             <input type="checkbox" id="auto_change_avatar" checked />
-            进群发言前自动更换本地头像（按顺序轮用）
+            按概率自动换头像（顺序不重复）
           </label>
+          <label class="avatar-prob-box" title="每个账号进群前触发换头像的概率（默认 30%）">
+            <span>概率</span>
+            <input type="number" id="auto_avatar_prob" min="0" max="100" step="1" value="30" />
+            <span>%</span>
+          </label>
+        </div>
+        <div id="avatarExhaustedWarn" class="avatar-warn">
+          ⚠️ 本地头像已全部使用完毕，软件会自动避开已用头像（不重复使用）；请手动点击「采集头像」采集新头像，或点「打开目录」往 avatars 文件夹放入新图片！
         </div>
         <div class="avatar-ctrl-row">
           <input type="text" id="avatar_keyword" placeholder="关键词或搜索链接，默认：头像" value="头像" />
-          <input type="number" id="avatar_fetch_count" min="1" max="100" value="20" title="每次采集数量" />
+          <input type="number" id="avatar_fetch_count" min="1" max="100" value="20" title="每次手动采集数量" />
           <button id="btnCollectAvatars" class="btn btn-primary btn-sm" onclick="collectAvatarsNow()">采集头像</button>
-          <button class="btn btn-outline btn-sm" onclick="document.getElementById('avatarFileInput').click()" title="从电脑导入本地头像图片">导入</button>
-          <button class="btn btn-outline btn-sm" onclick="clearAvatarsNow()" title="清空本地 avatars 文件夹">清空</button>
-          <input id="avatarFileInput" type="file" accept="image/jpeg,image/png" multiple class="hidden" onchange="uploadLocalAvatars(this.files)" />
+        </div>
+        <div class="avatar-tools-row">
+          <button class="btn btn-outline btn-sm" onclick="openAvatarsDir()" title="打开程序同目录 avatars 文件夹，可直接拖放自定义头像图片">📂 打开头像目录</button>
+          <button class="btn btn-outline btn-sm" onclick="refreshAvatarsNow()" title="重新扫描 avatars 文件夹中最新放入的图片">↻ 刷新</button>
+          <button class="btn btn-outline btn-sm" onclick="document.getElementById('avatarFileInput').click()" title="从电脑选择导入本地头像图片">导入</button>
+          <button class="btn btn-outline btn-sm" onclick="pruneUsedAvatarsNow()" title="删除已使用过的图片文件，保留防重复记录">清理已用</button>
+          <button class="btn btn-outline btn-sm" onclick="clearAvatarsNow()" title="清空 avatars 文件夹并重置所有使用记录">清空重置</button>
+          <input id="avatarFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalAvatars(this.files)" />
         </div>
         <div id="avatarStrip" class="avatar-strip">
-          <span class="avatar-empty">暂无本地头像，点「采集头像」自动下载到程序同目录 avatars 文件夹（也可直接放图片进去）。</span>
+          <span class="avatar-empty">可直接将头像图片放入同目录 avatars 文件夹（软件自动顺序调取且不重复），或点击「采集头像」手动采集。</span>
         </div>
       </div>
 
@@ -1047,27 +1139,71 @@
       document.getElementById('nickCountBadge').textContent = '已识别 ' + n + ' 个昵称';
     }
 
-    function renderAvatarPool(items) {
-      const list = Array.isArray(items) ? items : [];
-      document.getElementById('avatarCountBadge').textContent = '本地 ' + list.length + ' 张';
+    function renderAvatarPool(poolOrItems) {
+      let list = [];
+      let total = 0;
+      let unused = 0;
+      let exhausted = false;
+      if (poolOrItems && !Array.isArray(poolOrItems) && Array.isArray(poolOrItems.items)) {
+        list = poolOrItems.items;
+        total = typeof poolOrItems.total === 'number' ? poolOrItems.total : list.length;
+        unused = typeof poolOrItems.unused === 'number' ? poolOrItems.unused : list.filter(x => !x.used).length;
+        exhausted = !!poolOrItems.exhausted || (total > 0 && unused === 0);
+      } else if (Array.isArray(poolOrItems)) {
+        list = poolOrItems;
+        total = list.length;
+        unused = list.filter(x => !x.used).length;
+        exhausted = total > 0 && unused === 0;
+      }
+
+      const badge = document.getElementById('avatarCountBadge');
+      const warn = document.getElementById('avatarExhaustedWarn');
+      if (exhausted) {
+        badge.textContent = '可用 0 / 共 ' + total + ' 张 · 请手动采集';
+        badge.style.background = '#fef2f2';
+        badge.style.color = '#b91c1c';
+        warn.classList.add('show');
+      } else if (total > 0) {
+        badge.textContent = '可用 ' + unused + ' / 共 ' + total + ' 张';
+        badge.style.background = '#eff6ff';
+        badge.style.color = '#1d4ed8';
+        warn.classList.remove('show');
+      } else {
+        badge.textContent = '可用 0 / 共 0 张';
+        badge.style.background = '#f1f5f9';
+        badge.style.color = '#475569';
+        warn.classList.remove('show');
+      }
+
       const strip = document.getElementById('avatarStrip');
       strip.innerHTML = '';
       if (list.length === 0) {
         const span = document.createElement('span');
         span.className = 'avatar-empty';
-        span.textContent = '暂无本地头像，点「采集头像」自动下载到程序同目录 avatars 文件夹（也可点「导入」添加）。';
+        span.textContent = '暂无本地头像，点「打开头像目录」放入自定义图片，或点击「采集头像」手动采集。';
         strip.appendChild(span);
         return;
       }
+      // Show unused avatars first in the preview strip? Keep exact sequential order so user sees folder order + used tags.
       const previewMax = Math.min(list.length, 30);
       for (let i = 0; i < previewMax; i++) {
+        const item = list[i];
+        const wrap = document.createElement('div');
+        wrap.className = 'avatar-item' + (item.used ? ' used' : '');
         const img = document.createElement('img');
         img.className = 'avatar-thumb';
-        img.src = list[i].url;
-        img.alt = list[i].name;
-        img.title = list[i].name;
+        img.src = item.url;
+        img.alt = item.name;
+        img.title = item.name + (item.used ? '（已使用，将自动跳过）' : '（未使用，待顺序调取）');
         img.loading = 'lazy';
-        strip.appendChild(img);
+        wrap.appendChild(img);
+        if (item.used) {
+          const tag = document.createElement('span');
+          tag.className = 'avatar-used-tag';
+          tag.textContent = '已用';
+          wrap.appendChild(tag);
+        }
+        strip.appendChild(wrap);
       }
       if (list.length > previewMax) {
         const more = document.createElement('span');
@@ -1075,6 +1211,36 @@
         more.style.whiteSpace = 'nowrap';
         more.textContent = '+' + (list.length - previewMax) + ' 张';
         strip.appendChild(more);
+      }
+    }
+
+    async function refreshAvatarsNow(silent) {
+      try {
+        const res = await fetch('/api/avatars', { cache: 'no-store' });
+        const data = await res.json();
+        if (data.ok) {
+          renderAvatarPool(data.pool || data.items || []);
+          if (!silent) {
+            const p = data.pool || {};
+            showToast('已刷新 avatars 文件夹：可用 ' + (p.unused ?? 0) + ' / 共 ' + (p.total ?? 0) + ' 张');
+          }
+        }
+      } catch (e) {
+        if (!silent) showToast('刷新失败：' + e.message);
+      }
+    }
+
+    async function openAvatarsDir() {
+      try {
+        const res = await fetch('/api/avatars/open-dir', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          showToast('已打开头像文件夹，放完图片后点「刷新」即可查看');
+        } else {
+          showToast('头像文件夹路径：' + (data.dir || 'avatars'));
+        }
+      } catch (e) {
+        showToast('打开目录失败：' + e.message);
       }
     }
 
@@ -1091,9 +1257,10 @@
           body: JSON.stringify({ keyword: kw, count: cnt })
         });
         const data = await res.json();
-        if (data.items) renderAvatarPool(data.items);
+        if (data.pool || data.items) renderAvatarPool(data.pool || data.items);
         if (data.ok) {
-          showToast('采集完成：新增 ' + (data.added || 0) + ' 张，共 ' + (data.total || 0) + ' 张');
+          const p = data.pool || {};
+          showToast('采集完成：新增 ' + (data.added || 0) + ' 张未使用头像，当前可用 ' + (p.unused ?? 0) + ' / 共 ' + (data.total || 0) + ' 张');
         } else {
           showToast('采集失败：' + (data.error || '未知错误'));
         }
@@ -1114,9 +1281,10 @@
       try {
         const res = await fetch('/api/avatars/upload', { method: 'POST', body: fd });
         const data = await res.json();
-        if (data.items) renderAvatarPool(data.items);
+        if (data.pool || data.items) renderAvatarPool(data.pool || data.items);
         if (data.ok) {
-          showToast('成功导入 ' + (data.added || 0) + ' 张头像，共 ' + (data.total || 0) + ' 张');
+          const p = data.pool || {};
+          showToast('成功导入 ' + (data.added || 0) + ' 张头像，当前可用 ' + (p.unused ?? 0) + ' / 共 ' + (data.total || 0) + ' 张');
         } else {
           showToast('导入失败：' + (data.error || '未知错误'));
         }
@@ -1127,13 +1295,28 @@
       }
     }
 
+    async function pruneUsedAvatarsNow() {
+      try {
+        const res = await fetch('/api/avatars/prune-used', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          renderAvatarPool(data.pool || data.items || []);
+          showToast('已清理 ' + (data.removed || 0) + ' 张已用图片文件（仍保持防重复避开）');
+        } else {
+          showToast('清理失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('清理失败：' + e.message);
+      }
+    }
+
     async function clearAvatarsNow() {
       try {
         const res = await fetch('/api/avatars/clear', { method: 'POST' });
         const data = await res.json();
         if (data.ok) {
-          renderAvatarPool([]);
-          showToast('已清空本地头像库');
+          renderAvatarPool(data.pool || []);
+          showToast('已清空本地头像库并重置使用记录');
         } else {
           showToast('清空失败：' + (data.error || '未知错误'));
         }
@@ -1143,6 +1326,8 @@
     }
 
     function collectConfig() {
+      const parsedProb = parseInt(document.getElementById('auto_avatar_prob').value, 10);
+      const avatarProb = Number.isFinite(parsedProb) ? Math.max(0, Math.min(100, parsedProb)) : 30;
       return {
         url: document.getElementById('url').value.trim(),
         accounts_text: document.getElementById('accounts_text').value,
@@ -1153,6 +1338,7 @@
         message_text: document.getElementById('message_text').value,
         auto_replace_referrer: document.getElementById('auto_replace_referrer').checked,
         auto_change_avatar: document.getElementById('auto_change_avatar').checked,
+        auto_avatar_prob: avatarProb,
         avatar_keyword: document.getElementById('avatar_keyword').value.trim() || '头像',
         avatar_fetch_count: parseInt(document.getElementById('avatar_fetch_count').value, 10) || 20,
         auto_change_nick: document.getElementById('auto_change_nick').checked,
@@ -1181,6 +1367,7 @@
       document.getElementById('message_text').value = cfg.message_text || (cfg.messages || []).join('\n');
       document.getElementById('auto_replace_referrer').checked = cfg.auto_replace_referrer !== false;
       document.getElementById('auto_change_avatar').checked = cfg.auto_change_avatar !== false;
+      document.getElementById('auto_avatar_prob').value = (typeof cfg.auto_avatar_prob === 'number') ? cfg.auto_avatar_prob : 30;
       document.getElementById('avatar_keyword').value = cfg.avatar_keyword || '头像';
       document.getElementById('avatar_fetch_count').value = cfg.avatar_fetch_count || 20;
       document.getElementById('auto_change_nick').checked = cfg.auto_change_nick !== false;
@@ -1789,7 +1976,7 @@
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
         applyConfig(data.config);
         applyStatus(data.status);
-        renderAvatarPool(data.avatars || []);
+        renderAvatarPool(data.avatar_pool || data.avatars || []);
         if (data.env_status) {
           renderEnvStatus(data.env_status, data.env_status.needs_install);
         }
@@ -1890,6 +2077,7 @@
           if (msg.type === 'log') appendLog(msg.data);
           else if (msg.type === 'status') applyStatus(msg.data);
           else if (msg.type === 'clear_logs') document.getElementById('logBox').innerHTML = '';
+          else if (msg.type === 'avatars_update') renderAvatarPool(msg.data);
           else if (msg.type === 'env_status') renderEnvStatus(msg.data, false);
           else if (msg.type === 'env_progress') handleEnvProgress(msg.data);
           else if (msg.type === 'update_available') renderUpdateInfo(msg.data, true);

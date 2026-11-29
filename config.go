@@ -29,9 +29,12 @@ type Config struct {
 	MessageText         string   `json:"message_text"`          // custom built-in text to copy/paste & send
 	AutoReplaceReferrer bool     `json:"auto_replace_referrer"` // auto-replace "推荐人：xxx" with current account nickname
 	AutoChangeAvatar    bool     `json:"auto_change_avatar"`    // auto-change avatar from local ./avatars pool before joining group
+	AutoAvatarProb      int      `json:"auto_avatar_prob"`      // probability (0-100, default 30) to change avatar per account
 	AvatarKeyword       string   `json:"avatar_keyword"`        // search keyword or search URL for collecting local avatars
 	AvatarFetchCount    int      `json:"avatar_fetch_count"`    // number of avatars to fetch per collect run
-	AvatarCursor        int      `json:"avatar_cursor"`         // next avatar index in rotation
+	AvatarCursor        int      `json:"avatar_cursor"`         // next avatar index in sequential scan
+	AvatarCollectPage   int      `json:"avatar_collect_page"`   // next pagination offset for manual avatar collection
+	UsedAvatarHashes    []string `json:"used_avatar_hashes"`    // SHA-256 short hashes of already-used avatars (never reused)
 	AutoChangeNick      bool     `json:"auto_change_nick"`      // auto-rename account from NickPoolText before joining group
 	NickPoolText        string   `json:"nick_pool_text"`        // manually pasted referrer nickname pool
 	NickCursor          int      `json:"nick_cursor"`           // next nickname index in rotation
@@ -65,9 +68,12 @@ func DefaultConfig() Config {
 		MessageText:         defaultText,
 		AutoReplaceReferrer: true,
 		AutoChangeAvatar:    true,
+		AutoAvatarProb:      30,
 		AvatarKeyword:       "头像",
 		AvatarFetchCount:    20,
 		AvatarCursor:        0,
+		AvatarCollectPage:   0,
+		UsedAvatarHashes:    []string{},
 		AutoChangeNick:      true,
 		NickPoolText:        "",
 		NickCursor:          0,
@@ -117,6 +123,12 @@ func (c *Config) Normalize() {
 			c.TargetMode = "chat_name"
 		}
 	}
+	if c.AutoAvatarProb < 0 {
+		c.AutoAvatarProb = 0
+	}
+	if c.AutoAvatarProb > 100 {
+		c.AutoAvatarProb = 100
+	}
 	c.AvatarKeyword = strings.TrimSpace(c.AvatarKeyword)
 	if c.AvatarKeyword == "" {
 		c.AvatarKeyword = "头像"
@@ -130,6 +142,23 @@ func (c *Config) Normalize() {
 	if c.AvatarCursor < 0 {
 		c.AvatarCursor = 0
 	}
+	if c.AvatarCollectPage < 0 {
+		c.AvatarCollectPage = 0
+	}
+	seenUsed := make(map[string]struct{}, len(c.UsedAvatarHashes))
+	cleanUsed := make([]string, 0, len(c.UsedAvatarHashes))
+	for _, h := range c.UsedAvatarHashes {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if _, ok := seenUsed[h]; ok {
+			continue
+		}
+		seenUsed[h] = struct{}{}
+		cleanUsed = append(cleanUsed, h)
+	}
+	c.UsedAvatarHashes = cleanUsed
 	if c.NickCursor < 0 {
 		c.NickCursor = 0
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -21,13 +22,48 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 )
+
+var (
+	// ErrAvatarsEmpty indicates there are no avatar image files inside <appDir>/avatars.
+	ErrAvatarsEmpty = errors.New("本地 avatars 文件夹暂无头像图片")
+	// ErrAvatarsExhausted indicates every avatar image in <appDir>/avatars has already been used.
+	ErrAvatarsExhausted = errors.New("本地头像库中所有头像已全部使用完毕，已自动避开已用头像，请手动采集新头像或放入新图片")
+)
+
+const avatarFolderReadmeName = "头像存放说明.txt"
+const avatarFolderReadmeContent = `【算力IM 自动登录发言助手 · 本地头像文件夹 (avatars)】
+
+使用说明：
+1. 你可以直接把自定义头像图片（支持 .jpg / .jpeg / .png / .webp / .gif / .bmp）拖放到本文件夹中。
+2. 软件运行批量账号时，默认按 30% 概率（可在软件右侧自行调整 0%~100%）在进群发言前自动更换头像。
+3. 换头像时软件会按文件名顺序（如 1.jpg、2.jpg、3.jpg...10.jpg）自动调取尚未使用的图片，并记录已使用过的头像。
+4. 当本文件夹中的头像全部使用完一遍后，软件会自动循环避开所有已经使用过的头像（不会重复使用旧头像，也不会偷偷后台自动采集），并在界面提示你：
+   - 点击软件内的「采集头像」按钮手动采集一批全新头像，或
+   - 直接把新的头像图片放入本文件夹后继续运行。
+`
 
 // AvatarInfo describes one locally cached avatar file under <appDir>/avatars.
 type AvatarInfo struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
+	Hash string `json:"hash"`
+	Used bool   `json:"used"`
 	URL  string `json:"url"`
+}
+
+// AvatarPoolSummary summarizes the local avatars folder including used vs remaining counts.
+type AvatarPoolSummary struct {
+	Dir       string       `json:"dir"`
+	Total     int          `json:"total"`
+	Unused    int          `json:"unused"`
+	UsedCount int          `json:"used_count"`
+	Exhausted bool         `json:"exhausted"` // true when Total > 0 && Unused == 0
+	Items     []AvatarInfo `json:"items"`
 }
 
 // avatarSearchEndpoints can be overridden in unit tests.
@@ -42,21 +78,118 @@ func AvatarsDir(appDir string) string {
 	return filepath.Join(appDir, "avatars")
 }
 
-func isAvatarExt(name string) bool {
-	ext := strings.ToLower(filepath.Ext(name))
-	return ext == ".jpg" || ext == ".jpeg" || ext == ".png"
+// EnsureAvatarsDir creates <appDir>/avatars and writes a usage guide txt if missing,
+// so users can immediately drop custom avatar images into the folder next to AutoChat.exe.
+func EnsureAvatarsDir(appDir string) error {
+	dir := AvatarsDir(appDir)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	readmePath := filepath.Join(dir, avatarFolderReadmeName)
+	if _, err := os.Stat(readmePath); os.IsNotExist(err) {
+		_ = os.WriteFile(readmePath, []byte(avatarFolderReadmeContent), 0644)
+	}
+	return nil
 }
 
-// ListAvatars returns all locally stored avatar images in <appDir>/avatars sorted by filename.
-func ListAvatars(appDir string) ([]AvatarInfo, error) {
+func isAvatarExt(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func avatarContentType(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png":
+		return "image/png"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	default:
+		return "image/jpeg"
+	}
+}
+
+func hashBytesShort(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:8])
+}
+
+func makeUsedSet(usedHashes []string) map[string]struct{} {
+	m := make(map[string]struct{}, len(usedHashes))
+	for _, h := range usedHashes {
+		h = strings.TrimSpace(h)
+		if h != "" {
+			m[h] = struct{}{}
+		}
+	}
+	return m
+}
+
+// naturalLess sorts filenames in human-friendly sequential order (e.g. 1.jpg, 2.jpg, ..., 9.jpg, 10.jpg).
+func naturalLess(a, b string) bool {
+	la := strings.ToLower(a)
+	lb := strings.ToLower(b)
+	ia, ib := 0, 0
+	for ia < len(la) && ib < len(lb) {
+		ca, cb := rune(la[ia]), rune(lb[ib])
+		if unicode.IsDigit(ca) && unicode.IsDigit(cb) {
+			ja := ia
+			for ja < len(la) && unicode.IsDigit(rune(la[ja])) {
+				ja++
+			}
+			jb := ib
+			for jb < len(lb) && unicode.IsDigit(rune(lb[jb])) {
+				jb++
+			}
+			na := strings.TrimLeft(la[ia:ja], "0")
+			nb := strings.TrimLeft(lb[ib:jb], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
+			if (ja - ia) != (jb - ib) {
+				return (ja - ia) < (jb - ib)
+			}
+			ia, ib = ja, jb
+			continue
+		}
+		if ca != cb {
+			return ca < cb
+		}
+		ia++
+		ib++
+	}
+	if len(la) != len(lb) {
+		return len(la) < len(lb)
+	}
+	return a < b
+}
+
+// ListAvatarsWithUsed returns all locally stored avatar images in <appDir>/avatars
+// sorted in natural sequential order, annotated with Used status from usedHashes.
+func ListAvatarsWithUsed(appDir string, usedHashes []string) (AvatarPoolSummary, error) {
 	dir := AvatarsDir(appDir)
+	summary := AvatarPoolSummary{
+		Dir:   dir,
+		Items: []AvatarInfo{},
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return []AvatarInfo{}, nil
+			return summary, nil
 		}
-		return nil, err
+		return summary, err
 	}
+	usedSet := makeUsedSet(usedHashes)
 	items := make([]AvatarInfo, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir() || !isAvatarExt(e.Name()) {
@@ -66,17 +199,44 @@ func ListAvatars(appDir string) ([]AvatarInfo, error) {
 		if ierr != nil || info.Size() == 0 {
 			continue
 		}
+		full := filepath.Join(dir, e.Name())
+		raw, rerr := os.ReadFile(full)
+		if rerr != nil || len(raw) == 0 {
+			continue
+		}
+		h := hashBytesShort(raw)
+		_, isUsed := usedSet[h]
 		items = append(items, AvatarInfo{
 			Name: e.Name(),
 			Size: info.Size(),
+			Hash: h,
+			Used: isUsed,
 			URL:  "/api/avatars/file?name=" + url.QueryEscape(e.Name()),
 		})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	return items, nil
+	sort.Slice(items, func(i, j int) bool { return naturalLess(items[i].Name, items[j].Name) })
+
+	usedCnt := 0
+	for _, it := range items {
+		if it.Used {
+			usedCnt++
+		}
+	}
+	summary.Items = items
+	summary.Total = len(items)
+	summary.UsedCount = usedCnt
+	summary.Unused = len(items) - usedCnt
+	summary.Exhausted = summary.Total > 0 && summary.Unused == 0
+	return summary, nil
 }
 
-// ClearAvatars deletes all local avatar image files under <appDir>/avatars.
+// ListAvatars returns all locally stored avatar images in <appDir>/avatars sorted naturally.
+func ListAvatars(appDir string) ([]AvatarInfo, error) {
+	summary, err := ListAvatarsWithUsed(appDir, nil)
+	return summary.Items, err
+}
+
+// ClearAvatars deletes all local avatar image files under <appDir>/avatars (preserving the guide txt).
 func ClearAvatars(appDir string) error {
 	dir := AvatarsDir(appDir)
 	entries, err := os.ReadDir(dir)
@@ -94,24 +254,55 @@ func ClearAvatars(appDir string) error {
 	return nil
 }
 
+// ClearUsedAvatarFiles deletes ONLY already-used avatar image files from <appDir>/avatars,
+// leaving unused images untouched (while callers retain usedHashes so re-collection still avoids them).
+func ClearUsedAvatarFiles(appDir string, usedHashes []string) (int, error) {
+	summary, err := ListAvatarsWithUsed(appDir, usedHashes)
+	if err != nil {
+		return 0, err
+	}
+	dir := AvatarsDir(appDir)
+	removed := 0
+	for _, it := range summary.Items {
+		if it.Used {
+			if rerr := os.Remove(filepath.Join(dir, it.Name)); rerr == nil {
+				removed++
+			}
+		}
+	}
+	return removed, nil
+}
+
 // SaveNormalizedAvatar validates, center-crops & scales raw image bytes into a crisp 300x300 JPEG,
 // and saves it deduplicated by SHA-256 into <appDir>/avatars.
 func SaveNormalizedAvatar(appDir string, raw []byte) (AvatarInfo, bool, error) {
+	return SaveNormalizedAvatarWithUsed(appDir, raw, nil)
+}
+
+// SaveNormalizedAvatarWithUsed normalizes and saves an avatar into <appDir>/avatars,
+// automatically skipping images whose normalized hash is already present in usedSet or on disk.
+func SaveNormalizedAvatarWithUsed(appDir string, raw []byte, usedSet map[string]struct{}) (AvatarInfo, bool, error) {
 	jpegBytes, err := normalizeAvatarJPEG(raw)
 	if err != nil {
 		return AvatarInfo{}, false, err
+	}
+	h := hashBytesShort(jpegBytes)
+	if usedSet != nil {
+		if _, alreadyUsed := usedSet[h]; alreadyUsed {
+			return AvatarInfo{Hash: h, Used: true}, false, nil
+		}
 	}
 	dir := AvatarsDir(appDir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return AvatarInfo{}, false, err
 	}
-	sum := sha256.Sum256(jpegBytes)
-	name := "avatar_" + hex.EncodeToString(sum[:6]) + ".jpg"
+	name := "avatar_" + h[:12] + ".jpg"
 	dst := filepath.Join(dir, name)
 	if st, err := os.Stat(dst); err == nil && st.Size() > 0 {
 		return AvatarInfo{
 			Name: name,
 			Size: st.Size(),
+			Hash: h,
 			URL:  "/api/avatars/file?name=" + url.QueryEscape(name),
 		}, false, nil
 	}
@@ -121,6 +312,7 @@ func SaveNormalizedAvatar(appDir string, raw []byte) (AvatarInfo, bool, error) {
 	return AvatarInfo{
 		Name: name,
 		Size: int64(len(jpegBytes)),
+		Hash: h,
 		URL:  "/api/avatars/file?name=" + url.QueryEscape(name),
 	}, true, nil
 }
@@ -144,51 +336,79 @@ func LoadAvatarUploadBytes(appDir, name string) ([]byte, error) {
 	return normalizeAvatarJPEG(raw)
 }
 
-// PickNextAvatar selects the next avatar in rotation from <appDir>/avatars.
-func PickNextAvatar(appDir string, cursor int) (AvatarInfo, int, error) {
-	items, err := ListAvatars(appDir)
+// PickNextUnusedAvatar scans <appDir>/avatars sequentially starting from cursor (wrapping around once)
+// and returns the first avatar NOT in usedHashes. If every avatar has been used, it NEVER repeats an
+// old avatar and returns ErrAvatarsExhausted so the user can manually collect or drop new avatars.
+func PickNextUnusedAvatar(appDir string, cursor int, usedHashes []string) (AvatarInfo, int, AvatarPoolSummary, error) {
+	summary, err := ListAvatarsWithUsed(appDir, usedHashes)
 	if err != nil {
-		return AvatarInfo{}, cursor, err
+		return AvatarInfo{}, cursor, summary, err
 	}
-	if len(items) == 0 {
-		return AvatarInfo{}, 0, errors.New("本地头像库为空")
+	if len(summary.Items) == 0 {
+		return AvatarInfo{}, 0, summary, ErrAvatarsEmpty
 	}
-	if cursor < 0 {
+	n := len(summary.Items)
+	if cursor < 0 || cursor >= n {
 		cursor = 0
 	}
-	idx := cursor % len(items)
-	next := (idx + 1) % len(items)
-	return items[idx], next, nil
+	for offset := 0; offset < n; offset++ {
+		idx := (cursor + offset) % n
+		if !summary.Items[idx].Used {
+			nextCursor := (idx + 1) % n
+			return summary.Items[idx], nextCursor, summary, nil
+		}
+	}
+	return AvatarInfo{}, cursor, summary, ErrAvatarsExhausted
 }
 
-// CollectAvatars fetches public avatar images for keywordOrURL into <appDir>/avatars,
-// deduplicating against already-stored files and normalizing every image to 300x300 JPEG.
+// PickNextAvatar selects the next avatar in rotation from <appDir>/avatars (legacy wrapper without used filtering).
+func PickNextAvatar(appDir string, cursor int) (AvatarInfo, int, error) {
+	av, next, _, err := PickNextUnusedAvatar(appDir, cursor, nil)
+	return av, next, err
+}
+
+// CollectAvatars fetches public avatar images for keywordOrURL into <appDir>/avatars.
 func CollectAvatars(ctx context.Context, appDir, keywordOrURL string, wantCount int, logFn func(level, format string, args ...any)) (int, int, error) {
+	added, _, total, err := CollectAvatarsWithOptions(ctx, appDir, keywordOrURL, wantCount, 0, nil, logFn)
+	return added, total, err
+}
+
+// CollectAvatarsWithOptions fetches public avatar images starting at startPage into <appDir>/avatars,
+// automatically skipping any image already present on disk OR whose normalized hash is in usedHashes,
+// and returns (added, nextPage, totalInFolder, err).
+func CollectAvatarsWithOptions(ctx context.Context, appDir, keywordOrURL string, wantCount, startPage int, usedHashes []string, logFn func(level, format string, args ...any)) (int, int, int, error) {
 	if wantCount < 1 {
 		wantCount = 20
 	}
 	if wantCount > 100 {
 		wantCount = 100
 	}
+	if startPage < 0 {
+		startPage = 0
+	}
+	_ = EnsureAvatarsDir(appDir)
+
 	keyword := ExtractAvatarKeyword(keywordOrURL)
 	if logFn != nil {
-		logFn("info", "开始自动采集头像到本地（关键词：%s，目标新增 %d 张）...", keyword, wantCount)
+		logFn("info", "开始手动采集新头像到本地（关键词：%s，目标新增 %d 张，已自动避开历史已用头像）...", keyword, wantCount)
 	}
 
 	client := &http.Client{Timeout: 12 * time.Second}
-	candidates, err := discoverAvatarURLs(ctx, client, keyword, wantCount*3)
+	candidates, nextPage, err := discoverAvatarURLsPaged(ctx, client, keyword, startPage, wantCount*4)
 	if err != nil || len(candidates) == 0 {
 		if err == nil {
 			err = errors.New("未搜索到可下载的头像图片")
 		}
-		return 0, 0, fmt.Errorf("采集头像搜索失败: %w", err)
+		return 0, startPage, 0, fmt.Errorf("采集头像搜索失败: %w", err)
 	}
 
+	usedSet := makeUsedSet(usedHashes)
+
 	var (
-		mu      sync.Mutex
-		added   int
-		jobs    = make(chan string, len(candidates))
-		wg      sync.WaitGroup
+		mu                  sync.Mutex
+		added               int
+		jobs                = make(chan string, len(candidates))
+		wg                  sync.WaitGroup
 		stopCtx, stopCancel = context.WithCancel(ctx)
 	)
 	defer stopCancel()
@@ -221,7 +441,7 @@ func CollectAvatars(ctx context.Context, appDir, keywordOrURL string, wantCount 
 				if derr != nil {
 					continue
 				}
-				_, created, serr := SaveNormalizedAvatar(appDir, raw)
+				_, created, serr := SaveNormalizedAvatarWithUsed(appDir, raw, usedSet)
 				if serr != nil || !created {
 					continue
 				}
@@ -233,33 +453,38 @@ func CollectAvatars(ctx context.Context, appDir, keywordOrURL string, wantCount 
 				}
 				mu.Unlock()
 				if logFn != nil && (cur%5 == 0 || cur == wantCount) {
-					logFn("info", "头像采集进度：%d/%d 张已保存到本地 avatars 目录", cur, wantCount)
+					logFn("info", "新头像采集进度：%d/%d 张已保存到本地 avatars 目录", cur, wantCount)
 				}
 			}
 		}()
 	}
 	wg.Wait()
 
-	items, _ := ListAvatars(appDir)
-	if added == 0 && len(items) == 0 {
-		return 0, 0, errors.New("未能成功下载有效头像图片，请检查网络或手动将图片放入 avatars 文件夹")
+	summary, _ := ListAvatarsWithUsed(appDir, usedHashes)
+	if added == 0 && summary.Unused == 0 {
+		return 0, nextPage, summary.Total, errors.New("未采集到新的未使用头像（可更换关键词如「男生头像 / 女生头像 / 风景头像」后重试，或直接将图片放入 avatars 文件夹）")
 	}
 	if logFn != nil {
-		logFn("ok", "头像采集完成：本次新增 %d 张，本地头像库共 %d 张（目录：%s）", added, len(items), AvatarsDir(appDir))
+		logFn("ok", "头像采集完成：本次新增 %d 张未使用头像，当前可用 %d / 共 %d 张（目录：%s）", added, summary.Unused, summary.Total, AvatarsDir(appDir))
 	}
-	return added, len(items), nil
+	return added, nextPage, summary.Total, nil
 }
 
-func discoverAvatarURLs(ctx context.Context, client *http.Client, keyword string, maxURLs int) ([]string, error) {
+func discoverAvatarURLsPaged(ctx context.Context, client *http.Client, keyword string, startPage, maxURLs int) ([]string, int, error) {
 	seen := make(map[string]struct{})
 	out := make([]string, 0, maxURLs)
 	var lastErr error
+	const maxPagesPerBatch = 6
+	const pageCycle = 12
 
+	nextPage := (startPage + 2) % pageCycle
 	for _, base := range avatarSearchEndpoints {
-		for pageIdx := 0; pageIdx < 4 && len(out) < maxURLs; pageIdx++ {
+		pagesHit := 0
+		for step := 0; step < maxPagesPerBatch && len(out) < maxURLs; step++ {
 			if ctx.Err() != nil {
-				return out, ctx.Err()
+				return out, nextPage, ctx.Err()
 			}
+			pageIdx := (startPage + step) % pageCycle
 			first := pageIdx*35 + 1
 			searchURL := fmt.Sprintf("%s?q=%s&first=%d&count=35&mmasync=1", base, url.QueryEscape(keyword), first)
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL, nil)
@@ -284,8 +509,15 @@ func discoverAvatarURLs(ctx context.Context, client *http.Client, keyword string
 
 			matches := bingThumbRe.FindAllString(string(body), -1)
 			if len(matches) == 0 {
+				if step == 0 && startPage > 0 {
+					// If startPage overshot available pages, wrap back to 0 and continue
+					startPage = 0
+					continue
+				}
 				break
 			}
+			pagesHit++
+			nextPage = (pageIdx + 1) % pageCycle
 			for _, rawURL := range matches {
 				// Normalize to HD 400x400 square crop from Bing CDN for both /th/id/... and /th?id=... formats.
 				var hdURL string
@@ -312,11 +544,11 @@ func discoverAvatarURLs(ctx context.Context, client *http.Client, keyword string
 				}
 			}
 		}
-		if len(out) > 0 {
-			return out, nil
+		if len(out) > 0 && pagesHit > 0 {
+			return out, nextPage, nil
 		}
 	}
-	return out, lastErr
+	return out, nextPage, lastErr
 }
 
 func downloadAvatarImage(ctx context.Context, client *http.Client, imgURL string) ([]byte, error) {
@@ -343,7 +575,7 @@ func downloadAvatarImage(ctx context.Context, client *http.Client, imgURL string
 	return data, nil
 }
 
-// normalizeAvatarJPEG decodes JPEG/PNG, center-crops to a square, bilinear-scales to 300x300,
+// normalizeAvatarJPEG decodes JPEG/PNG/GIF/WebP/BMP, center-crops to a square, bilinear-scales to 300x300,
 // and encodes as a clean JPEG accepted by TioIM's /user/updateAvatar.tio_x endpoint.
 func normalizeAvatarJPEG(raw []byte) ([]byte, error) {
 	src, _, err := image.Decode(bytes.NewReader(raw))
