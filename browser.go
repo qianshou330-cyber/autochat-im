@@ -98,6 +98,8 @@ func LaunchControlPanel(browserPath, url, appDir string) (*exec.Cmd, string, err
 			"--window-size=1400,880",
 			"--no-first-run",
 			"--no-default-browser-check",
+			"--disable-background-mode",
+			"--disable-background-networking",
 			"--disable-features=Translate",
 		}
 		cmd := exec.Command(browserPath, args...)

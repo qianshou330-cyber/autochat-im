@@ -46,6 +46,12 @@ func NewViewportBridge(bot *Bot) *ViewportBridge {
 	}
 }
 
+func (v *ViewportBridge) ActiveClients() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.clients)
+}
+
 // AttachBrowser binds a freshly launched Chrome context to the live viewport bridge.
 func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 	v.mu.Lock()

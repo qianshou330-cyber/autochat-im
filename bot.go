@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,7 @@ type Bot struct {
 	allocCancel   context.CancelFunc
 	browserCtx    context.Context
 	browserDone   context.CancelFunc
+	chromeCmd     *exec.Cmd
 	botProfileDir string
 
 	runCancel context.CancelFunc
@@ -289,6 +291,12 @@ func (b *Bot) CloseBrowser() {
 func (b *Bot) closeBrowserLocked() {
 	b.Viewport.DetachBrowser()
 	b.loggedInAccount = ""
+	var chromePID int
+	if b.chromeCmd != nil && b.chromeCmd.Process != nil {
+		chromePID = b.chromeCmd.Process.Pid
+	}
+	b.chromeCmd = nil
+
 	if b.browserDone != nil {
 		b.browserDone()
 		b.browserDone = nil
@@ -297,13 +305,13 @@ func (b *Bot) closeBrowserLocked() {
 		b.allocCancel()
 		b.allocCancel = nil
 	}
+	if chromePID > 0 {
+		killProcessTree(chromePID)
+	}
 	if b.botProfileDir != "" {
 		dir := b.botProfileDir
 		b.botProfileDir = ""
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			_ = os.RemoveAll(dir)
-		}()
+		_ = os.RemoveAll(dir)
 	}
 	b.browserCtx = nil
 	b.allocCtx = nil
@@ -341,6 +349,7 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 		}
 	}
 
+	var capturedCmd *exec.Cmd
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(browserPath),
 		chromedp.UserDataDir(profileDir),
@@ -349,8 +358,13 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("no-first-run", true),
 		chromedp.Flag("no-default-browser-check", true),
+		chromedp.Flag("disable-background-mode", true),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.WindowSize(1024, 780),
+		chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
+			hideConsole(cmd)
+			capturedCmd = cmd
+		}),
 	)
 
 	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
@@ -359,6 +373,9 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 	if err := chromedp.Do(browserCtx); err != nil {
 		browserDone()
 		allocCancel()
+		if capturedCmd != nil && capturedCmd.Process != nil {
+			killProcessTree(capturedCmd.Process.Pid)
+		}
 		_ = os.RemoveAll(profileDir)
 		return nil, false, fmt.Errorf("启动内置浏览器失败: %w", err)
 	}
@@ -368,6 +385,7 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 	b.allocCancel = allocCancel
 	b.browserCtx = browserCtx
 	b.browserDone = browserDone
+	b.chromeCmd = capturedCmd
 	b.botProfileDir = profileDir
 	b.status.BrowserOpen = true
 	snap := b.cloneStatusLocked()

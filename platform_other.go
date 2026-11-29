@@ -16,6 +16,14 @@ func detachRestart(cmd *exec.Cmd) {
 	}
 }
 
+func killProcessTree(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
 func openURLFallback(url string) error {
 	if runtime.GOOS == "darwin" {
 		return exec.Command("open", url).Start()

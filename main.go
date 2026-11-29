@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"sync"
@@ -81,8 +82,17 @@ func main() {
 	var cfgMu sync.RWMutex
 	var activeSSE atomic.Int32
 	var sawClient atomic.Bool
-	var lastPing atomic.Int64
-	lastPing.Store(time.Now().Unix())
+	var lastActiveMs atomic.Int64
+	var closingAtMs atomic.Int64
+	var uiExited atomic.Bool
+	var uiExitedAtMs atomic.Int64
+	lastActiveMs.Store(time.Now().UnixMilli())
+
+	markAlive := func() {
+		sawClient.Store(true)
+		closingAtMs.Store(0)
+		lastActiveMs.Store(time.Now().UnixMilli())
+	}
 
 	quitCh := make(chan struct{})
 	var quitOnce sync.Once
@@ -109,8 +119,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		sawClient.Store(true)
-		lastPing.Store(time.Now().Unix())
+		markAlive()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	})
@@ -121,11 +130,14 @@ func main() {
 		_, _ = w.Write(avatarPNG)
 	})
 
-	mux.HandleFunc("/ws/browser", bot.Viewport.ServeWS)
+	mux.HandleFunc("/ws/browser", func(w http.ResponseWriter, r *http.Request) {
+		markAlive()
+		bot.Viewport.ServeWS(w, r)
+		lastActiveMs.Store(time.Now().UnixMilli())
+	})
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
-		sawClient.Store(true)
-		lastPing.Store(time.Now().Unix())
+		markAlive()
 		cfgMu.RLock()
 		c := cfg
 		cfgMu.RUnlock()
@@ -292,15 +304,21 @@ func main() {
 	})
 
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
-		sawClient.Store(true)
-		lastPing.Store(time.Now().Unix())
+		markAlive()
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// Fired via navigator.sendBeacon on window beforeunload / pagehide when user clicks X.
+	// A quick F5 refresh will immediately clear closingAtMs on GET /, while closing X exits cleanly in ~1s.
+	mux.HandleFunc("/api/closing", func(w http.ResponseWriter, r *http.Request) {
+		closingAtMs.CompareAndSwap(0, time.Now().UnixMilli())
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true})
 		go func() {
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 			triggerQuit()
 		}()
 	})
@@ -311,10 +329,12 @@ func main() {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
-		sawClient.Store(true)
-		lastPing.Store(time.Now().Unix())
+		markAlive()
 		activeSSE.Add(1)
-		defer activeSSE.Add(-1)
+		defer func() {
+			activeSSE.Add(-1)
+			lastActiveMs.Store(time.Now().UnixMilli())
+		}()
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -364,12 +384,18 @@ func main() {
 		go bot.BootEmbeddedBrowser(bootCfg)
 	}
 
+	var uiCmd *exec.Cmd
 	var uiProfile string
+	uiLaunchedAt := time.Now()
 	if !*noOpen {
 		browserPath, _ := FindBrowser(cfg.BrowserPath)
-		_, uiProfile, _ = LaunchControlPanel(browserPath, uiURL, appDir)
-		if uiProfile != "" {
-			defer os.RemoveAll(uiProfile)
+		uiCmd, uiProfile, _ = LaunchControlPanel(browserPath, uiURL, appDir)
+		if uiCmd != nil {
+			go func(c *exec.Cmd) {
+				_ = c.Wait()
+				uiExited.Store(true)
+				uiExitedAtMs.Store(time.Now().UnixMilli())
+			}(uiCmd)
 		}
 	}
 
@@ -399,20 +425,39 @@ func main() {
 		}()
 	}
 
+	// Multi-layer window-close detector: exits cleanly within ~1s of clicking X
+	// so no automation continues running in background and the .exe is immediately unlocked.
 	if !*noOpen {
 		go func() {
-			ticker := time.NewTicker(2 * time.Second)
+			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-quitCh:
 					return
 				case <-ticker.C:
-					if sawClient.Load() && activeSSE.Load() <= 0 {
-						if time.Now().Unix()-lastPing.Load() >= 8 {
+					nowMs := time.Now().UnixMilli()
+					noClients := activeSSE.Load() <= 0 && bot.Viewport.ActiveClients() <= 0
+
+					// Layer 1: beforeunload/pagehide beacon received and no quick F5 refresh reconnected
+					if cAt := closingAtMs.Load(); cAt > 0 && nowMs-cAt >= 900 && noClients {
+						triggerQuit()
+						return
+					}
+
+					// Layer 2: Dedicated --app window process exited after the UI had been running
+					if uiExited.Load() && sawClient.Load() && time.Since(uiLaunchedAt) >= 2*time.Second {
+						eAt := uiExitedAtMs.Load()
+						if (noClients && nowMs-eAt >= 500) || nowMs-eAt >= 1500 {
 							triggerQuit()
 							return
 						}
+					}
+
+					// Layer 3: All SSE & WebSocket connections dropped for >= 2s (e.g., UI window force-closed)
+					if sawClient.Load() && noClients && nowMs-lastActiveMs.Load() >= 2000 {
+						triggerQuit()
+						return
 					}
 				}
 			}
@@ -427,10 +472,21 @@ func main() {
 	case <-quitCh:
 	}
 
+	// Hard failsafe: guarantee AutoChat.exe terminates cleanly within 2.5s even if OS I/O stalls
+	time.AfterFunc(2500*time.Millisecond, func() {
+		os.Exit(0)
+	})
+
+	// Stop all running tasks, kill embedded headless Chrome process tree, close server immediately
 	bot.CloseBrowser()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = server.Shutdown(ctx)
+	_ = server.Close()
+	if uiCmd != nil && uiCmd.Process != nil && !uiExited.Load() {
+		killProcessTree(uiCmd.Process.Pid)
+	}
+	if uiProfile != "" {
+		_ = os.RemoveAll(uiProfile)
+	}
+	os.Exit(0)
 }
 
 func runCLI(bot *Bot, cfg Config) {

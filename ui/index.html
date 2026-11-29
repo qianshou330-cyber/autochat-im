@@ -1072,7 +1072,7 @@
       ws.onclose = () => {
         document.getElementById('liveChip').classList.add('off');
         document.getElementById('liveChipText').textContent = '重连中...';
-        if (!isUpdating) {
+        if (!isUpdating && !isClosing) {
           setTimeout(connectBrowserWS, 1200);
         }
       };
@@ -1422,13 +1422,21 @@
       await fetch('/api/clear-logs', { method: 'POST' });
     }
 
+    let sseSource = null;
+    let isClosing = false;
+
     async function quitApp() {
+      isClosing = true;
+      try { if (sseSource) sseSource.close(); } catch (e) {}
+      try { if (browserWS) browserWS.close(); } catch (e) {}
       try { await fetch('/api/quit', { method: 'POST' }); } catch (e) {}
       window.close();
     }
 
     function connectSSE() {
+      if (isClosing) return;
       const es = new EventSource('/api/events');
+      sseSource = es;
       es.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data);
@@ -1441,12 +1449,24 @@
       };
       es.onerror = () => {
         es.close();
-        if (!isUpdating) setTimeout(connectSSE, 2000);
+        if (!isUpdating && !isClosing) setTimeout(connectSSE, 2000);
       };
     }
 
+    function notifyWindowClosing() {
+      if (isUpdating || isClosing) return;
+      isClosing = true;
+      try { if (sseSource) sseSource.close(); } catch (e) {}
+      try { if (browserWS) browserWS.close(); } catch (e) {}
+      try { navigator.sendBeacon('/api/closing', '1'); } catch (e) {}
+    }
+    window.addEventListener('beforeunload', notifyWindowClosing);
+    window.addEventListener('pagehide', notifyWindowClosing);
+
     setInterval(() => {
-      fetch('/api/ping', { method: 'POST' }).catch(() => {});
+      if (!isClosing) {
+        fetch('/api/ping', { method: 'POST' }).catch(() => {});
+      }
     }, 2500);
 
     loadState().then(() => {

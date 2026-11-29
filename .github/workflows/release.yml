@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -61,16 +63,19 @@ jobs:
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
           SHA="${{ steps.build.outputs.sha256 }}"
+          PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..${TAG}" --pretty=format:"- %s")
+          else
+            CHANGES="- 首次正式发布"
+          fi
           cat > release_notes.md <<EOF
           ### 算力IM 自动登录发言助手 ${TAG}（作者：新一）
 
-          - **左屏实时可视化 Chrome 浏览器**：打开软件即显示实时 Chrome 页面，支持直接点击/滚动/打字，并实时观看软件全自动操作
-          - **右屏自定义工具栏**：自定义内置发言文本，运行时左侧浏览器自动复制粘贴到输入栏并发送
-          - **批量账号自动轮切**：每行粘贴多组账号密码（兼容空格 / Tab / \`----\` / \`:\` / \`,\` / \`|\`），发完文本自动切换下一个账号
-          - **双模式发言目标**：支持指定群号自动查找进入（\`+\` → \`加好友/群\` → 输入群号 → \`查找\` → 点击 \`查看\`）以及「我的收藏」/ 会话名进入
-          - **在线更新与自动重启**：启动自动提示新版本，一键下载、校验 SHA-256 并自动重启，本地 \`config.json\` 配置 100% 保留
+          #### 本次更新内容
+          ${CHANGES}
 
-          > 隐私说明：本仓库与 Release 不包含任何个人账号或密码。
+          > 隐私说明：本仓库与 Release 仅托管客户端程序，不含任何个人账号或密码。
 
           SHA256: ${SHA}
           EOF
