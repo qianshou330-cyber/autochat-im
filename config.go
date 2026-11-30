@@ -69,15 +69,19 @@ type Config struct {
 	AccountSwitchDelayMin float64      `json:"account_switch_delay_min"` // min random delay before switching accounts (seconds, default 180)
 	AccountSwitchDelayMax float64      `json:"account_switch_delay_max"` // max random delay before switching accounts (seconds, default 600)
 	AccountSwitchDelay    float64      `json:"account_switch_delay,omitempty"`
-	LoopAccounts          bool         `json:"loop_accounts"` // automatically loop back to account #1 after finishing all accounts until manually stopped
-	SkipOnError           bool         `json:"skip_on_error"` // continue to next account if one account fails
-	ForceRelogin          bool         `json:"force_relogin"` // always clear session before first account
-	RememberLogin         bool         `json:"remember_login"`
-	AutoStart             bool         `json:"auto_start"`
-	BrowserPath           string       `json:"browser_path"`
-	KeepBrowser           bool         `json:"keep_browser"`
-	UpdateURL             string       `json:"update_url"`
-	AutoCheckUpdate       bool         `json:"auto_check_update"`
+	LoopAccounts           bool         `json:"loop_accounts"`             // automatically loop back to account #1 after finishing all accounts until manually stopped
+	SkipOnError            bool         `json:"skip_on_error"`             // continue to next account if one account fails
+	SkipFailedInNextRounds bool         `json:"skip_failed_in_next_rounds"` // skip accounts that failed in earlier rounds when looping
+	StartAccountIndex      int          `json:"start_account_index"`       // 1-indexed checkpoint account number to resume from
+	BrowserRecycleEvery    int          `json:"browser_recycle_every"`     // periodically recycle embedded Chrome every N accounts (default 15, 0 = disabled)
+	AutoSaveConfig         bool         `json:"auto_save_config"`          // auto-save config edits after 1.5s debounce & hot-reload
+	ForceRelogin           bool         `json:"force_relogin"`             // always clear session before first account
+	RememberLogin          bool         `json:"remember_login"`
+	AutoStart              bool         `json:"auto_start"`
+	BrowserPath            string       `json:"browser_path"`
+	KeepBrowser            bool         `json:"keep_browser"`
+	UpdateURL              string       `json:"update_url"`
+	AutoCheckUpdate        bool         `json:"auto_check_update"`
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
@@ -85,46 +89,50 @@ const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autocha
 func DefaultConfig() Config {
 	defaultText := "👤 推荐人：鱼\n👤 新伙伴：杜"
 	return Config{
-		URL:                   "https://web.jasyqm.com/home",
-		AccountsText:          "",
-		TargetMode:            "group_id",
-		GroupID:               "",
-		TargetChat:            "我的收藏",
-		MessageText:           defaultText,
-		AutoReplaceReferrer:   true,
-		AutoRandomAmount:      true,
-		AmountTiers:           DefaultAmountTiers(),
-		AutoChangeAvatar:      true,
-		AutoAvatarProb:        30,
-		AvatarKeyword:         "头像",
-		AvatarFetchCount:      20,
-		AvatarCursor:          0,
-		AvatarCollectPage:     0,
-		UsedAvatarHashes:      []string{},
-		AutoChangeNick:        true,
-		NickPoolText:          "",
-		NickCursor:            0,
-		AutoReplaceNewbie:     true,
-		NewbieNickPoolText:    "",
-		NewbieNickCursor:      0,
-		SplitByLine:           false,
-		Messages:              []string{defaultText},
-		SendMode:              "once",
-		IntervalMin:           2,
-		IntervalMax:           4,
-		MaxCount:              0,
-		AccountSwitchDelayMin: 180,
-		AccountSwitchDelayMax: 600,
-		AccountSwitchDelay:    180,
-		LoopAccounts:          true,
-		SkipOnError:           true,
-		ForceRelogin:          false,
-		RememberLogin:         true,
-		AutoStart:             false,
-		BrowserPath:           "",
-		KeepBrowser:           true,
-		UpdateURL:             DefaultUpdateURL,
-		AutoCheckUpdate:       true,
+		URL:                    "https://web.jasyqm.com/home",
+		AccountsText:           "",
+		TargetMode:             "group_id",
+		GroupID:                "",
+		TargetChat:             "我的收藏",
+		MessageText:            defaultText,
+		AutoReplaceReferrer:    true,
+		AutoRandomAmount:       true,
+		AmountTiers:            DefaultAmountTiers(),
+		AutoChangeAvatar:       true,
+		AutoAvatarProb:         30,
+		AvatarKeyword:          "头像",
+		AvatarFetchCount:       20,
+		AvatarCursor:           0,
+		AvatarCollectPage:      0,
+		UsedAvatarHashes:       []string{},
+		AutoChangeNick:         true,
+		NickPoolText:           "",
+		NickCursor:             0,
+		AutoReplaceNewbie:      true,
+		NewbieNickPoolText:     "",
+		NewbieNickCursor:       0,
+		SplitByLine:            false,
+		Messages:               []string{defaultText},
+		SendMode:               "once",
+		IntervalMin:            2,
+		IntervalMax:            4,
+		MaxCount:               0,
+		AccountSwitchDelayMin:  180,
+		AccountSwitchDelayMax:  600,
+		AccountSwitchDelay:     180,
+		LoopAccounts:           true,
+		SkipOnError:            true,
+		SkipFailedInNextRounds: false,
+		StartAccountIndex:      1,
+		BrowserRecycleEvery:    15,
+		AutoSaveConfig:         true,
+		ForceRelogin:           false,
+		RememberLogin:          true,
+		AutoStart:              false,
+		BrowserPath:            "",
+		KeepBrowser:            true,
+		UpdateURL:              DefaultUpdateURL,
+		AutoCheckUpdate:        true,
 	}
 }
 
@@ -230,6 +238,15 @@ func (c *Config) Normalize() {
 	c.AccountSwitchDelay = c.AccountSwitchDelayMin
 	if c.MaxCount < 0 {
 		c.MaxCount = 0
+	}
+	if c.StartAccountIndex < 1 {
+		c.StartAccountIndex = 1
+	}
+	if c.BrowserRecycleEvery < 0 {
+		c.BrowserRecycleEvery = 0
+	}
+	if c.BrowserRecycleEvery > 500 {
+		c.BrowserRecycleEvery = 500
 	}
 
 	if strings.TrimSpace(c.MessageText) == "" && len(c.Messages) > 0 {

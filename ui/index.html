@@ -7,17 +7,26 @@
   <link rel="icon" type="image/png" href="/avatar.png" />
   <style>
     :root {
-      --bg: #f1f5f9;
-      --card: #ffffff;
+      --bg: #eef2f6;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
       --border: #e2e8f0;
+      --border-strong: #cbd5e1;
       --text: #0f172a;
+      --text-secondary: #334155;
       --muted: #64748b;
       --primary: #2563eb;
       --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
       --danger: #dc2626;
       --danger-hover: #b91c1c;
+      --danger-soft: #fef2f2;
       --success: #16a34a;
+      --success-soft: #f0fdf4;
+      --warning: #d97706;
+      --warning-soft: #fffbeb;
       --radius: 10px;
+      --radius-sm: 7px;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -33,64 +42,81 @@
       display: flex;
       flex-direction: column;
     }
+    .icon {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      display: inline-block;
+      vertical-align: middle;
+    }
+    .icon-sm { width: 13px; height: 13px; }
 
     /* ---- Top Bar ---- */
     header {
-      background: var(--card);
+      background: var(--surface);
       border-bottom: 1px solid var(--border);
-      padding: 8px 16px;
+      padding: 6px 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
       flex-shrink: 0;
       z-index: 20;
+      min-height: 46px;
     }
-    .brand {
+    .header-left {
       display: flex;
       align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-    .author-avatar {
-      width: 36px;
-      height: 36px;
-      border-radius: 50%;
-      object-fit: cover;
-      border: 2px solid #bfdbfe;
-      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.22);
+      gap: 8px;
       flex-shrink: 0;
     }
-    .brand-title-row {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      flex-wrap: wrap;
+    .author-avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 1.5px solid #bfdbfe;
+      flex-shrink: 0;
     }
-    .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+      white-space: nowrap;
+    }
     .version-tag {
       font-size: 11px;
       font-weight: 700;
       padding: 1px 7px;
       border-radius: 999px;
-      background: #eff6ff;
-      color: #1d4ed8;
+      background: var(--primary-soft);
+      color: var(--primary-hover);
       border: 1px solid #bfdbfe;
+      white-space: nowrap;
     }
     .author-tag {
-      font-size: 11.5px;
-      font-weight: 700;
-      padding: 2px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 8px;
       border-radius: 999px;
-      background: linear-gradient(135deg, #1e293b, #334155);
+      background: #1e293b;
       color: #f8fafc;
-      letter-spacing: 0.3px;
+      white-space: nowrap;
+    }
+    .header-center {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      justify-content: center;
+      overflow: hidden;
     }
     .header-right {
       display: flex;
       align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
+      gap: 6px;
+      flex-shrink: 0;
     }
     .pill {
       display: inline-flex;
@@ -101,8 +127,9 @@
       font-size: 12px;
       font-weight: 600;
       background: #e2e8f0;
-      color: #334155;
-      max-width: 280px;
+      color: var(--text-secondary);
+      min-width: 0;
+      max-width: 440px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -111,6 +138,7 @@
     .pill.idle { background: #e2e8f0; color: #475569; }
     .pill.running { background: #dbeafe; color: #1d4ed8; }
     .pill.running .dot { animation: pulse 1.2s infinite; }
+    .pill.paused { background: #fef3c7; color: #b45309; }
     .pill.waiting_verify { background: #fef3c7; color: #b45309; }
     .pill.done { background: #dcfce7; color: #15803d; }
     .pill.error { background: #fee2e2; color: #b91c1c; }
@@ -119,15 +147,29 @@
       0%, 100% { opacity: 1; transform: scale(1); }
       50% { opacity: 0.4; transform: scale(0.8); }
     }
-    .stat-badge {
-      background: #f8fafc;
-      border: 1px solid var(--border);
-      padding: 4px 8px;
-      border-radius: 7px;
-      font-size: 12px;
-      color: #334155;
+    .stat-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
     }
-    .stat-badge b { color: var(--primary); }
+    .stat-badge {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 3px 8px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .stat-badge b { color: var(--primary); font-variant-numeric: tabular-nums; }
+    .stat-badge .ok-num { color: var(--success); }
+    .stat-badge .err-num { color: var(--danger); }
+
+    @media (max-width: 1120px) {
+      .author-tag { display: none; }
+      .stat-hide-sm { display: none; }
+    }
 
     .update-btn { position: relative; }
     .update-dot {
@@ -144,8 +186,8 @@
     }
     .update-btn.has-update {
       border-color: #3b82f6;
-      background: #eff6ff;
-      color: #1d4ed8;
+      background: var(--primary-soft);
+      color: var(--primary-hover);
     }
     .update-btn.has-update .update-dot { display: block; }
 
@@ -154,21 +196,21 @@
       display: none;
       background: linear-gradient(90deg, #1d4ed8, #2563eb, #4f46e5);
       color: #fff;
-      padding: 7px 16px;
+      padding: 6px 14px;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      font-size: 12.5px;
+      font-size: 12px;
       flex-shrink: 0;
     }
     .update-banner.show { display: flex; }
     .btn-banner {
       background: #fff;
-      color: #1d4ed8;
+      color: var(--primary-hover);
       border: none;
       border-radius: 6px;
-      padding: 4px 11px;
-      font-size: 12px;
+      padding: 4px 10px;
+      font-size: 11.5px;
       font-weight: 700;
       cursor: pointer;
     }
@@ -178,32 +220,30 @@
       border: 1px solid rgba(255,255,255,0.35);
       border-radius: 6px;
       padding: 4px 9px;
-      font-size: 12px;
+      font-size: 11.5px;
       cursor: pointer;
     }
 
-    /* ---- Split Workspace: Left Chrome + Right Toolbar ---- */
+    /* ---- Split Workspace with Draggable Resizer ---- */
     .workspace {
       flex: 1;
       min-height: 0;
-      display: grid;
-      grid-template-columns: 1fr 415px;
-    }
-    @media (max-width: 960px) {
-      .workspace { grid-template-columns: 1fr 360px; }
+      display: flex;
+      overflow: hidden;
     }
 
     /* LEFT: Live Visual Chrome Browser Pane */
     .browser-pane {
+      flex: 1;
+      min-width: 360px;
+      min-height: 0;
       display: flex;
       flex-direction: column;
       background: #0f172a;
-      min-width: 0;
-      min-height: 0;
       overflow: hidden;
     }
     .chrome-bar {
-      height: 40px;
+      height: 38px;
       background: #1e293b;
       border-bottom: 1px solid #334155;
       padding: 5px 10px;
@@ -213,14 +253,13 @@
       flex-shrink: 0;
     }
     .chrome-nav-btn {
-      width: 28px;
-      height: 28px;
+      width: 26px;
+      height: 26px;
       border: 1px solid #334155;
       border-radius: 6px;
       background: #0f172a;
       color: #cbd5e1;
       cursor: pointer;
-      font-size: 13px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -228,11 +267,11 @@
     .chrome-nav-btn:hover { background: #334155; color: #fff; }
     .chrome-url-input {
       flex: 1;
-      height: 28px;
+      height: 26px;
       background: #0f172a;
       border: 1px solid #334155;
-      border-radius: 7px;
-      padding: 0 10px;
+      border-radius: 6px;
+      padding: 0 9px;
       color: #e2e8f0;
       font-size: 12px;
       font-family: "Consolas", monospace;
@@ -247,7 +286,7 @@
       color: #4ade80;
       background: rgba(22, 163, 74, 0.14);
       border: 1px solid rgba(74, 222, 128, 0.3);
-      padding: 3px 8px;
+      padding: 2px 8px;
       border-radius: 999px;
       white-space: nowrap;
     }
@@ -256,14 +295,9 @@
       background: rgba(217, 119, 6, 0.14);
       border-color: rgba(251, 191, 36, 0.3);
     }
-    .live-chip .ldot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: currentColor;
-    }
+    .live-chip .ldot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
     .chrome-restart-btn {
-      height: 28px;
+      height: 26px;
       padding: 0 9px;
       border: 1px solid #475569;
       border-radius: 6px;
@@ -272,6 +306,9 @@
       font-size: 11.5px;
       cursor: pointer;
       white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
     }
     .chrome-restart-btn:hover { background: #334155; color: #fff; }
 
@@ -292,10 +329,7 @@
       cursor: default;
       outline: none;
     }
-    #browserCanvas:focus {
-      box-shadow: inset 0 0 0 2px rgba(59, 130, 246, 0.55);
-    }
-    /* Hidden input for capturing Chinese IME composition when typing in the left Chrome pane */
+    #browserCanvas:focus { box-shadow: inset 0 0 0 2px rgba(59, 130, 246, 0.55); }
     #imeProxy {
       position: fixed;
       left: -9999px;
@@ -328,24 +362,141 @@
     }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* RIGHT: Custom Toolbar Sidebar */
+    /* Draggable Split Handle */
+    .split-resizer {
+      width: 5px;
+      flex-shrink: 0;
+      background: #dbe3ec;
+      cursor: col-resize;
+      position: relative;
+      transition: background 0.15s ease;
+      z-index: 10;
+    }
+    .split-resizer::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 1px;
+      width: 3px;
+      height: 36px;
+      transform: translateY(-50%);
+      border-radius: 999px;
+      background: #94a3b8;
+      opacity: 0.45;
+      transition: opacity 0.15s ease, background 0.15s ease;
+    }
+    .split-resizer:hover, .split-resizer.dragging {
+      background: #bfdbfe;
+    }
+    .split-resizer:hover::after, .split-resizer.dragging::after {
+      background: var(--primary);
+      opacity: 1;
+    }
+
+    /* RIGHT: Three-Tier Sidebar (Fixed Tabs + Scrollable Body + Sticky Action Dock) */
     .toolbar-pane {
-      background: #f1f5f9;
-      border-left: 1px solid #cbd5e1;
-      overflow-y: auto;
-      padding: 9px 10px;
+      width: 452px;
+      min-width: 360px;
+      max-width: 660px;
+      flex-shrink: 0;
+      background: var(--bg);
       display: flex;
       flex-direction: column;
-      gap: 8px;
       min-height: 0;
+      overflow: hidden;
     }
+
+    /* Tier 1: Fixed Segmented 4-Tab Nav */
+    .sidebar-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 7px 8px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .nav-tab {
+      position: relative;
+      border: 1px solid transparent;
+      background: var(--surface-subtle);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 6px 4px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+      white-space: nowrap;
+    }
+    .nav-tab:hover { color: var(--text); background: #eef2f6; }
+    .nav-tab.active {
+      background: var(--primary-soft);
+      color: var(--primary-hover);
+      border-color: #bfdbfe;
+      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
+    }
+    .tab-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #475569;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }
+    .nav-tab.active .tab-pill {
+      background: #dbeafe;
+      color: var(--primary-hover);
+    }
+    .tab-alert-dot {
+      display: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--danger);
+      position: absolute;
+      top: 4px;
+      right: 5px;
+    }
+    .tab-alert-dot.show { display: block; }
+
+    /* Tier 2: Tab Content Viewport */
+    .tab-viewport {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+    }
+    .tab-panel {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 100%;
+    }
+    .tab-panel.active { display: flex; }
+
     .card {
-      background: var(--card);
+      background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 10px 11px;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      padding: 9px 10px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
       flex-shrink: 0;
+    }
+    .card-grow {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 240px;
     }
     .card-title {
       font-size: 12.5px;
@@ -357,14 +508,26 @@
       justify-content: space-between;
       gap: 6px;
     }
+    .card-title-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+    .card-title-left svg { color: var(--primary); }
     .mini-badge {
       font-size: 11px;
       font-weight: 600;
       padding: 1px 7px;
       border-radius: 999px;
-      background: #eff6ff;
-      color: #1d4ed8;
+      background: var(--primary-soft);
+      color: var(--primary-hover);
+      white-space: nowrap;
+      max-width: 210px;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
+
     .field { margin-bottom: 6px; }
     .field:last-child { margin-bottom: 0; }
     label.field-label {
@@ -379,9 +542,9 @@
     select,
     textarea {
       width: 100%;
-      border: 1px solid #cbd5e1;
-      border-radius: 7px;
-      padding: 6px 9px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 5px 8px;
       font-size: 12.5px;
       font-family: inherit;
       color: var(--text);
@@ -393,9 +556,9 @@
       box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.14);
     }
     textarea { resize: vertical; line-height: 1.45; }
-    #message_text { min-height: 62px; }
+    #message_text { min-height: 76px; }
     #accounts_text {
-      min-height: 68px;
+      min-height: 62px;
       font-family: "Consolas", "Cascadia Mono", monospace;
       font-size: 12px;
     }
@@ -405,23 +568,20 @@
       border: 1.5px solid #93c5fd !important;
       background: #f8fbff !important;
     }
-    .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+    .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 7px; }
     .mode-tab {
-      border: 1.5px solid #cbd5e1;
+      border: 1.5px solid var(--border-strong);
       border-radius: 8px;
-      padding: 6px 8px;
-      background: #f8fafc;
+      padding: 5px 8px;
+      background: var(--surface-subtle);
       cursor: pointer;
       text-align: left;
       font-family: inherit;
     }
     .mode-tab strong { display: block; font-size: 12px; color: #1e293b; }
-    .mode-tab span { display: block; font-size: 10.5px; color: #64748b; }
-    .mode-tab.active {
-      border-color: var(--primary);
-      background: #eff6ff;
-    }
-    .mode-tab.active strong { color: #1d4ed8; }
+    .mode-tab span { display: block; font-size: 10.5px; color: var(--muted); }
+    .mode-tab.active { border-color: var(--primary); background: var(--primary-soft); }
+    .mode-tab.active strong { color: var(--primary-hover); }
     .hidden { display: none !important; }
     .hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -432,7 +592,7 @@
       align-items: center;
       gap: 6px;
       font-size: 12px;
-      color: #334155;
+      color: var(--text-secondary);
       cursor: pointer;
       user-select: none;
     }
@@ -441,22 +601,119 @@
       height: 14px;
       accent-color: var(--primary);
       cursor: pointer;
+      flex-shrink: 0;
     }
 
-    /* Account Queue Status List */
+    /* Buttons */
+    .btn {
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-warning { background: #f59e0b; color: #fff; }
+    .btn-warning:hover:not(:disabled) { background: #d97706; }
+    .btn-success { background: var(--success); color: #fff; }
+    .btn-success:hover:not(:disabled) { background: #15803d; }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
+    .btn-outline { background: #fff; border-color: var(--border-strong); color: var(--text-secondary); }
+    .btn-outline:hover:not(:disabled) { background: var(--surface-subtle); border-color: #94a3b8; }
+    .btn-soft-primary { background: var(--primary-soft); border-color: #93c5fd; color: var(--primary-hover); }
+    .btn-soft-primary:hover:not(:disabled) { background: #dbeafe; }
+    .btn-sm { padding: 4px 8px; font-size: 11.5px; border-radius: 7px; }
+    .btn-xs { padding: 2px 7px; font-size: 11px; border-radius: 6px; }
+
+    /* Account Tools & Windowed Queue */
+    .acct-tools-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+    .resume-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      margin-bottom: 7px;
+    }
+    .resume-row-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #1e3a8a;
+    }
+    .resume-row input[type="number"] {
+      width: 68px;
+      text-align: center;
+      padding: 3px 5px;
+      font-weight: 700;
+      font-size: 12.5px;
+      border-color: #93c5fd;
+    }
+
+    .queue-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .queue-filters {
+      display: inline-flex;
+      gap: 3px;
+      flex-wrap: wrap;
+    }
+    .qfilter-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .qfilter-btn.active {
+      background: var(--primary-soft);
+      border-color: #93c5fd;
+      color: var(--primary-hover);
+    }
     .acct-queue {
-      margin-top: 8px;
-      max-height: 116px;
-      overflow-y: auto;
-      border: 1px solid #e2e8f0;
-      border-radius: 7px;
-      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-subtle);
       padding: 4px;
-      display: none;
+      flex: 1;
+      min-height: 118px;
+      max-height: 180px;
+      overflow-y: auto;
+      display: flex;
       flex-direction: column;
       gap: 3px;
     }
-    .acct-queue.show { display: flex; }
     .acct-row {
       display: flex;
       align-items: center;
@@ -466,50 +723,237 @@
       border-radius: 6px;
       font-size: 11.5px;
       background: #fff;
-      border: 1px solid #e2e8f0;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
     }
-    .acct-row.running { border-color: #93c5fd; background: #eff6ff; }
+    .acct-row.running { border-color: #60a5fa; background: #eff6ff; }
     .acct-row.done { border-color: #bbf7d0; background: #f0fdf4; }
     .acct-row.error { border-color: #fecaca; background: #fef2f2; }
     .acct-name { font-weight: 600; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .acct-detail { font-size: 11px; color: #64748b; white-space: nowrap; max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
-    .acct-row.running .acct-detail { color: #1d4ed8; font-weight: 600; }
+    .acct-detail { font-size: 11px; color: var(--muted); white-space: nowrap; max-width: 175px; overflow: hidden; text-overflow: ellipsis; }
+    .acct-row.running .acct-detail { color: var(--primary-hover); font-weight: 600; }
     .acct-row.done .acct-detail { color: #15803d; font-weight: 600; }
     .acct-row.error .acct-detail { color: #b91c1c; }
+    .queue-pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 5px;
+      font-size: 11px;
+      color: var(--muted);
+    }
 
-    /* Buttons */
-    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-    .btn {
-      border: 1px solid transparent;
+    /* Amount Tiers */
+    .amount-tiers-box {
+      margin-top: 7px;
+      padding: 7px 8px;
       border-radius: 8px;
-      padding: 8px 12px;
-      font-size: 12.5px;
-      font-weight: 600;
-      font-family: inherit;
-      cursor: pointer;
-      transition: all 0.15s;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+    .amount-tiers-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+    }
+    .amount-tier-header {
+      display: grid;
+      grid-template-columns: 36px 1fr 1fr 1fr;
+      gap: 4px;
+      font-size: 10.5px;
+      color: var(--muted);
+      text-align: center;
+      margin-bottom: 2px;
+    }
+    .amount-tier-grid { display: flex; flex-direction: column; gap: 4px; }
+    .amount-tier-row {
+      display: grid;
+      grid-template-columns: 36px 1fr 1fr 1fr;
+      gap: 4px;
+      align-items: center;
+      font-size: 11px;
+      color: #475569;
+    }
+    .amount-tier-row span { font-weight: 600; color: var(--muted); }
+    .amount-tier-row input {
+      padding: 3px 5px;
+      font-size: 11.5px;
+      text-align: center;
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      min-width: 0;
+    }
+
+    /* Nickname & Avatar Pools */
+    #nick_pool_text, #newbie_nick_pool_text { min-height: 58px; font-size: 12px; }
+    .nick-collect-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin: 0 0 6px;
+      flex-wrap: nowrap;
+    }
+    .nick-collect-row select { flex: 1; min-width: 0; padding: 4px 6px; font-size: 11.5px; }
+    .nick-collect-row input[type="number"] { width: 58px; flex-shrink: 0; text-align: center; padding: 4px; font-size: 12px; }
+    .nick-footer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .nick-footer-row .hint { margin: 0; flex: 1; }
+
+    .avatar-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .avatar-prob-box {
       display: inline-flex;
       align-items: center;
-      justify-content: center;
-      gap: 5px;
+      gap: 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--primary-hover);
+      background: var(--primary-soft);
+      border: 1px solid #bfdbfe;
+      border-radius: 7px;
+      padding: 2px 6px;
+      white-space: nowrap;
     }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: var(--primary); color: #fff; flex: 1; }
-    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
-    .btn-danger { background: var(--danger); color: #fff; }
-    .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
-    .btn-outline { background: #fff; border-color: #cbd5e1; color: #334155; }
-    .btn-outline:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
-    .btn-sm { padding: 4px 9px; font-size: 11.5px; }
+    .avatar-prob-box input[type="number"] {
+      width: 44px;
+      padding: 2px 3px;
+      font-size: 12px;
+      font-weight: 700;
+      text-align: center;
+      border: 1px solid #93c5fd;
+      border-radius: 5px;
+    }
+    .avatar-warn {
+      display: none;
+      background: var(--danger-soft);
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      border-radius: 7px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      margin-bottom: 6px;
+    }
+    .avatar-warn.show { display: block; }
+    .avatar-ctrl-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin: 0 0 6px;
+    }
+    .avatar-ctrl-row input[type="text"] { flex: 1; min-width: 0; }
+    .avatar-ctrl-row input[type="number"] { width: 54px; flex-shrink: 0; text-align: center; }
+    .avatar-tools-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin: 0 0 6px;
+    }
+    .avatar-strip {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      overflow-x: auto;
+      padding: 6px 5px 5px;
+      min-height: 52px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 8px;
+      background: var(--surface-subtle);
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .avatar-strip.drag-over {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+    }
+    .avatar-item {
+      position: relative;
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+    }
+    .avatar-thumb {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 1.5px solid var(--border-strong);
+      display: block;
+      background: #e2e8f0;
+      cursor: zoom-in;
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+    .avatar-item:hover .avatar-thumb {
+      border-color: var(--primary);
+      transform: scale(1.04);
+    }
+    .avatar-item.used .avatar-thumb {
+      opacity: 0.45;
+      filter: grayscale(65%);
+      border-color: #94a3b8;
+    }
+    .avatar-del-btn {
+      position: absolute;
+      top: -4px;
+      right: -4px;
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      border: 1.5px solid #fff;
+      background: #dc2626;
+      color: #fff;
+      font-size: 11px;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.12s ease;
+      padding: 0;
+    }
+    .avatar-item:hover .avatar-del-btn,
+    .avatar-del-btn:focus { opacity: 1; }
+    .avatar-used-tag {
+      position: absolute;
+      left: 50%;
+      bottom: -3px;
+      transform: translateX(-50%);
+      background: rgba(51, 65, 85, 0.92);
+      color: #f8fafc;
+      font-size: 9px;
+      line-height: 1.25;
+      padding: 0 4px;
+      border-radius: 4px;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .avatar-empty { font-size: 11px; color: var(--muted); }
 
+    /* Log Console */
     .log-box {
       background: #0f172a;
       color: #e2e8f0;
-      border-radius: 7px;
+      border-radius: 8px;
       padding: 8px 10px;
       font-family: "Consolas", "Cascadia Mono", monospace;
       font-size: 11.5px;
-      height: 145px;
+      flex: 1;
+      min-height: 220px;
       overflow-y: auto;
       line-height: 1.55;
     }
@@ -520,211 +964,6 @@
     .log-warn { color: #fbbf24; }
     .log-error { color: #f87171; }
 
-    .avatar-top-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .avatar-prob-box {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 11.5px;
-      font-weight: 600;
-      color: #334155;
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 2px 6px;
-      flex-shrink: 0;
-    }
-    .avatar-prob-box input[type="number"] {
-      width: 46px;
-      padding: 2px 4px;
-      font-size: 12px;
-      text-align: center;
-      border: 1px solid #cbd5e1;
-      border-radius: 4px;
-      background: #fff;
-    }
-    .avatar-warn {
-      display: none;
-      margin: 6px 0;
-      padding: 6px 8px;
-      border-radius: 7px;
-      background: #fffbeb;
-      border: 1px solid #fcd34d;
-      color: #92400e;
-      font-size: 11.5px;
-      line-height: 1.45;
-      font-weight: 500;
-    }
-    .avatar-warn.show { display: block; }
-    .avatar-ctrl-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin: 6px 0;
-    }
-    .avatar-ctrl-row input[type="text"] { flex: 1; min-width: 0; }
-    .avatar-ctrl-row input[type="number"] { width: 56px; flex-shrink: 0; text-align: center; }
-    .avatar-ctrl-row .btn { flex: 0 0 auto; white-space: nowrap; }
-    .avatar-tools-row {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      flex-wrap: wrap;
-      margin: 0 0 6px;
-    }
-    .avatar-tools-row .btn {
-      flex: 0 0 auto;
-      padding: 3px 8px;
-      font-size: 11px;
-    }
-    .avatar-strip {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      overflow-x: auto;
-      padding: 4px 4px 3px;
-      min-height: 40px;
-      border: 1px dashed transparent;
-      border-radius: 6px;
-      transition: background 0.15s ease, border-color 0.15s ease;
-    }
-    .avatar-strip.drag-over {
-      background: #eff6ff;
-      border-color: #3b82f6;
-    }
-    .avatar-item {
-      position: relative;
-      width: 36px;
-      height: 36px;
-      flex-shrink: 0;
-    }
-    .avatar-thumb {
-      width: 36px;
-      height: 36px;
-      border-radius: 50%;
-      object-fit: cover;
-      border: 1.5px solid #cbd5e1;
-      display: block;
-      background: #e2e8f0;
-    }
-    .avatar-item.used .avatar-thumb {
-      opacity: 0.42;
-      filter: grayscale(70%);
-      border-color: #94a3b8;
-    }
-    .avatar-used-tag {
-      position: absolute;
-      left: 50%;
-      bottom: -2px;
-      transform: translateX(-50%);
-      background: rgba(51, 65, 85, 0.9);
-      color: #f8fafc;
-      font-size: 9px;
-      line-height: 1.25;
-      padding: 0 4px;
-      border-radius: 4px;
-      white-space: nowrap;
-      pointer-events: none;
-    }
-    .avatar-empty {
-      font-size: 11px;
-      color: #64748b;
-    }
-    #nick_pool_text, #newbie_nick_pool_text {
-      min-height: 60px;
-      font-size: 12px;
-    }
-    .nick-footer-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-top: 4px;
-    }
-    .nick-footer-row .hint { margin: 0; flex: 1; }
-    .nick-footer-row .btn { flex: 0 0 auto; padding: 2px 7px; font-size: 11px; }
-    .nick-collect-row {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      margin: 0 0 6px;
-      flex-wrap: nowrap;
-    }
-    .nick-collect-row select {
-      flex: 1;
-      min-width: 0;
-      padding: 4px 6px;
-      font-size: 11.5px;
-    }
-    .nick-collect-row input[type="number"] {
-      width: 60px;
-      flex-shrink: 0;
-      text-align: center;
-      padding: 4px 4px;
-      font-size: 12px;
-    }
-    .nick-collect-row .btn {
-      flex: 0 0 auto;
-      white-space: nowrap;
-      padding: 4px 8px;
-      font-size: 11.5px;
-    }
-    .amount-tiers-box {
-      margin-top: 7px;
-      padding: 7px 8px;
-      border-radius: 8px;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-    }
-    .amount-tiers-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 5px;
-    }
-    .amount-tier-grid {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .amount-tier-row {
-      display: grid;
-      grid-template-columns: 36px 1fr 1fr 1fr;
-      gap: 4px;
-      align-items: center;
-      font-size: 11px;
-      color: #475569;
-    }
-    .amount-tier-row span {
-      font-weight: 600;
-      color: #64748b;
-    }
-    .amount-tier-row input {
-      padding: 3px 5px;
-      font-size: 11.5px;
-      text-align: center;
-      border: 1px solid #cbd5e1;
-      border-radius: 5px;
-      background: #fff;
-      min-width: 0;
-    }
-    .amount-tier-header {
-      display: grid;
-      grid-template-columns: 36px 1fr 1fr 1fr;
-      gap: 4px;
-      font-size: 10.5px;
-      color: #64748b;
-      text-align: center;
-      margin-bottom: 2px;
-    }
-
     details.adv-card summary {
       cursor: pointer;
       font-size: 12px;
@@ -734,7 +973,82 @@
     }
     details.adv-card[open] summary { margin-bottom: 8px; }
 
-    /* Update Modal */
+    /* Tier 3: Permanent Sticky Bottom Action Dock */
+    .action-dock {
+      flex-shrink: 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border-strong);
+      padding: 8px 10px 9px;
+      box-shadow: 0 -3px 12px rgba(15, 23, 42, 0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      z-index: 15;
+    }
+    .dock-countdown {
+      display: none;
+      background: #f0f7ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 8px;
+      padding: 6px 8px;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .dock-countdown.show { display: flex; }
+    .dock-cd-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      color: #1e3a8a;
+      font-weight: 600;
+    }
+    .dock-cd-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .dock-cd-track {
+      height: 5px;
+      background: #dbeafe;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .dock-cd-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #2563eb, #3b82f6);
+      border-radius: 999px;
+      transition: width 0.35s linear;
+    }
+    .dock-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dock-actions .btn-start { flex: 1; }
+    .dock-save-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .save-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--success);
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+    .save-dot.dirty { background: var(--warning); }
+    .save-dot.saving { background: var(--primary); animation: pulse 0.9s infinite; }
+
+    /* Modals */
     .modal-backdrop {
       display: none;
       position: fixed;
@@ -755,14 +1069,15 @@
       box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
       overflow: hidden;
     }
+    .modal-sm { max-width: 380px; }
     .modal-head {
-      padding: 14px 18px;
+      padding: 13px 16px;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
     }
-    .modal-head h2 { font-size: 15px; font-weight: 700; }
+    .modal-head h2 { font-size: 14.5px; font-weight: 700; }
     .modal-close {
       border: none;
       background: #f1f5f9;
@@ -773,26 +1088,26 @@
       font-size: 16px;
       color: #475569;
     }
-    .modal-body { padding: 16px 18px; }
+    .modal-body { padding: 15px 16px; }
     .ver-compare {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      background: #f8fafc;
+      background: var(--surface-subtle);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 14px;
       margin-bottom: 12px;
     }
     .ver-pill { font-size: 13px; font-weight: 700; }
-    .ver-pill.new { color: #16a34a; }
+    .ver-pill.new { color: var(--success); }
     .update-notes {
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
       border-radius: 8px;
       padding: 10px 12px;
-      font-size: 12.5px;
-      color: #334155;
+      font-size: 12px;
+      color: var(--text-secondary);
       white-space: pre-wrap;
       max-height: 150px;
       overflow-y: auto;
@@ -808,21 +1123,43 @@
       border-radius: 999px;
       transition: width 0.2s ease;
     }
-    .progress-msg { font-size: 12px; color: #334155; font-weight: 500; }
+    .progress-msg { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
     .modal-foot {
-      padding: 12px 18px;
+      padding: 11px 16px;
       border-top: 1px solid var(--border);
-      background: #f8fafc;
+      background: var(--surface-subtle);
       display: flex;
       justify-content: flex-end;
       gap: 8px;
     }
-    details.source-cfg { margin-top: 10px; border-top: 1px dashed #e2e8f0; padding-top: 10px; }
-    details.source-cfg summary { font-size: 12px; color: #64748b; cursor: pointer; margin-bottom: 8px; }
+    details.source-cfg { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 10px; }
+    details.source-cfg summary { font-size: 12px; color: var(--muted); cursor: pointer; margin-bottom: 8px; }
+
+    /* Avatar Lightbox Preview */
+    .lightbox-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .lightbox-img {
+      width: 220px;
+      height: 220px;
+      border-radius: 14px;
+      object-fit: cover;
+      border: 2px solid var(--border);
+      background: #f1f5f9;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    }
+    .lightbox-meta {
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
 
     .toast {
       position: fixed;
-      bottom: 18px;
+      bottom: 20px;
       left: 50%;
       transform: translateX(-50%) translateY(10px);
       background: #0f172a;
@@ -835,33 +1172,45 @@
       pointer-events: none;
       transition: all 0.2s;
       z-index: 100;
+      max-width: 90vw;
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   </style>
 </head>
 <body>
-  <header style="padding:6px 14px;">
-    <div class="header-right">
-      <span id="statusPill" class="pill idle"><span class="dot"></span><span id="statusText">就绪，等待启动</span></span>
-      <span class="stat-badge">账号：<b id="acctProgress">0/0</b></span>
-      <span class="stat-badge">已发送：<b id="sentCount">0</b> 条</span>
+  <header>
+    <div class="header-left">
+      <img src="/avatar.png" alt="作者头像" class="author-avatar" />
+      <span class="brand-title">算力IM 助手</span>
+      <span id="headerVersion" class="version-tag">v1.1.0</span>
+      <span class="author-tag">作者：新一</span>
     </div>
+
+    <div class="header-center">
+      <span id="statusPill" class="pill idle" title="当前运行状态"><span class="dot"></span><span id="statusText">就绪，等待启动</span></span>
+      <div class="stat-group">
+        <span class="stat-badge">进度：<b id="acctProgress">0/0</b></span>
+        <span class="stat-badge stat-hide-sm">成/败：<b class="ok-num" id="okCount">0</b>/<b class="err-num" id="failCount">0</b></span>
+        <span class="stat-badge">已发：<b id="sentCount">0</b></span>
+      </div>
+    </div>
+
     <div class="header-right">
-      <button id="btnEnvStatus" class="btn btn-outline btn-sm" onclick="openEnvModal(true)" title="点击查看浏览器内核运行环境或自动安装便携版谷歌 Chrome 内核">
+      <button id="btnEnvStatus" class="btn btn-outline btn-sm" onclick="openEnvModal(true)" title="查看浏览器内核环境或下载便携版 Chrome 内核">
         环境检测中...
       </button>
       <button id="btnCheckUpdate" class="btn btn-outline btn-sm update-btn" onclick="openUpdateModal(true)">
         检查更新
         <span class="update-dot"></span>
       </button>
-      <button class="btn btn-outline btn-sm" onclick="quitApp()">退出程序</button>
+      <button class="btn btn-outline btn-sm" onclick="quitApp()">退出</button>
     </div>
   </header>
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>🎉 发现新版本 <span id="bannerVersion">v1.0.1</span></strong>
-      <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号与内置文本自动保留。</span>
+      <strong>发现新版本 <span id="bannerVersion">v1.1.0</span></strong>
+      <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
       <button class="btn-banner" onclick="openUpdateModal(false)">查看并立即更新</button>
@@ -869,24 +1218,31 @@
     </div>
   </div>
 
-  <div class="workspace">
+  <div class="workspace" id="workspace">
     <!-- LEFT: Visual Embedded Chrome Browser -->
     <section class="browser-pane">
       <div class="chrome-bar">
-        <button class="chrome-nav-btn" title="后退" onclick="browserNav('back')">←</button>
-        <button class="chrome-nav-btn" title="刷新" onclick="browserNav('reload')">↻</button>
+        <button class="chrome-nav-btn" title="后退" onclick="browserNav('back')" aria-label="后退">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+        </button>
+        <button class="chrome-nav-btn" title="刷新" onclick="browserNav('reload')" aria-label="刷新">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
         <input id="chromeUrlBar" class="chrome-url-input" type="text" value="https://web.jasyqm.com/home"
           onkeydown="if(event.key==='Enter'){browserGo(this.value);}" />
         <span id="liveChip" class="live-chip off"><span class="ldot"></span><span id="liveChipText">连接中</span></span>
-        <button class="chrome-restart-btn" onclick="restartBrowser()">重启浏览器</button>
+        <button class="chrome-restart-btn" onclick="restartBrowser()" title="强制重启左侧内置 Chrome 浏览器">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          重启浏览器
+        </button>
       </div>
       <div id="browserStage" class="browser-stage">
         <div id="browserLoading" class="browser-loading">
           <div class="spinner" id="browserSpinner"></div>
           <div id="browserLoadingText" style="text-align:center;max-width:460px;padding:0 16px;line-height:1.6;">正在启动左侧可视化 Chrome 浏览器...</div>
           <div id="browserErrorActions" class="hidden" style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;justify-content:center;">
-            <button id="browserRetryBtn" class="btn btn-primary btn-sm" style="flex:0 0 auto;padding:7px 16px;font-size:12.5px;" onclick="restartBrowser()">重试启动浏览器</button>
-            <button id="browserInstallChromeBtn" class="btn btn-outline btn-sm" style="flex:0 0 auto;padding:7px 16px;font-size:12.5px;" onclick="openEnvModal(true)">自动下载便携版 Chrome 内核</button>
+            <button id="browserRetryBtn" class="btn btn-primary btn-sm" style="padding:7px 16px;font-size:12.5px;" onclick="restartBrowser()">重试启动浏览器</button>
+            <button id="browserInstallChromeBtn" class="btn btn-outline btn-sm" style="padding:7px 16px;font-size:12.5px;" onclick="openEnvModal(true)">自动下载便携版 Chrome 内核</button>
           </div>
         </div>
         <canvas id="browserCanvas" tabindex="0"></canvas>
@@ -894,291 +1250,472 @@
       </div>
     </section>
 
-    <!-- RIGHT: Control Toolbar -->
-    <aside class="toolbar-pane">
-      <!-- 1. Built-in Custom Text -->
-      <div class="card">
-        <div class="card-title">
-          <span>📝 自定义内置文本</span>
-          <span class="mini-badge">自动采集昵称并粘贴发送</span>
-        </div>
-        <div class="field">
-          <textarea id="message_text" placeholder="👤 推荐人：鱼&#10;👤 新伙伴：杜&#10;充值金额：20000&#10;人民币：3300&#10;人民币：200"></textarea>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-            <input type="checkbox" id="auto_replace_referrer" checked />
-            自动把「推荐人：...」替换为当前账号昵称
-          </label>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-            <label class="check-item">
-              <input type="checkbox" id="split_by_line" />
-              按每行拆成多条发送
-            </label>
-            <span class="hint" style="margin:0;">变量：<code>{nick}</code> <code>{新人}</code> <code>{time}</code></span>
-          </div>
-        </div>
-        <div class="amount-tiers-box">
-          <div class="amount-tiers-head">
-            <label class="check-item" style="color:#b45309;font-weight:600;">
-              <input type="checkbox" id="auto_random_amount" checked />
-              💰 充值金额 / 人民币三档随机发
-            </label>
-            <button class="btn btn-outline btn-sm" type="button" style="padding:2px 6px;font-size:10.5px;" onclick="resetDefaultAmountTiers()">恢复默认</button>
-          </div>
-          <div class="amount-tier-header">
-            <span></span><span>充值金额</span><span>人民币①</span><span>人民币②</span>
-          </div>
-          <div class="amount-tier-grid">
-            <div class="amount-tier-row">
-              <span>档位1</span>
-              <input type="text" id="tier0_recharge" value="20000" />
-              <input type="text" id="tier0_rmb1" value="3300" />
-              <input type="text" id="tier0_rmb2" value="200" />
+    <!-- Draggable Split Resizer -->
+    <div id="splitResizer" class="split-resizer" title="左右拖动调节栏宽，双击恢复默认宽度"></div>
+
+    <!-- RIGHT: 3-Tier Control Sidebar -->
+    <aside id="toolbarPane" class="toolbar-pane">
+      <!-- Tier 1: Fixed Segmented 4-Tab Nav -->
+      <nav class="sidebar-tabs" role="tablist">
+        <button type="button" class="nav-tab active" data-tab="script" onclick="switchSidebarTab('script')">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>话术目标</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="accounts" onclick="switchSidebarTab('accounts')">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>账号切号</span>
+          <span id="tabAcctPill" class="tab-pill">0</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="assets" onclick="switchSidebarTab('assets')">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+          <span>昵称头像</span>
+          <span id="tabAssetDot" class="tab-alert-dot"></span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="logs" onclick="switchSidebarTab('logs')">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+          <span>日志设置</span>
+          <span id="tabLogDot" class="tab-alert-dot"></span>
+        </button>
+      </nav>
+
+      <!-- Tier 2: Tab Panels -->
+      <div class="tab-viewport" id="tabViewport">
+        <!-- TAB 1: Script & Target -->
+        <div id="pane-script" class="tab-panel active">
+          <!-- Target Group / Favorites -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+                发言目标
+              </span>
+              <span id="activeChatBadge" class="mini-badge" style="background:#f1f5f9;color:#475569;">当前：-</span>
             </div>
-            <div class="amount-tier-row">
-              <span>档位2</span>
-              <input type="text" id="tier1_recharge" value="16000" />
-              <input type="text" id="tier1_rmb1" value="2500" />
-              <input type="text" id="tier1_rmb2" value="160" />
+            <div class="mode-tabs">
+              <button type="button" id="tabGroupId" class="mode-tab active" onclick="setTargetMode('group_id')">
+                <strong>① 指定群号</strong>
+                <span>+ → 查找 → 查看/自动加群</span>
+              </button>
+              <button type="button" id="tabChatName" class="mode-tab" onclick="setTargetMode('chat_name')">
+                <strong>② 收藏夹 / 会话名</strong>
+                <span>默认“我的收藏”</span>
+              </button>
             </div>
-            <div class="amount-tier-row">
-              <span>档位3</span>
-              <input type="text" id="tier2_recharge" value="12000" />
-              <input type="text" id="tier2_rmb1" value="2000" />
-              <input type="text" id="tier2_rmb2" value="120" />
+            <div id="groupIdBox" class="field">
+              <input type="text" id="group_id" class="group-id-input" placeholder="输入目标群号，例如：1231231"
+                onkeydown="if(event.key==='Enter'){startBot();}" />
+            </div>
+            <div id="chatNameBox" class="field hidden">
+              <input type="text" id="target_chat" placeholder="我的收藏" />
             </div>
           </div>
-          <div class="hint" style="margin-top:4px;">自动识别文本中的「充值金额：...」与两行「人民币：...」，每次发送随机选 1 档联动替换。</div>
+
+          <!-- Custom Built-in Text & 3-Tier Random Amounts -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                自定义内置文本
+              </span>
+              <span class="mini-badge">自动采集昵称并粘贴发送</span>
+            </div>
+            <div class="field">
+              <textarea id="message_text" placeholder="推荐人：鱼&#10;新伙伴：杜&#10;充值金额：20000&#10;人民币：3300&#10;人民币：200"></textarea>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+                <input type="checkbox" id="auto_replace_referrer" checked />
+                自动把「推荐人：...」替换为当前账号昵称
+              </label>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <label class="check-item">
+                  <input type="checkbox" id="split_by_line" />
+                  按每行拆成多条发送
+                </label>
+                <span class="hint" style="margin:0;">变量：<code>{nick}</code> <code>{新人}</code> <code>{time}</code></span>
+              </div>
+            </div>
+            <div class="amount-tiers-box">
+              <div class="amount-tiers-head">
+                <label class="check-item" style="color:#b45309;font-weight:600;">
+                  <input type="checkbox" id="auto_random_amount" checked />
+                  充值金额 / 人民币三档随机发
+                </label>
+                <button class="btn btn-outline btn-xs" type="button" onclick="resetDefaultAmountTiers()">恢复默认</button>
+              </div>
+              <div class="amount-tier-header">
+                <span></span><span>充值金额</span><span>人民币①</span><span>人民币②</span>
+              </div>
+              <div class="amount-tier-grid">
+                <div class="amount-tier-row">
+                  <span>档位1</span>
+                  <input type="text" id="tier0_recharge" value="20000" />
+                  <input type="text" id="tier0_rmb1" value="3300" />
+                  <input type="text" id="tier0_rmb2" value="200" />
+                </div>
+                <div class="amount-tier-row">
+                  <span>档位2</span>
+                  <input type="text" id="tier1_recharge" value="16000" />
+                  <input type="text" id="tier1_rmb1" value="2500" />
+                  <input type="text" id="tier1_rmb2" value="160" />
+                </div>
+                <div class="amount-tier-row">
+                  <span>档位3</span>
+                  <input type="text" id="tier2_recharge" value="12000" />
+                  <input type="text" id="tier2_rmb1" value="2000" />
+                  <input type="text" id="tier2_rmb2" value="120" />
+                </div>
+              </div>
+              <div class="hint" style="margin-top:4px;">自动识别文本中的「充值金额：...」与两行「人民币：...」，每次随机选 1 档联动替换。</div>
+            </div>
+          </div>
+
+          <!-- Per-Account Send Mode -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="11" y1="2" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                单号发送策略
+              </span>
+            </div>
+            <div class="row-3">
+              <div>
+                <label class="field-label">单号发送模式</label>
+                <select id="send_mode">
+                  <option value="once">发一遍即切号</option>
+                  <option value="loop">顺序循环</option>
+                  <option value="random">随机循环</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">发消息最小(秒)</label>
+                <input type="number" id="interval_min" min="0.5" step="0.5" value="2" />
+              </div>
+              <div>
+                <label class="field-label">发消息最大(秒)</label>
+                <input type="number" id="interval_max" min="0.5" step="0.5" value="4" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Batch Accounts, Resume & Switch Delay -->
+        <div id="pane-accounts" class="tab-panel">
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                批量账号密码库
+              </span>
+              <span id="acctCountBadge" class="mini-badge">已识别 0 个账号</span>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <textarea id="accounts_text" oninput="updateAccountCount()"
+                placeholder="每行粘贴一个账号和密码，支持空格 / Tab / ---- / : / , 分隔&#10;例如：&#10;user001 123456&#10;user002----abcdef"></textarea>
+              <div class="acct-tools-row">
+                <button type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('accountTxtInput').click()" title="从本地 .txt 文件导入账号密码">导入 txt</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="dedupeAccountsText()" title="统一整理为空格分隔并去除重复账号">整理去重</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="exportFailedAccounts()" title="将本次运行失败的账号密码导出为 txt 并复制">导出失败号</button>
+                <button type="button" class="btn btn-outline btn-xs" style="color:#b91c1c;" onclick="removeFailedAccounts()" title="从账号库中一键移除本次运行失败的账号">剔除失败号</button>
+                <input id="accountTxtInput" type="file" accept=".txt,.csv,text/plain" class="hidden" onchange="importAccountsTxtFile(this.files)" />
+              </div>
+              <div class="hint">仅保存在本机 config.json，绝不上传网络。</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                断点续跑与切号间隔
+              </span>
+            </div>
+            <div class="resume-row">
+              <div class="resume-row-left">
+                <span>起始账号序号 #</span>
+                <input type="number" id="start_account_index" min="1" step="1" value="1" onchange="applyManualStartIndex()" title="下次点击开始时从第几个账号续跑（停止或崩溃后自动记住下一号）" />
+              </div>
+              <button type="button" class="btn btn-outline btn-xs" onclick="resetStartIndexToFirst()" title="把断点进度重置为第 1 个账号">回第 1 个</button>
+            </div>
+            <div class="row-2" style="align-items:end;margin-bottom:5px;">
+              <div>
+                <label class="field-label">切号随机间隔最小 (秒)</label>
+                <input type="number" id="account_switch_delay_min" min="0.5" step="1" value="180" />
+              </div>
+              <div>
+                <label class="field-label">切号随机间隔最大 (秒)</label>
+                <input type="number" id="account_switch_delay_max" min="0.5" step="1" value="600" />
+              </div>
+            </div>
+            <div class="hint" style="margin:0 0 6px;">默认 180~600 秒随机切号，等待时左屏自动降频节能防卡死。</div>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+                <input type="checkbox" id="loop_accounts" checked />
+                账号用完后自动循环重新开始（手动点击停止才停）
+              </label>
+              <label class="check-item">
+                <input type="checkbox" id="skip_on_error" checked />
+                单号出错跳过继续下个号
+              </label>
+              <label class="check-item">
+                <input type="checkbox" id="skip_failed_in_next_rounds" />
+                失败号不参与后续轮次循环
+              </label>
+            </div>
+          </div>
+
+          <div class="card card-grow">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
+                账号队列状态（千号窗口化渲染）
+              </span>
+              <button type="button" class="btn btn-outline btn-xs" onclick="focusCurrentQueueAccount()">定位当前</button>
+            </div>
+            <div class="queue-toolbar">
+              <div class="queue-filters">
+                <button type="button" class="qfilter-btn active" data-qf="all" onclick="setQueueFilter('all')">全部 <span id="qfAll">0</span></button>
+                <button type="button" class="qfilter-btn" data-qf="done" onclick="setQueueFilter('done')">成功 <span id="qfDone">0</span></button>
+                <button type="button" class="qfilter-btn" data-qf="error" onclick="setQueueFilter('error')">失败 <span id="qfError">0</span></button>
+                <button type="button" class="qfilter-btn" data-qf="pending" onclick="setQueueFilter('pending')">等待 <span id="qfPending">0</span></button>
+              </div>
+            </div>
+            <div id="acctQueue" class="acct-queue">
+              <span class="avatar-empty" style="padding:10px;text-align:center;">启动运行后在此实时查看账号进度（支持千号零卡顿翻页）</span>
+            </div>
+            <div class="queue-pager">
+              <span id="queueRangeText">共 0 个账号</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" id="btnQueuePrev" class="btn btn-outline btn-xs" onclick="stepQueuePage(-1)" disabled>上一页</button>
+                <button type="button" id="btnQueueNext" class="btn btn-outline btn-xs" onclick="stepQueuePage(1)" disabled>下一页</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Nickname Pools & Local Avatar Pool -->
+        <div id="pane-assets" class="tab-panel">
+          <!-- Referrer Nickname Pool -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>
+                推荐人昵称库（自动改昵称 · 循环）
+              </span>
+              <span id="nickCountBadge" class="mini-badge">共 0 个</span>
+            </div>
+            <div style="margin-bottom:6px;">
+              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+                <input type="checkbox" id="auto_change_nick" checked />
+                自动从推荐人昵称库改昵称（改完一轮自动从头循环）
+              </label>
+            </div>
+            <div class="nick-collect-row">
+              <select id="ref_nick_style" title="选择自动采集的中文名称类型">
+                <option value="mixed">混合（姓名+昵称）</option>
+                <option value="realname">真实中文姓名</option>
+                <option value="nickname">自然中文昵称</option>
+              </select>
+              <input type="number" id="ref_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
+              <button id="btnCollectRefNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('referrer')">自动采集</button>
+              <button id="btnCollectBothNicks" class="btn btn-outline btn-sm" type="button" onclick="collectChineseNicks('both')" title="一键同时为推荐人库与新人库各采集指定数量，确保两库零重复">双库各采</button>
+              <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('referrer')" title="清空推荐人昵称库">清空</button>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <textarea id="nick_pool_text" oninput="updateNickCount()"
+                placeholder="点「自动采集」生成 300 个不重复中文名字/昵称，也可手动每行粘贴"></textarea>
+              <div class="nick-footer-row">
+                <span class="hint">自动避开新人库零重复，改完一轮自动循环。</span>
+                <button class="btn btn-outline btn-xs" type="button" onclick="resetNickCycle('referrer')">从第1个开始</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Newbie Nickname Pool -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" style="color:#16a34a;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></svg>
+                新人昵称库（自动识别替换发言 · 循环）
+              </span>
+              <span id="newbieNickCountBadge" class="mini-badge">共 0 个</span>
+            </div>
+            <div style="margin-bottom:6px;">
+              <label class="check-item" style="color:#15803d;font-weight:600;">
+                <input type="checkbox" id="auto_replace_newbie" checked />
+                自动识别「新伙伴/新人：...」并调用新人库替换（用完循环）
+              </label>
+            </div>
+            <div class="nick-collect-row">
+              <select id="newbie_nick_style" title="选择自动采集的中文名称类型">
+                <option value="mixed">混合（姓名+昵称）</option>
+                <option value="realname">真实中文姓名</option>
+                <option value="nickname">自然中文昵称</option>
+              </select>
+              <input type="number" id="newbie_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
+              <button id="btnCollectNewbieNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('newbie')">自动采集</button>
+              <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('newbie')" title="清空新人昵称库">清空</button>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <textarea id="newbie_nick_pool_text" oninput="updateNewbieNickCount()"
+                placeholder="点「自动采集」生成 300 个不重复中文名字/昵称（绝不与推荐人重复）"></textarea>
+              <div class="nick-footer-row">
+                <span class="hint">自动识别 新伙伴：/新人：/新成员：/{新人} 替换发言。</span>
+                <button class="btn btn-outline btn-xs" type="button" onclick="resetNickCycle('newbie')">从第1个开始</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Local Avatar Pool -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                本地头像库（点击查看大图 · 悬浮可单删）
+              </span>
+              <span id="avatarCountBadge" class="mini-badge">可用 0 / 共 0 张</span>
+            </div>
+            <div class="avatar-top-row">
+              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+                <input type="checkbox" id="auto_change_avatar" checked />
+                按概率自动换头像（顺序不重复）
+              </label>
+              <label class="avatar-prob-box" title="每个账号进群前触发换头像的概率（默认 30%）">
+                <span>概率</span>
+                <input type="number" id="auto_avatar_prob" min="0" max="100" step="1" value="30" />
+                <span>%</span>
+              </label>
+            </div>
+            <div id="avatarExhaustedWarn" class="avatar-warn">
+              本地头像已全部使用完毕，软件会自动避开已用头像（不重复使用）；请点「导入文件夹」整目录导入新头像，或点「采集头像」手动采集！
+            </div>
+            <div class="avatar-ctrl-row">
+              <input type="text" id="avatar_keyword" placeholder="关键词或搜索链接，默认：头像" value="头像" />
+              <input type="number" id="avatar_fetch_count" min="1" max="100" value="20" title="每次手动采集数量" />
+              <button id="btnCollectAvatars" class="btn btn-primary btn-sm" onclick="collectAvatarsNow()">采集头像</button>
+            </div>
+            <div class="avatar-tools-row">
+              <button id="btnImportAvatarFolder" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('avatarFolderInput').click()" title="选择整个文件夹，自动导入文件夹内（含子文件夹）所有图片">导入文件夹</button>
+              <button id="btnImportAvatarFiles" class="btn btn-outline btn-xs" onclick="document.getElementById('avatarFileInput').click()" title="从电脑选择单张或多张图片导入">导入图片</button>
+              <button class="btn btn-outline btn-xs" onclick="openAvatarsDir()" title="打开程序同目录 avatars 文件夹">打开目录</button>
+              <button class="btn btn-outline btn-xs" onclick="refreshAvatarsNow()" title="重新扫描 avatars 文件夹">刷新</button>
+              <button class="btn btn-outline btn-xs" onclick="pruneUsedAvatarsNow()" title="删除已使用过的图片文件，保留防重复记录">清理已用</button>
+              <button class="btn btn-outline btn-xs" onclick="clearAvatarsNow()" title="清空 avatars 文件夹并重置使用记录">清空重置</button>
+              <input id="avatarFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'folder')" />
+              <input id="avatarFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'files')" />
+            </div>
+            <div id="avatarStrip" class="avatar-strip" title="支持直接将整个头像文件夹或图片拖放到此处导入">
+              <span class="avatar-empty">点「导入文件夹」一次导入整目录图片（也支持直接把文件夹拖到这里），或点「采集头像」手动采集。</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: Live Logs & Advanced Settings -->
+        <div id="pane-logs" class="tab-panel">
+          <div class="card card-grow">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+                实时运行日志（自动保留最新 400 条防内存泄漏）
+              </span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-outline btn-xs" onclick="copyAllLogs()">复制</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="clearLogs()">清空</button>
+              </div>
+            </div>
+            <div id="logBox" class="log-box"></div>
+          </div>
+
+          <div class="card">
+            <details class="adv-card" open>
+              <summary>高级与防卡死稳定设置</summary>
+              <div class="row-2" style="margin-bottom:6px;">
+                <div>
+                  <label class="field-label">每 N 号自动回收 Chrome（0=关闭）</label>
+                  <input type="number" id="browser_recycle_every" min="0" max="500" step="1" value="15" />
+                </div>
+                <div>
+                  <label class="field-label">循环单号上限条数（0=不限）</label>
+                  <input type="number" id="max_count" min="0" step="1" value="0" />
+                </div>
+              </div>
+              <div class="field">
+                <label class="field-label">目标登录网址</label>
+                <input type="text" id="url" placeholder="https://web.jasyqm.com/home" />
+              </div>
+              <div class="field">
+                <label class="field-label">自定义 Chrome / Edge 路径（留空自动检测）</label>
+                <input type="text" id="browser_path" placeholder="留空自动检测本机 Chrome / Edge" />
+              </div>
+              <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+                <label class="check-item" style="color:#1d4ed8;font-weight:600;"><input type="checkbox" id="auto_save_config" checked /> 修改配置 1.5 秒自动保存并热生效（运行中实时对下个号生效）</label>
+                <label class="check-item"><input type="checkbox" id="remember_login" /> 登录时勾选“记住登录状态”</label>
+                <label class="check-item"><input type="checkbox" id="force_relogin" /> 单账号模式下也强制重新登录</label>
+                <label class="check-item"><input type="checkbox" id="auto_start" /> 打开软件时自动开始批量运行</label>
+                <label class="check-item"><input type="checkbox" id="auto_check_update" /> 启动软件时自动检查在线更新</label>
+              </div>
+            </details>
+          </div>
         </div>
       </div>
 
-      <!-- 2. Target Group / Favorites -->
-      <div class="card">
-        <div class="card-title">
-          <span>🎯 发言目标</span>
-          <span id="activeChatBadge" class="mini-badge" style="background:#f1f5f9;color:#475569;">当前：-</span>
+      <!-- Tier 3: Permanent Sticky Bottom Action Dock -->
+      <div class="action-dock">
+        <div id="dockCountdown" class="dock-countdown">
+          <div class="dock-cd-top">
+            <span id="dockCdLabel" class="dock-cd-label">切号倒计时：剩余 0 秒</span>
+            <button type="button" id="btnSkipWait" class="btn btn-soft-primary btn-xs" onclick="skipSwitchWaitNow()">立即切下个号</button>
+          </div>
+          <div class="dock-cd-track"><div id="dockCdBar" class="dock-cd-bar"></div></div>
         </div>
-        <div class="mode-tabs">
-          <button type="button" id="tabGroupId" class="mode-tab active" onclick="setTargetMode('group_id')">
-            <strong>① 指定群号</strong>
-            <span>+ → 查找 → 查看/自动加群</span>
+
+        <div class="dock-actions">
+          <button id="btnStart" class="btn btn-primary btn-start" onclick="startBot()">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span id="btnStartLabel">开始自动运行</span>
           </button>
-          <button type="button" id="tabChatName" class="mode-tab" onclick="setTargetMode('chat_name')">
-            <strong>② 收藏夹 / 会话名</strong>
-            <span>默认“我的收藏”</span>
+          <button id="btnPauseResume" class="btn btn-warning" onclick="togglePauseResume()" disabled title="暂停或恢复当前批量任务">
+            <span id="btnPauseLabel">暂停</span>
           </button>
+          <button id="btnStop" class="btn btn-danger" onclick="stopBot()" disabled>停止</button>
+          <button id="btnSave" class="btn btn-outline" onclick="saveConfig(false)">保存</button>
         </div>
-        <div id="groupIdBox" class="field">
-          <input type="text" id="group_id" class="group-id-input" placeholder="输入目标群号，例如：1231231"
-            onkeydown="if(event.key==='Enter'){startBot();}" />
-        </div>
-        <div id="chatNameBox" class="field hidden">
-          <input type="text" id="target_chat" placeholder="我的收藏" />
-        </div>
-      </div>
 
-      <!-- 3. Batch Accounts & Auto-Switch -->
-      <div class="card">
-        <div class="card-title">
-          <span>👥 批量账号密码（自动轮切）</span>
-          <span id="acctCountBadge" class="mini-badge">已识别 0 个账号</span>
+        <div class="dock-save-wrap">
+          <span><span id="saveDot" class="save-dot"></span><span id="saveStateText">配置已同步到本地</span></span>
+          <span id="dockHintRight">每 15 号自动回收内核防卡死</span>
         </div>
-        <div class="field">
-          <textarea id="accounts_text" oninput="updateAccountCount()"
-            placeholder="每行粘贴一个账号和密码，支持空格 / Tab / ---- / : / , 分隔&#10;例如：&#10;user001 123456&#10;user002----abcdef&#10;发完内置文本后自动切换下一个账号"></textarea>
-          <div class="hint">仅保存在你本地 config.json，不会上传到网络。</div>
-        </div>
-        <div class="row-2" style="align-items:end;margin-bottom:6px;">
-          <div>
-            <label class="field-label">切号随机间隔最小 (秒)</label>
-            <input type="number" id="account_switch_delay_min" min="0.5" step="1" value="180" />
-          </div>
-          <div>
-            <label class="field-label">切号随机间隔最大 (秒)</label>
-            <input type="number" id="account_switch_delay_max" min="0.5" step="1" value="600" />
-          </div>
-        </div>
-        <div class="hint" style="margin:-2px 0 6px;">默认 180~600 秒（3~10 分钟）随机等待切号，可按需自定义调节。</div>
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-            <input type="checkbox" id="loop_accounts" checked />
-            账号用完后自动循环重新开始（手动点击停止才停）
-          </label>
-          <label class="check-item">
-            <input type="checkbox" id="skip_on_error" checked />
-            单号出错跳过继续下个号
-          </label>
-        </div>
-        <div id="acctQueue" class="acct-queue"></div>
-      </div>
-
-      <!-- 3.5. Referrer Nickname Pool (Auto-Rename & Auto-Cycle) -->
-      <div class="card">
-        <div class="card-title">
-          <span>🏷️ 推荐人昵称库（自动改昵称 · 循环）</span>
-          <span id="nickCountBadge" class="mini-badge">共 0 个</span>
-        </div>
-        <div style="margin-bottom:6px;">
-          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-            <input type="checkbox" id="auto_change_nick" checked />
-            自动从推荐人昵称库改昵称（改完一轮自动从头循环）
-          </label>
-        </div>
-        <div class="nick-collect-row">
-          <select id="ref_nick_style" title="选择自动采集的中文名称类型">
-            <option value="mixed">混合（姓名+昵称）</option>
-            <option value="realname">真实中文姓名</option>
-            <option value="nickname">自然中文昵称</option>
-          </select>
-          <input type="number" id="ref_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
-          <button id="btnCollectRefNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('referrer')">自动采集</button>
-          <button id="btnCollectBothNicks" class="btn btn-outline btn-sm" type="button" onclick="collectChineseNicks('both')" title="一键同时为推荐人库与新人库各采集指定数量，确保两库零重复">双库各采</button>
-          <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('referrer')" title="清空推荐人昵称库">清空</button>
-        </div>
-        <div class="field" style="margin-bottom:0;">
-          <textarea id="nick_pool_text" oninput="updateNickCount()"
-            placeholder="可点击上方「自动采集」一键生成 300 个不重复中文名字/昵称，也可手动每行粘贴一个，例如：&#10;林深&#10;阿鱼&#10;清风"></textarea>
-          <div class="nick-footer-row">
-            <span class="hint">自动避开新人昵称库不重复，改完一轮自动循环。</span>
-            <button class="btn btn-outline btn-sm" type="button" onclick="resetNickCycle('referrer')" title="将推荐人昵称库循环进度重置到第 1 个">从第1个开始</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 3.55. Newbie Nickname Pool (Auto-Recognize in Text, Replace & Auto-Cycle) -->
-      <div class="card">
-        <div class="card-title">
-          <span>🌱 新人昵称库（自动识别替换发言 · 循环）</span>
-          <span id="newbieNickCountBadge" class="mini-badge">共 0 个</span>
-        </div>
-        <div style="margin-bottom:6px;">
-          <label class="check-item" style="color:#15803d;font-weight:600;">
-            <input type="checkbox" id="auto_replace_newbie" checked />
-            发言时自动识别「新伙伴/新人：...」并调用新人昵称库替换（用完循环）
-          </label>
-        </div>
-        <div class="nick-collect-row">
-          <select id="newbie_nick_style" title="选择自动采集的中文名称类型">
-            <option value="mixed">混合（姓名+昵称）</option>
-            <option value="realname">真实中文姓名</option>
-            <option value="nickname">自然中文昵称</option>
-          </select>
-          <input type="number" id="newbie_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
-          <button id="btnCollectNewbieNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('newbie')">自动采集</button>
-          <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('newbie')" title="清空新人昵称库">清空</button>
-        </div>
-        <div class="field" style="margin-bottom:0;">
-          <textarea id="newbie_nick_pool_text" oninput="updateNewbieNickCount()"
-            placeholder="可点击上方「自动采集」一键生成 300 个不重复中文名字/昵称（绝不与推荐人重复），也可手动粘贴"></textarea>
-          <div class="nick-footer-row">
-            <span class="hint">自动识别 新伙伴：/新人：/新成员：/{新人} 替换发言，与推荐人零重复。</span>
-            <button class="btn btn-outline btn-sm" type="button" onclick="resetNickCycle('newbie')" title="将新人昵称库循环进度重置到第 1 个">从第1个开始</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 3.6. Local Avatar Pool (Probabilistic, Sequential, Non-Repeating) -->
-      <div class="card">
-        <div class="card-title">
-          <span>🖼️ 本地头像库（进群前自动换头像）</span>
-          <span id="avatarCountBadge" class="mini-badge">可用 0 / 共 0 张</span>
-        </div>
-        <div class="avatar-top-row">
-          <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-            <input type="checkbox" id="auto_change_avatar" checked />
-            按概率自动换头像（顺序不重复）
-          </label>
-          <label class="avatar-prob-box" title="每个账号进群前触发换头像的概率（默认 30%）">
-            <span>概率</span>
-            <input type="number" id="auto_avatar_prob" min="0" max="100" step="1" value="30" />
-            <span>%</span>
-          </label>
-        </div>
-        <div id="avatarExhaustedWarn" class="avatar-warn">
-          ⚠️ 本地头像已全部使用完毕，软件会自动避开已用头像（不重复使用）；请点「📁 导入文件夹」整目录导入新头像，或点「采集头像」手动采集！
-        </div>
-        <div class="avatar-ctrl-row">
-          <input type="text" id="avatar_keyword" placeholder="关键词或搜索链接，默认：头像" value="头像" />
-          <input type="number" id="avatar_fetch_count" min="1" max="100" value="20" title="每次手动采集数量" />
-          <button id="btnCollectAvatars" class="btn btn-primary btn-sm" onclick="collectAvatarsNow()">采集头像</button>
-        </div>
-        <div class="avatar-tools-row">
-          <button id="btnImportAvatarFolder" class="btn btn-outline btn-sm" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;font-weight:600;" onclick="document.getElementById('avatarFolderInput').click()" title="选择整个文件夹，自动导入文件夹内（含子文件夹）所有图片">📁 导入文件夹</button>
-          <button id="btnImportAvatarFiles" class="btn btn-outline btn-sm" onclick="document.getElementById('avatarFileInput').click()" title="从电脑选择单张或多张图片导入">导入图片</button>
-          <button class="btn btn-outline btn-sm" onclick="openAvatarsDir()" title="打开程序同目录 avatars 文件夹，可直接放入自定义头像图片">📂 打开目录</button>
-          <button class="btn btn-outline btn-sm" onclick="refreshAvatarsNow()" title="重新扫描 avatars 文件夹中最新放入的图片">↻ 刷新</button>
-          <button class="btn btn-outline btn-sm" onclick="pruneUsedAvatarsNow()" title="删除已使用过的图片文件，保留防重复记录">清理已用</button>
-          <button class="btn btn-outline btn-sm" onclick="clearAvatarsNow()" title="清空 avatars 文件夹并重置所有使用记录">清空重置</button>
-          <input id="avatarFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'folder')" />
-          <input id="avatarFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'files')" />
-        </div>
-        <div id="avatarStrip" class="avatar-strip" title="支持直接将整个头像文件夹或图片拖放到此处导入">
-          <span class="avatar-empty">点「📁 导入文件夹」一次导入整目录图片（也支持直接把文件夹拖到这里），或点击「采集头像」手动采集。</span>
-        </div>
-      </div>
-
-      <!-- 4. Run Controls -->
-      <div class="card">
-        <div class="row-3" style="margin-bottom:9px;">
-          <div>
-            <label class="field-label">单号发送模式</label>
-            <select id="send_mode">
-              <option value="once">发一遍即切号</option>
-              <option value="loop">顺序循环</option>
-              <option value="random">随机循环</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label">最小间隔(秒)</label>
-            <input type="number" id="interval_min" min="0.5" step="0.5" value="2" />
-          </div>
-          <div>
-            <label class="field-label">最大间隔(秒)</label>
-            <input type="number" id="interval_max" min="0.5" step="0.5" value="4" />
-          </div>
-        </div>
-        <div class="actions">
-          <button id="btnStart" class="btn btn-primary" onclick="startBot()">▶ 开始自动运行并轮切</button>
-          <button id="btnStop" class="btn btn-danger" onclick="stopBot()" disabled>■ 停止</button>
-          <button class="btn btn-outline" onclick="saveConfig()">保存</button>
-        </div>
-      </div>
-
-      <!-- 5. Real-time Logs -->
-      <div class="card">
-        <div class="card-title">
-          <span>📋 实时运行日志</span>
-          <button class="btn btn-outline btn-sm" onclick="clearLogs()">清空</button>
-        </div>
-        <div id="logBox" class="log-box"></div>
-      </div>
-
-      <!-- 6. Collapsible Advanced Settings -->
-      <div class="card">
-        <details class="adv-card">
-          <summary>⚙️ 高级设置（网址 / 浏览器路径 / 自动检查更新）</summary>
-          <div class="field">
-            <label class="field-label">目标登录网址</label>
-            <input type="text" id="url" placeholder="https://web.jasyqm.com/home" />
-          </div>
-          <div class="field">
-            <label class="field-label">自定义 Chrome / Edge 路径（可留空自动检测）</label>
-            <input type="text" id="browser_path" placeholder="留空自动检测本机 Chrome / Edge" />
-          </div>
-          <div class="field">
-            <label class="field-label">循环模式单号上限条数（0 = 不限）</label>
-            <input type="number" id="max_count" min="0" step="1" value="0" />
-          </div>
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-            <label class="check-item"><input type="checkbox" id="remember_login" /> 登录时勾选“记住登录状态”</label>
-            <label class="check-item"><input type="checkbox" id="force_relogin" /> 单账号模式下也强制重新登录</label>
-            <label class="check-item"><input type="checkbox" id="auto_start" /> 打开软件时自动开始批量运行</label>
-            <label class="check-item"><input type="checkbox" id="auto_check_update" /> 启动软件时自动检查在线更新</label>
-          </div>
-        </details>
       </div>
     </aside>
+  </div>
+
+  <!-- Avatar Lightbox Large Preview Modal -->
+  <div id="avatarLightboxModal" class="modal-backdrop" onclick="if(event.target===this) closeAvatarLightbox()">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h2>本地头像大图预览</h2>
+        <button class="modal-close" onclick="closeAvatarLightbox()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="lightbox-stage">
+          <img id="lightboxImg" class="lightbox-img" src="" alt="头像预览" />
+          <div class="lightbox-meta">
+            <div id="lightboxName" style="font-weight:700;color:#0f172a;">-</div>
+            <div id="lightboxInfo" style="margin-top:3px;color:#64748b;">-</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;">
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-outline btn-sm" onclick="stepAvatarLightbox(-1)">上一张</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="stepAvatarLightbox(1)">下一张</button>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="btnLightboxDelete" class="btn btn-danger btn-sm" onclick="deleteCurrentLightboxAvatar()">删除此头像</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="closeAvatarLightbox()">关闭</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Online Update Modal -->
@@ -1192,7 +1729,7 @@
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.0.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.1.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -1219,7 +1756,7 @@
       <div class="modal-foot">
         <button class="btn btn-outline btn-sm" onclick="checkUpdateNow()">重新检查</button>
         <button class="btn btn-outline btn-sm" onclick="closeUpdateModal()">稍后提醒</button>
-        <button id="btnApplyUpdate" class="btn btn-primary btn-sm" style="flex:0 0 auto;min-width:150px;" onclick="applyUpdateNow()" disabled>立即更新并自动重启</button>
+        <button id="btnApplyUpdate" class="btn btn-primary btn-sm" style="min-width:150px;" onclick="applyUpdateNow()" disabled>立即更新并自动重启</button>
       </div>
     </div>
   </div>
@@ -1258,7 +1795,7 @@
       <div class="modal-foot">
         <button class="btn btn-outline btn-sm" onclick="recheckEnvNow()">重新检测</button>
         <button class="btn btn-outline btn-sm" onclick="closeEnvModal()">关闭</button>
-        <button id="btnInstallChrome" class="btn btn-primary btn-sm" style="flex:0 0 auto;min-width:170px;" onclick="installPortableChromeNow()">自动下载便携版 Chrome 内核</button>
+        <button id="btnInstallChrome" class="btn btn-primary btn-sm" style="min-width:170px;" onclick="installPortableChromeNow()">自动下载便携版 Chrome 内核</button>
       </div>
     </div>
   </div>
@@ -1267,10 +1804,25 @@
 
   <script>
     let currentTargetMode = 'group_id';
-    let currentVersion = '1.0.0';
+    let currentSidebarTab = 'script';
+    let currentVersion = '1.1.0';
     let latestUpdateInfo = null;
     let isUpdating = false;
+    let isApplyingConfig = false;
+    let isBotPaused = false;
+    let isBotRunning = false;
     let toastTimer = null;
+
+    // In-memory account queue & windowed pagination (supports 1,000+ accounts with zero DOM lag)
+    let accountStatuses = [];
+    let currentQueueFilter = 'all';
+    let currentQueuePage = 0;
+    const QUEUE_PAGE_SIZE = 40;
+    let currentActiveAccountIndex = 0;
+
+    // Local avatar pool cache for lightbox preview & single deletion
+    let currentAvatarList = [];
+    let lightboxIdx = -1;
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -1280,31 +1832,339 @@
       toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
     }
 
+    function switchSidebarTab(tab) {
+      currentSidebarTab = tab;
+      document.querySelectorAll('.nav-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+      });
+      document.querySelectorAll('.tab-panel').forEach(p => {
+        p.classList.toggle('active', p.id === 'pane-' + tab);
+      });
+      if (tab === 'logs') {
+        document.getElementById('tabLogDot').classList.remove('show');
+        const box = document.getElementById('logBox');
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+      try { localStorage.setItem('autochat_active_tab', tab); } catch (e) {}
+    }
+
+    function initSplitResizer() {
+      const resizer = document.getElementById('splitResizer');
+      const pane = document.getElementById('toolbarPane');
+      if (!resizer || !pane) return;
+
+      try {
+        const saved = parseInt(localStorage.getItem('autochat_sidebar_w') || '', 10);
+        if (saved >= 360 && saved <= 660) {
+          pane.style.width = saved + 'px';
+        }
+      } catch (e) {}
+
+      let dragging = false;
+      resizer.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        dragging = true;
+        resizer.classList.add('dragging');
+        document.body.style.cursor = 'col-resize';
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (!dragging) return;
+        const winW = window.innerWidth;
+        const targetW = Math.max(360, Math.min(660, Math.min(winW - 380, winW - e.clientX)));
+        pane.style.width = targetW + 'px';
+      });
+      window.addEventListener('mouseup', () => {
+        if (!dragging) return;
+        dragging = false;
+        resizer.classList.remove('dragging');
+        document.body.style.cursor = '';
+        try { localStorage.setItem('autochat_sidebar_w', String(Math.round(pane.getBoundingClientRect().width))); } catch (e) {}
+        syncViewportSize();
+      });
+      resizer.addEventListener('dblclick', () => {
+        pane.style.width = '452px';
+        try { localStorage.setItem('autochat_sidebar_w', '452'); } catch (e) {}
+        syncViewportSize();
+      });
+    }
+
     function setTargetMode(mode) {
       currentTargetMode = mode === 'chat_name' ? 'chat_name' : 'group_id';
       document.getElementById('tabGroupId').classList.toggle('active', currentTargetMode === 'group_id');
       document.getElementById('tabChatName').classList.toggle('active', currentTargetMode === 'chat_name');
       document.getElementById('groupIdBox').classList.toggle('hidden', currentTargetMode !== 'group_id');
       document.getElementById('chatNameBox').classList.toggle('hidden', currentTargetMode !== 'chat_name');
+      if (!isApplyingConfig) scheduleAutoSave();
     }
 
-    function countParsedAccounts(raw) {
+    function parseAccountsLines(raw) {
       const lines = (raw || '').split(/\r?\n/);
-      let count = 0;
+      const out = [];
       for (const l of lines) {
         const s = l.trim();
         if (!s || s.startsWith('#') || s.startsWith('//')) continue;
         const parts = s.split(/----|--|\t|\||,|，|：|:|\s+/).filter(Boolean);
-        if (parts.length >= 2) count++;
+        if (parts.length >= 2) {
+          out.push({ account: parts[0], password: parts[1], raw: s });
+        }
       }
-      return count;
+      return out;
     }
 
     function updateAccountCount() {
-      const n = countParsedAccounts(document.getElementById('accounts_text').value);
+      const n = parseAccountsLines(document.getElementById('accounts_text').value).length;
       document.getElementById('acctCountBadge').textContent = '已识别 ' + n + ' 个账号';
+      document.getElementById('tabAcctPill').textContent = String(n);
     }
 
+    function importAccountsTxtFile(files) {
+      if (!files || !files.length) return;
+      const file = files[0];
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result || '').trim();
+        if (!text) {
+          showToast('所选文件内容为空');
+          return;
+        }
+        const el = document.getElementById('accounts_text');
+        const existing = el.value.trim();
+        el.value = existing ? (existing + '\n' + text) : text;
+        updateAccountCount();
+        const added = parseAccountsLines(text).length;
+        showToast('已导入 ' + added + ' 个账号（总计 ' + parseAccountsLines(el.value).length + ' 个）');
+        scheduleAutoSave(true);
+      };
+      reader.readAsText(file, 'utf-8');
+      document.getElementById('accountTxtInput').value = '';
+    }
+
+    function dedupeAccountsText() {
+      const el = document.getElementById('accounts_text');
+      const parsed = parseAccountsLines(el.value);
+      if (parsed.length === 0) {
+        showToast('账号库为空，无需整理');
+        return;
+      }
+      const seen = new Set();
+      const unique = [];
+      for (const item of parsed) {
+        const key = item.account.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        unique.push(item.account + ' ' + item.password);
+      }
+      const removed = parsed.length - unique.length;
+      el.value = unique.join('\n');
+      updateAccountCount();
+      showToast('整理完成：保留 ' + unique.length + ' 个唯一账号' + (removed > 0 ? '（去除重复 ' + removed + ' 个）' : ''));
+      scheduleAutoSave(true);
+    }
+
+    function getFailedAccountNamesSet() {
+      const s = new Set();
+      for (const it of accountStatuses) {
+        if (it && it.state === 'error' && it.account) s.add(it.account.toLowerCase());
+      }
+      return s;
+    }
+
+    function exportFailedAccounts() {
+      const failedSet = getFailedAccountNamesSet();
+      if (failedSet.size === 0) {
+        showToast('当前队列中没有失败账号');
+        return;
+      }
+      const parsed = parseAccountsLines(document.getElementById('accounts_text').value);
+      const mapCred = new Map();
+      for (const p of parsed) {
+        mapCred.set(p.account.toLowerCase(), p.account + ' ' + p.password);
+      }
+      const lines = [];
+      for (const it of accountStatuses) {
+        if (it && it.state === 'error') {
+          const cred = mapCred.get(it.account.toLowerCase()) || it.account;
+          lines.push(cred + (it.detail ? (' # ' + it.detail) : ''));
+        }
+      }
+      const content = lines.join('\n');
+      try { navigator.clipboard.writeText(content); } catch (e) {}
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      a.href = URL.createObjectURL(blob);
+      a.download = '失败账号_' + ts + '.txt';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      showToast('已导出并复制 ' + lines.length + ' 个失败账号');
+    }
+
+    function removeFailedAccounts() {
+      const failedSet = getFailedAccountNamesSet();
+      if (failedSet.size === 0) {
+        showToast('当前队列中没有失败账号可剔除');
+        return;
+      }
+      const el = document.getElementById('accounts_text');
+      const parsed = parseAccountsLines(el.value);
+      const kept = [];
+      let removed = 0;
+      for (const p of parsed) {
+        if (failedSet.has(p.account.toLowerCase())) {
+          removed++;
+        } else {
+          kept.push(p.account + ' ' + p.password);
+        }
+      }
+      el.value = kept.join('\n');
+      updateAccountCount();
+      showToast('已从账号库剔除 ' + removed + ' 个失败账号，剩余 ' + kept.length + ' 个');
+      scheduleAutoSave(true);
+    }
+
+    async function applyManualStartIndex() {
+      const inp = document.getElementById('start_account_index');
+      let v = parseInt(inp.value, 10);
+      if (!Number.isFinite(v) || v < 1) v = 1;
+      inp.value = v;
+      try {
+        const res = await fetch('/api/accounts/reset-progress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ start_index: v })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          showToast('断点起始序号已设为第 ' + data.start_account_index + ' 个账号');
+        }
+      } catch (e) {}
+    }
+
+    async function resetStartIndexToFirst() {
+      document.getElementById('start_account_index').value = 1;
+      await applyManualStartIndex();
+    }
+
+    // ---- Windowed Account Queue Renderer (handles 1,000+ accounts effortlessly) ----
+    function getFilteredAccountStatuses() {
+      if (currentQueueFilter === 'all') return accountStatuses;
+      return accountStatuses.filter(it => (it.state || 'pending') === currentQueueFilter);
+    }
+
+    function updateQueueFilterCounts() {
+      let done = 0, err = 0, pend = 0;
+      for (const it of accountStatuses) {
+        const st = it.state || 'pending';
+        if (st === 'done') done++;
+        else if (st === 'error') err++;
+        else if (st === 'pending') pend++;
+      }
+      document.getElementById('qfAll').textContent = String(accountStatuses.length);
+      document.getElementById('qfDone').textContent = String(done);
+      document.getElementById('qfError').textContent = String(err);
+      document.getElementById('qfPending').textContent = String(pend);
+    }
+
+    function setQueueFilter(f) {
+      currentQueueFilter = f;
+      currentQueuePage = 0;
+      document.querySelectorAll('.qfilter-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.qf === f);
+      });
+      renderAccountQueueWindow();
+    }
+
+    function stepQueuePage(delta) {
+      const filtered = getFilteredAccountStatuses();
+      const maxPage = Math.max(0, Math.ceil(filtered.length / QUEUE_PAGE_SIZE) - 1);
+      currentQueuePage = Math.max(0, Math.min(maxPage, currentQueuePage + delta));
+      renderAccountQueueWindow();
+    }
+
+    function focusCurrentQueueAccount() {
+      currentQueueFilter = 'all';
+      document.querySelectorAll('.qfilter-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.qf === 'all');
+      });
+      const targetIdx = Math.max(0, (currentActiveAccountIndex || 1) - 1);
+      currentQueuePage = Math.floor(targetIdx / QUEUE_PAGE_SIZE);
+      renderAccountQueueWindow();
+    }
+
+    function buildAccountRowElement(item) {
+      const row = document.createElement('div');
+      row.className = 'acct-row ' + (item.state || 'pending');
+      row.dataset.acctIdx = String(item.index);
+      const left = document.createElement('span');
+      left.className = 'acct-name';
+      const icon = item.state === 'done' ? '✓ ' : item.state === 'error' ? '✕ ' : item.state === 'running' ? '▶ ' : '• ';
+      const nickSuffix = item.nick && item.nick !== item.account ? ' (' + item.nick + ')' : '';
+      left.textContent = icon + item.index + '. ' + item.account + nickSuffix;
+      const right = document.createElement('span');
+      right.className = 'acct-detail';
+      right.title = item.detail || '';
+      right.textContent = item.detail || '';
+      row.appendChild(left);
+      row.appendChild(right);
+      return row;
+    }
+
+    function renderAccountQueueWindow() {
+      updateQueueFilterCounts();
+      const queueEl = document.getElementById('acctQueue');
+      const rangeEl = document.getElementById('queueRangeText');
+      const btnPrev = document.getElementById('btnQueuePrev');
+      const btnNext = document.getElementById('btnQueueNext');
+
+      const filtered = getFilteredAccountStatuses();
+      if (filtered.length === 0) {
+        queueEl.innerHTML = '';
+        const span = document.createElement('span');
+        span.className = 'avatar-empty';
+        span.style.padding = '10px';
+        span.style.textAlign = 'center';
+        span.textContent = accountStatuses.length === 0 ? '启动运行后在此实时查看账号进度（支持千号零卡顿翻页）' : '该筛选条件下暂无账号';
+        queueEl.appendChild(span);
+        rangeEl.textContent = '共 ' + accountStatuses.length + ' 个账号';
+        btnPrev.disabled = true;
+        btnNext.disabled = true;
+        return;
+      }
+
+      const maxPage = Math.max(0, Math.ceil(filtered.length / QUEUE_PAGE_SIZE) - 1);
+      if (currentQueuePage > maxPage) currentQueuePage = maxPage;
+      const start = currentQueuePage * QUEUE_PAGE_SIZE;
+      const end = Math.min(filtered.length, start + QUEUE_PAGE_SIZE);
+
+      const frag = document.createDocumentFragment();
+      for (let i = start; i < end; i++) {
+        frag.appendChild(buildAccountRowElement(filtered[i]));
+      }
+      queueEl.innerHTML = '';
+      queueEl.appendChild(frag);
+      rangeEl.textContent = '显示 ' + (start + 1) + '-' + end + ' / 共 ' + filtered.length + ' 条';
+      btnPrev.disabled = currentQueuePage <= 0;
+      btnNext.disabled = currentQueuePage >= maxPage;
+    }
+
+    function applyAccountDelta(item) {
+      if (!item || typeof item.index !== 'number' || item.index < 1) return;
+      const idx = item.index - 1;
+      if (idx >= accountStatuses.length) return;
+      accountStatuses[idx] = item;
+      updateQueueFilterCounts();
+
+      // In-place O(1) DOM patch if the row is currently visible in the window; zero full rebuilds!
+      const queueEl = document.getElementById('acctQueue');
+      const existing = queueEl.querySelector('.acct-row[data-acct-idx="' + item.index + '"]');
+      if (existing && (currentQueueFilter === 'all' || (item.state || 'pending') === currentQueueFilter)) {
+        existing.replaceWith(buildAccountRowElement(item));
+      } else if (currentQueueFilter !== 'all') {
+        renderAccountQueueWindow();
+      }
+    }
+
+    // ---- Nickname Pools ----
     let currentNickCursor = 0;
     let currentNewbieNickCursor = 0;
 
@@ -1386,16 +2246,18 @@
         });
         const data = await res.json();
         if (data.ok) {
+          isApplyingConfig = true;
           document.getElementById('nick_pool_text').value = data.nick_pool_text || '';
           document.getElementById('newbie_nick_pool_text').value = data.newbie_nick_pool_text || '';
+          isApplyingConfig = false;
           if (typeof data.nick_cursor === 'number') currentNickCursor = data.nick_cursor;
           if (typeof data.newbie_nick_cursor === 'number') currentNewbieNickCursor = data.newbie_nick_cursor;
           updateNickCount();
           updateNewbieNickCount();
           if (target === 'referrer') {
-            showToast('推荐人库已采集 ' + data.added_referrer + ' 个中文名字/昵称（与新人库零重复，共 ' + data.referrer_count + ' 个）');
+            showToast('推荐人库已采集 ' + data.added_referrer + ' 个中文名字/昵称（两库零重复，共 ' + data.referrer_count + ' 个）');
           } else if (target === 'newbie') {
-            showToast('新人库已采集 ' + data.added_newbie + ' 个中文名字/昵称（与推荐人库零重复，共 ' + data.newbie_count + ' 个）');
+            showToast('新人库已采集 ' + data.added_newbie + ' 个中文名字/昵称（两库零重复，共 ' + data.newbie_count + ' 个）');
           } else {
             showToast('双库采集完成：推荐人 ' + data.referrer_count + ' 个、新人 ' + data.newbie_count + ' 个（两库零重复）');
           }
@@ -1419,10 +2281,11 @@
         currentNickCursor = 0;
         updateNickCount();
       }
-      await saveConfig();
+      await saveConfig(true);
       await resetNickCycle(target);
     }
 
+    // ---- Local Avatar Pool, Lightbox Preview & Single Deletion ----
     function renderAvatarPool(poolOrItems) {
       let list = [];
       let total = 0;
@@ -1440,23 +2303,29 @@
         exhausted = total > 0 && unused === 0;
       }
 
+      currentAvatarList = list;
+
       const badge = document.getElementById('avatarCountBadge');
       const warn = document.getElementById('avatarExhaustedWarn');
+      const assetDot = document.getElementById('tabAssetDot');
       if (exhausted) {
-        badge.textContent = '可用 0 / 共 ' + total + ' 张 · 请手动采集';
+        badge.textContent = '可用 0 / 共 ' + total + ' 张 · 请补充';
         badge.style.background = '#fef2f2';
         badge.style.color = '#b91c1c';
         warn.classList.add('show');
+        if (assetDot) assetDot.classList.add('show');
       } else if (total > 0) {
         badge.textContent = '可用 ' + unused + ' / 共 ' + total + ' 张';
         badge.style.background = '#eff6ff';
         badge.style.color = '#1d4ed8';
         warn.classList.remove('show');
+        if (assetDot) assetDot.classList.remove('show');
       } else {
         badge.textContent = '可用 0 / 共 0 张';
         badge.style.background = '#f1f5f9';
         badge.style.color = '#475569';
         warn.classList.remove('show');
+        if (assetDot) assetDot.classList.remove('show');
       }
 
       const strip = document.getElementById('avatarStrip');
@@ -1464,38 +2333,120 @@
       if (list.length === 0) {
         const span = document.createElement('span');
         span.className = 'avatar-empty';
-        span.textContent = '暂无本地头像，点「📁 导入文件夹」整目录导入（或直接拖入文件夹），也可点「采集头像」手动采集。';
+        span.textContent = '暂无本地头像，点「导入文件夹」整目录导入（或直接拖入文件夹），也可点「采集头像」手动采集。';
         strip.appendChild(span);
+        closeAvatarLightbox();
         return;
       }
-      // Show unused avatars first in the preview strip? Keep exact sequential order so user sees folder order + used tags.
-      const previewMax = Math.min(list.length, 30);
+
+      const previewMax = Math.min(list.length, 36);
+      const frag = document.createDocumentFragment();
       for (let i = 0; i < previewMax; i++) {
         const item = list[i];
         const wrap = document.createElement('div');
         wrap.className = 'avatar-item' + (item.used ? ' used' : '');
+
         const img = document.createElement('img');
         img.className = 'avatar-thumb';
         img.src = item.url;
         img.alt = item.name;
-        img.title = item.name + (item.used ? '（已使用，将自动跳过）' : '（未使用，待顺序调取）');
+        img.title = item.name + (item.used ? '（已使用 · 点击查看大图）' : '（未使用 · 点击查看大图）');
         img.loading = 'lazy';
+        img.onclick = () => openAvatarLightbox(i);
         wrap.appendChild(img);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'avatar-del-btn';
+        delBtn.title = '删除这张头像';
+        delBtn.textContent = '×';
+        delBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          deleteSingleAvatar(item.name);
+        };
+        wrap.appendChild(delBtn);
+
         if (item.used) {
           const tag = document.createElement('span');
           tag.className = 'avatar-used-tag';
           tag.textContent = '已用';
           wrap.appendChild(tag);
         }
-        strip.appendChild(wrap);
+        frag.appendChild(wrap);
       }
       if (list.length > previewMax) {
         const more = document.createElement('span');
         more.className = 'avatar-empty';
         more.style.whiteSpace = 'nowrap';
         more.textContent = '+' + (list.length - previewMax) + ' 张';
-        strip.appendChild(more);
+        frag.appendChild(more);
       }
+      strip.appendChild(frag);
+
+      // Keep lightbox synchronized if open
+      if (lightboxIdx >= 0) {
+        if (currentAvatarList.length === 0) {
+          closeAvatarLightbox();
+        } else {
+          if (lightboxIdx >= currentAvatarList.length) lightboxIdx = currentAvatarList.length - 1;
+          renderAvatarLightbox();
+        }
+      }
+    }
+
+    function openAvatarLightbox(idx) {
+      if (!currentAvatarList.length) return;
+      lightboxIdx = Math.max(0, Math.min(currentAvatarList.length - 1, idx));
+      renderAvatarLightbox();
+      document.getElementById('avatarLightboxModal').classList.add('show');
+    }
+
+    function closeAvatarLightbox() {
+      lightboxIdx = -1;
+      const m = document.getElementById('avatarLightboxModal');
+      if (m) m.classList.remove('show');
+    }
+
+    function stepAvatarLightbox(delta) {
+      if (!currentAvatarList.length) return;
+      lightboxIdx = (lightboxIdx + delta + currentAvatarList.length) % currentAvatarList.length;
+      renderAvatarLightbox();
+    }
+
+    function renderAvatarLightbox() {
+      const item = currentAvatarList[lightboxIdx];
+      if (!item) return;
+      document.getElementById('lightboxImg').src = item.url;
+      document.getElementById('lightboxName').textContent = item.name;
+      const kb = item.size ? (Math.max(1, Math.round(item.size / 1024)) + ' KB') : '-';
+      const st = item.used ? '已使用（自动避开）' : '未使用（待顺序调取）';
+      document.getElementById('lightboxInfo').textContent = '第 ' + (lightboxIdx + 1) + ' / ' + currentAvatarList.length + ' 张 · ' + kb + ' · ' + st;
+    }
+
+    async function deleteSingleAvatar(name) {
+      if (!name) return;
+      try {
+        const res = await fetch('/api/avatars/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          if (data.pool || data.items) renderAvatarPool(data.pool || data.items);
+          showToast('已删除头像：' + name);
+        } else {
+          showToast('删除失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('删除失败：' + e.message);
+      }
+    }
+
+    async function deleteCurrentLightboxAvatar() {
+      const item = currentAvatarList[lightboxIdx];
+      if (!item) return;
+      await deleteSingleAvatar(item.name);
     }
 
     async function refreshAvatarsNow(silent) {
@@ -1557,7 +2508,6 @@
     }
 
     let avatarImporting = false;
-
     function isSupportedAvatarFile(file) {
       if (!file) return false;
       const name = (file.name || '').toLowerCase();
@@ -1565,7 +2515,6 @@
       const mime = (file.type || '').toLowerCase();
       return /^image\/(jpeg|jpg|png|gif|webp|bmp)$/.test(mime);
     }
-
     function getAvatarRelPath(file) {
       return (file && (file.webkitRelativePath || file._relPath || file.name)) || '';
     }
@@ -1584,9 +2533,7 @@
       let folderName = explicitFolderName || '';
       if (!folderName && mode === 'folder') {
         const samplePath = getAvatarRelPath(imageFiles[0] || allFiles[0]);
-        if (samplePath && samplePath.includes('/')) {
-          folderName = samplePath.split('/')[0];
-        }
+        if (samplePath && samplePath.includes('/')) folderName = samplePath.split('/')[0];
       }
 
       if (imageFiles.length === 0) {
@@ -1600,7 +2547,6 @@
 
       imageFiles.sort((a, b) => getAvatarRelPath(a).localeCompare(getAvatarRelPath(b), undefined, { numeric: true, sensitivity: 'base' }));
 
-      // Split large folders into smooth batches (max 20 files / ~15MB per request)
       const MAX_FILES_PER_BATCH = 20;
       const MAX_BYTES_PER_BATCH = 15 * 1024 * 1024;
       const batches = [];
@@ -1621,35 +2567,26 @@
       const btnFolder = document.getElementById('btnImportAvatarFolder');
       const btnFiles = document.getElementById('btnImportAvatarFiles');
       const activeBtn = mode === 'folder' ? btnFolder : btnFiles;
-      const origFolderLabel = btnFolder ? btnFolder.textContent : '📁 导入文件夹';
+      const origFolderLabel = btnFolder ? btnFolder.textContent : '导入文件夹';
       const origFilesLabel = btnFiles ? btnFiles.textContent : '导入图片';
 
       avatarImporting = true;
       if (btnFolder) btnFolder.disabled = true;
       if (btnFiles) btnFiles.disabled = true;
 
-      let totalAdded = 0;
-      let totalDup = 0;
-      let totalUsed = 0;
-      let totalInvalid = 0;
-      let processed = 0;
-      let lastPool = null;
-      let lastErr = '';
+      let totalAdded = 0, totalDup = 0, totalUsed = 0, totalInvalid = 0, processed = 0;
+      let lastPool = null, lastErr = '';
 
       try {
         for (let bi = 0; bi < batches.length; bi++) {
           const batch = batches[bi];
-          if (activeBtn) {
-            activeBtn.textContent = '导入中 ' + processed + '/' + imageFiles.length + '...';
-          }
+          if (activeBtn) activeBtn.textContent = '导入中 ' + processed + '/' + imageFiles.length + '...';
           const fd = new FormData();
           fd.append('source', mode === 'folder' ? 'folder' : 'files');
           if (folderName) fd.append('folder_name', folderName);
           fd.append('batch_index', String(bi + 1));
           fd.append('batch_total', String(batches.length));
-          for (const f of batch) {
-            fd.append('files', f, f.name);
-          }
+          for (const f of batch) fd.append('files', f, f.name);
           const res = await fetch('/api/avatars/upload', { method: 'POST', body: fd });
           const data = await res.json();
           if (data.pool || data.items) {
@@ -1686,14 +2623,8 @@
         showToast('导入失败：' + e.message);
       } finally {
         avatarImporting = false;
-        if (btnFolder) {
-          btnFolder.disabled = false;
-          btnFolder.textContent = origFolderLabel;
-        }
-        if (btnFiles) {
-          btnFiles.disabled = false;
-          btnFiles.textContent = origFilesLabel;
-        }
+        if (btnFolder) { btnFolder.disabled = false; btnFolder.textContent = origFolderLabel; }
+        if (btnFiles) { btnFiles.disabled = false; btnFiles.textContent = origFilesLabel; }
         document.getElementById('avatarFolderInput').value = '';
         document.getElementById('avatarFileInput').value = '';
       }
@@ -1714,9 +2645,7 @@
       if (entry.isFile) {
         return new Promise((resolve) => {
           entry.file((f) => {
-            try {
-              Object.defineProperty(f, '_relPath', { value: prefix + f.name });
-            } catch (_) {}
+            try { Object.defineProperty(f, '_relPath', { value: prefix + f.name }); } catch (_) {}
             resolve([f]);
           }, () => resolve([]));
         });
@@ -1815,6 +2744,7 @@
       }
     }
 
+    // ---- Config Collect, Apply & 1.5s Auto-Save Hot-Reload ----
     const DEFAULT_AMOUNT_TIERS = [
       { recharge: '20000', rmb1: '3300', rmb2: '200' },
       { recharge: '16000', rmb1: '2500', rmb2: '160' },
@@ -1827,9 +2757,7 @@
         const recharge = (document.getElementById('tier' + i + '_recharge').value || '').trim();
         const rmb1 = (document.getElementById('tier' + i + '_rmb1').value || '').trim();
         const rmb2 = (document.getElementById('tier' + i + '_rmb2').value || '').trim();
-        if (recharge || rmb1 || rmb2) {
-          tiers.push({ recharge, rmb1, rmb2 });
-        }
+        if (recharge || rmb1 || rmb2) tiers.push({ recharge, rmb1, rmb2 });
       }
       return tiers.length > 0 ? tiers : DEFAULT_AMOUNT_TIERS;
     }
@@ -1848,11 +2776,16 @@
       applyAmountTiers(DEFAULT_AMOUNT_TIERS);
       document.getElementById('auto_random_amount').checked = true;
       showToast('已恢复默认三档（20000 / 16000 / 12000）');
+      scheduleAutoSave(true);
     }
 
     function collectConfig() {
       const parsedProb = parseInt(document.getElementById('auto_avatar_prob').value, 10);
       const avatarProb = Number.isFinite(parsedProb) ? Math.max(0, Math.min(100, parsedProb)) : 30;
+      const parsedRecycle = parseInt(document.getElementById('browser_recycle_every').value, 10);
+      const recycleEvery = Number.isFinite(parsedRecycle) ? Math.max(0, Math.min(500, parsedRecycle)) : 15;
+      const parsedStart = parseInt(document.getElementById('start_account_index').value, 10);
+      const startIdx = Number.isFinite(parsedStart) && parsedStart >= 1 ? parsedStart : 1;
       return {
         url: document.getElementById('url').value.trim(),
         accounts_text: document.getElementById('accounts_text').value,
@@ -1881,6 +2814,10 @@
         account_switch_delay_max: parseFloat(document.getElementById('account_switch_delay_max').value) || 600,
         loop_accounts: document.getElementById('loop_accounts').checked,
         skip_on_error: document.getElementById('skip_on_error').checked,
+        skip_failed_in_next_rounds: document.getElementById('skip_failed_in_next_rounds').checked,
+        start_account_index: startIdx,
+        browser_recycle_every: recycleEvery,
+        auto_save_config: document.getElementById('auto_save_config').checked,
         force_relogin: document.getElementById('force_relogin').checked,
         remember_login: document.getElementById('remember_login').checked,
         auto_start: document.getElementById('auto_start').checked,
@@ -1889,86 +2826,183 @@
       };
     }
 
-    function applyConfig(cfg) {
-      document.getElementById('url').value = cfg.url || 'https://web.jasyqm.com/home';
-      document.getElementById('accounts_text').value = cfg.accounts_text || '';
-      document.getElementById('group_id').value = cfg.group_id || '';
-      document.getElementById('target_chat').value = cfg.target_chat || '我的收藏';
-      document.getElementById('browser_path').value = cfg.browser_path || '';
-      document.getElementById('message_text').value = cfg.message_text || (cfg.messages || []).join('\n');
-      document.getElementById('auto_replace_referrer').checked = cfg.auto_replace_referrer !== false;
-      document.getElementById('auto_random_amount').checked = cfg.auto_random_amount !== false;
-      applyAmountTiers(cfg.amount_tiers);
-      document.getElementById('auto_change_avatar').checked = cfg.auto_change_avatar !== false;
-      document.getElementById('auto_avatar_prob').value = (typeof cfg.auto_avatar_prob === 'number') ? cfg.auto_avatar_prob : 30;
-      document.getElementById('avatar_keyword').value = cfg.avatar_keyword || '头像';
-      document.getElementById('avatar_fetch_count').value = cfg.avatar_fetch_count || 20;
-      document.getElementById('auto_change_nick').checked = cfg.auto_change_nick !== false;
-      document.getElementById('nick_pool_text').value = cfg.nick_pool_text || '';
-      document.getElementById('auto_replace_newbie').checked = cfg.auto_replace_newbie !== false;
-      document.getElementById('newbie_nick_pool_text').value = cfg.newbie_nick_pool_text || '';
-      currentNickCursor = typeof cfg.nick_cursor === 'number' ? cfg.nick_cursor : 0;
-      currentNewbieNickCursor = typeof cfg.newbie_nick_cursor === 'number' ? cfg.newbie_nick_cursor : 0;
-      document.getElementById('split_by_line').checked = !!cfg.split_by_line;
-      document.getElementById('send_mode').value = cfg.send_mode || 'once';
-      document.getElementById('interval_min').value = cfg.interval_min ?? 2;
-      document.getElementById('interval_max').value = cfg.interval_max ?? 4;
-      document.getElementById('max_count').value = cfg.max_count ?? 0;
-      document.getElementById('account_switch_delay_min').value = cfg.account_switch_delay_min ?? 180;
-      document.getElementById('account_switch_delay_max').value = cfg.account_switch_delay_max ?? 600;
-      document.getElementById('loop_accounts').checked = cfg.loop_accounts !== false;
-      document.getElementById('skip_on_error').checked = cfg.skip_on_error !== false;
-      document.getElementById('force_relogin').checked = !!cfg.force_relogin;
-      document.getElementById('remember_login').checked = cfg.remember_login !== false;
-      document.getElementById('auto_start').checked = !!cfg.auto_start;
-      document.getElementById('auto_check_update').checked = cfg.auto_check_update !== false;
-      document.getElementById('update_url').value = cfg.update_url || '';
-      setTargetMode(cfg.target_mode || 'group_id');
-      updateAccountCount();
-      updateNickCount();
-      updateNewbieNickCount();
+    function updateDockRecycleHint(n) {
+      const el = document.getElementById('dockHintRight');
+      if (!el) return;
+      el.textContent = n > 0 ? ('每 ' + n + ' 号自动回收内核防卡死') : '已关闭定时回收内核';
     }
 
-    function applyStatus(st) {
-      const pill = document.getElementById('statusPill');
-      pill.className = 'pill ' + (st.state || 'idle');
-      document.getElementById('statusText').textContent = st.state_text || '就绪';
-      document.getElementById('sentCount').textContent = st.sent_count || 0;
-      const acctRatio = (st.account_index || 0) + '/' + (st.account_total || 0);
-      document.getElementById('acctProgress').textContent = (st.round && st.round > 1) ? ('第' + st.round + '轮 ' + acctRatio) : acctRatio;
-      document.getElementById('activeChatBadge').textContent = '当前：' + (st.active_chat || '-');
-
-      const running = st.state === 'running' || st.state === 'waiting_verify' || st.state === 'stopping';
-      document.getElementById('btnStart').disabled = running || isUpdating;
-      document.getElementById('btnStop').disabled = !running;
-
-      const queueEl = document.getElementById('acctQueue');
-      const list = st.account_statuses || [];
-      if (list.length > 0) {
-        queueEl.classList.add('show');
-        queueEl.innerHTML = '';
-        for (const item of list) {
-          const row = document.createElement('div');
-          row.className = 'acct-row ' + (item.state || 'pending');
-          const left = document.createElement('span');
-          left.className = 'acct-name';
-          const icon = item.state === 'done' ? '✅ ' : item.state === 'error' ? '❌ ' : item.state === 'running' ? '▶ ' : '⏳ ';
-          const nickSuffix = item.nick && item.nick !== item.account ? ' (' + item.nick + ')' : '';
-          left.textContent = icon + item.index + '. ' + item.account + nickSuffix;
-          const right = document.createElement('span');
-          right.className = 'acct-detail';
-          right.title = item.detail || '';
-          right.textContent = item.detail || '';
-          row.appendChild(left);
-          row.appendChild(right);
-          queueEl.appendChild(row);
-        }
-      } else {
-        queueEl.classList.remove('show');
+    function applyConfig(cfg) {
+      isApplyingConfig = true;
+      try {
+        document.getElementById('url').value = cfg.url || 'https://web.jasyqm.com/home';
+        document.getElementById('accounts_text').value = cfg.accounts_text || '';
+        document.getElementById('group_id').value = cfg.group_id || '';
+        document.getElementById('target_chat').value = cfg.target_chat || '我的收藏';
+        document.getElementById('browser_path').value = cfg.browser_path || '';
+        document.getElementById('message_text').value = cfg.message_text || (cfg.messages || []).join('\n');
+        document.getElementById('auto_replace_referrer').checked = cfg.auto_replace_referrer !== false;
+        document.getElementById('auto_random_amount').checked = cfg.auto_random_amount !== false;
+        applyAmountTiers(cfg.amount_tiers);
+        document.getElementById('auto_change_avatar').checked = cfg.auto_change_avatar !== false;
+        document.getElementById('auto_avatar_prob').value = (typeof cfg.auto_avatar_prob === 'number') ? cfg.auto_avatar_prob : 30;
+        document.getElementById('avatar_keyword').value = cfg.avatar_keyword || '头像';
+        document.getElementById('avatar_fetch_count').value = cfg.avatar_fetch_count || 20;
+        document.getElementById('auto_change_nick').checked = cfg.auto_change_nick !== false;
+        document.getElementById('nick_pool_text').value = cfg.nick_pool_text || '';
+        document.getElementById('auto_replace_newbie').checked = cfg.auto_replace_newbie !== false;
+        document.getElementById('newbie_nick_pool_text').value = cfg.newbie_nick_pool_text || '';
+        currentNickCursor = typeof cfg.nick_cursor === 'number' ? cfg.nick_cursor : 0;
+        currentNewbieNickCursor = typeof cfg.newbie_nick_cursor === 'number' ? cfg.newbie_nick_cursor : 0;
+        document.getElementById('split_by_line').checked = !!cfg.split_by_line;
+        document.getElementById('send_mode').value = cfg.send_mode || 'once';
+        document.getElementById('interval_min').value = cfg.interval_min ?? 2;
+        document.getElementById('interval_max').value = cfg.interval_max ?? 4;
+        document.getElementById('max_count').value = cfg.max_count ?? 0;
+        document.getElementById('account_switch_delay_min').value = cfg.account_switch_delay_min ?? 180;
+        document.getElementById('account_switch_delay_max').value = cfg.account_switch_delay_max ?? 600;
+        document.getElementById('loop_accounts').checked = cfg.loop_accounts !== false;
+        document.getElementById('skip_on_error').checked = cfg.skip_on_error !== false;
+        document.getElementById('skip_failed_in_next_rounds').checked = !!cfg.skip_failed_in_next_rounds;
+        document.getElementById('start_account_index').value = cfg.start_account_index >= 1 ? cfg.start_account_index : 1;
+        const rec = typeof cfg.browser_recycle_every === 'number' ? cfg.browser_recycle_every : 15;
+        document.getElementById('browser_recycle_every').value = rec;
+        updateDockRecycleHint(rec);
+        document.getElementById('auto_save_config').checked = cfg.auto_save_config !== false;
+        document.getElementById('force_relogin').checked = !!cfg.force_relogin;
+        document.getElementById('remember_login').checked = cfg.remember_login !== false;
+        document.getElementById('auto_start').checked = !!cfg.auto_start;
+        document.getElementById('auto_check_update').checked = cfg.auto_check_update !== false;
+        document.getElementById('update_url').value = cfg.update_url || '';
+        setTargetMode(cfg.target_mode || 'group_id');
+        updateAccountCount();
+        updateNickCount();
+        updateNewbieNickCount();
+      } finally {
+        isApplyingConfig = false;
       }
     }
 
+    let autoSaveTimer = null;
+    function setSaveIndicator(state, text) {
+      const dot = document.getElementById('saveDot');
+      const label = document.getElementById('saveStateText');
+      if (!dot || !label) return;
+      dot.className = 'save-dot' + (state === 'dirty' ? ' dirty' : state === 'saving' ? ' saving' : '');
+      label.textContent = text;
+    }
+
+    function scheduleAutoSave(immediate = false) {
+      if (isApplyingConfig) return;
+      const autoOn = document.getElementById('auto_save_config') ? document.getElementById('auto_save_config').checked : true;
+      updateDockRecycleHint(parseInt(document.getElementById('browser_recycle_every').value, 10) || 0);
+      if (!autoOn) {
+        setSaveIndicator('dirty', '有未保存修改（请点保存）');
+        return;
+      }
+      setSaveIndicator('saving', '修改检测中，即将自动保存...');
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = setTimeout(() => {
+        saveConfig(true);
+      }, immediate ? 250 : 1500);
+    }
+
+    function initAutoSaveListeners() {
+      const vp = document.getElementById('tabViewport');
+      if (!vp) return;
+      const ignoreIds = new Set(['ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count', 'start_account_index', 'avatarFolderInput', 'avatarFileInput', 'accountTxtInput']);
+      const handler = (e) => {
+        if (isApplyingConfig) return;
+        const t = e.target;
+        if (!t || !t.id || ignoreIds.has(t.id)) return;
+        scheduleAutoSave(false);
+      };
+      vp.addEventListener('input', handler);
+      vp.addEventListener('change', handler);
+    }
+
+    // ---- Lightweight Status Meta & Full Status Rendering ----
+    function formatDurShort(sec) {
+      sec = Math.max(0, Math.round(sec || 0));
+      if (sec < 60) return sec + '秒';
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return s === 0 ? (m + '分 (' + sec + '秒)') : (m + '分' + s + '秒 (' + sec + '秒)');
+    }
+
+    function applyStatusMeta(st) {
+      if (!st) return;
+      const pill = document.getElementById('statusPill');
+      pill.className = 'pill ' + (st.state || 'idle');
+      const txt = st.state_text || '就绪';
+      document.getElementById('statusText').textContent = txt;
+      pill.title = txt;
+
+      document.getElementById('sentCount').textContent = st.sent_count || 0;
+      document.getElementById('okCount').textContent = st.success_count || 0;
+      document.getElementById('failCount').textContent = st.fail_count || 0;
+      const acctRatio = (st.account_index || 0) + '/' + (st.account_total || 0);
+      document.getElementById('acctProgress').textContent = (st.round && st.round > 1) ? ('R' + st.round + ' ' + acctRatio) : acctRatio;
+      document.getElementById('activeChatBadge').textContent = '当前：' + (st.active_chat || '-');
+      currentActiveAccountIndex = st.account_index || 0;
+
+      if (typeof st.start_account_index === 'number' && st.start_account_index >= 1) {
+        const startInp = document.getElementById('start_account_index');
+        if (startInp && document.activeElement !== startInp) {
+          startInp.value = st.start_account_index;
+        }
+      }
+
+      isBotPaused = !!st.paused || st.state === 'paused';
+      isBotRunning = st.state === 'running' || st.state === 'waiting_verify' || st.state === 'stopping' || isBotPaused;
+
+      document.getElementById('btnStart').disabled = isBotRunning || isUpdating;
+      document.getElementById('btnStop').disabled = !isBotRunning;
+
+      const pauseBtn = document.getElementById('btnPauseResume');
+      const pauseLabel = document.getElementById('btnPauseLabel');
+      pauseBtn.disabled = !isBotRunning || st.state === 'stopping';
+      if (isBotPaused) {
+        pauseBtn.className = 'btn btn-success';
+        pauseLabel.textContent = '继续';
+      } else {
+        pauseBtn.className = 'btn btn-warning';
+        pauseLabel.textContent = '暂停';
+      }
+
+      // Dynamic Sticky Countdown Bar
+      const cdBox = document.getElementById('dockCountdown');
+      if (st.waiting_switch && st.wait_total_sec > 0) {
+        cdBox.classList.add('show');
+        const remain = Math.max(0, st.wait_remain_sec || 0);
+        const total = Math.max(1, st.wait_total_sec || 1);
+        const pct = Math.max(0, Math.min(100, Math.round(((total - remain) / total) * 100)));
+        document.getElementById('dockCdBar').style.width = pct + '%';
+        const nextSuffix = st.wait_next_account ? (' → ' + st.wait_next_account) : '';
+        document.getElementById('dockCdLabel').textContent = (isBotPaused ? '已暂停 · 剩余 ' : '切号等待：剩余 ') + formatDurShort(remain) + nextSuffix;
+      } else {
+        cdBox.classList.remove('show');
+      }
+    }
+
+    function applyStatus(st) {
+      if (!st) return;
+      applyStatusMeta(st);
+      if (Array.isArray(st.account_statuses)) {
+        accountStatuses = st.account_statuses.slice();
+        if (currentActiveAccountIndex > 0) {
+          currentQueuePage = Math.floor(Math.max(0, currentActiveAccountIndex - 1) / QUEUE_PAGE_SIZE);
+        } else {
+          currentQueuePage = 0;
+        }
+        renderAccountQueueWindow();
+      }
+    }
+
+    // ---- Bounded Log Renderer (max 400 DOM rows — zero memory leak) ----
+    const MAX_LOG_DOM_ROWS = 400;
     function appendLog(entry) {
+      if (!entry) return;
       const box = document.getElementById('logBox');
       const div = document.createElement('div');
       div.className = 'log-line log-' + (entry.level || 'info');
@@ -1978,10 +3012,29 @@
       div.appendChild(timeSpan);
       div.appendChild(document.createTextNode(entry.message));
       box.appendChild(div);
-      box.scrollTop = box.scrollHeight;
+      while (box.childElementCount > MAX_LOG_DOM_ROWS) {
+        box.removeChild(box.firstChild);
+      }
+      if (currentSidebarTab === 'logs') {
+        box.scrollTop = box.scrollHeight;
+      } else if (entry.level === 'error') {
+        document.getElementById('tabLogDot').classList.add('show');
+      }
     }
 
-    // ---- Live Visual Chrome Browser WebSocket Stream + Interactive Input ----
+    function copyAllLogs() {
+      const box = document.getElementById('logBox');
+      const txt = box ? box.innerText : '';
+      if (!txt) {
+        showToast('暂无日志可复制');
+        return;
+      }
+      navigator.clipboard.writeText(txt).then(() => {
+        showToast('已复制当前运行日志到剪贴板');
+      }).catch(() => showToast('复制失败，请手动选中复制'));
+    }
+
+    // ---- Live Visual Chrome Browser WebSocket Stream + Frame Decode Backpressure ----
     let browserWS = null;
     const canvas = document.getElementById('browserCanvas');
     const ctx2d = canvas.getContext('2d');
@@ -1994,6 +3047,32 @@
     let viewW = 960, viewH = 740;
     let resizeTimer = null;
     let mouseButtonsMask = 0;
+
+    let decodingFrame = false;
+    let queuedFrameBlob = null;
+
+    async function drainFrameQueue() {
+      if (decodingFrame) return;
+      decodingFrame = true;
+      try {
+        while (queuedFrameBlob) {
+          const blob = queuedFrameBlob;
+          queuedFrameBlob = null;
+          const bmp = await createImageBitmap(blob);
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+          }
+          ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+          bmp.close();
+          loadingEl.classList.add('hidden');
+        }
+      } catch (e) {
+      } finally {
+        decodingFrame = false;
+        if (queuedFrameBlob) drainFrameQueue();
+      }
+    }
 
     function showBrowserLoading(message, isError) {
       loadingEl.classList.remove('hidden');
@@ -2041,31 +3120,22 @@
         syncViewportSize();
       };
 
-      ws.onmessage = async (ev) => {
+      ws.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
           try {
             const m = JSON.parse(ev.data);
             if (m.type === 'url' && m.url) {
               const bar = document.getElementById('chromeUrlBar');
-              if (document.activeElement !== bar) {
-                bar.value = m.url;
-              }
+              if (document.activeElement !== bar) bar.value = m.url;
             } else if (m.type === 'error' && m.message) {
               showBrowserLoading(m.message, true);
             }
           } catch (e) {}
           return;
         }
-        try {
-          const bmp = await createImageBitmap(ev.data);
-          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-            canvas.width = bmp.width;
-            canvas.height = bmp.height;
-          }
-          ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-          bmp.close();
-          loadingEl.classList.add('hidden');
-        } catch (e) {}
+        // Single-slot latest-frame backpressure: never stack concurrent createImageBitmap decodes.
+        queuedFrameBlob = ev.data;
+        drainFrameQueue();
       };
 
       ws.onclose = () => {
@@ -2137,7 +3207,7 @@
     let lastMoveSent = 0;
     canvas.addEventListener('mousemove', (e) => {
       const now = performance.now();
-      if (now - lastMoveSent < 22) return;
+      if (now - lastMoveSent < 28) return;
       lastMoveSent = now;
       const pt = mapCanvasCoords(e);
       sendBrowserCmd({
@@ -2194,9 +3264,7 @@
     });
 
     imeProxy.addEventListener('compositionend', (e) => {
-      if (e.data) {
-        sendBrowserCmd({ type: 'insert_text', text: e.data });
-      }
+      if (e.data) sendBrowserCmd({ type: 'insert_text', text: e.data });
       imeProxy.value = '';
     });
 
@@ -2205,12 +3273,8 @@
       resizeTimer = setTimeout(syncViewportSize, 220);
     }).observe(stage);
 
-    function browserNav(action) {
-      sendBrowserCmd({ type: action });
-    }
-    function browserGo(url) {
-      sendBrowserCmd({ type: 'navigate', url });
-    }
+    function browserNav(action) { sendBrowserCmd({ type: action }); }
+    function browserGo(url) { sendBrowserCmd({ type: 'navigate', url }); }
     async function restartBrowser() {
       showBrowserLoading('正在重启左侧可视化 Chrome 浏览器...', false);
       try {
@@ -2255,9 +3319,7 @@
         checkBtn.classList.add('has-update');
         document.getElementById('bannerVersion').textContent = 'v' + info.latest_version;
         document.getElementById('updateBanner').classList.add('show');
-        if (autoPopup) {
-          document.getElementById('updateModal').classList.add('show');
-        }
+        if (autoPopup) document.getElementById('updateModal').classList.add('show');
       } else {
         newVerEl.className = 'ver-pill';
         msgEl.textContent = '当前已是最新版本（v' + currentVersion + '），无需更新。';
@@ -2299,19 +3361,14 @@
 
     function openUpdateModal(triggerCheck) {
       document.getElementById('updateModal').classList.add('show');
-      if (triggerCheck || !latestUpdateInfo) {
-        checkUpdateNow();
-      } else {
-        renderUpdateInfo(latestUpdateInfo, false);
-      }
+      if (triggerCheck || !latestUpdateInfo) checkUpdateNow();
+      else renderUpdateInfo(latestUpdateInfo, false);
     }
     function closeUpdateModal() {
       if (isUpdating) return;
       document.getElementById('updateModal').classList.remove('show');
     }
-    function dismissBanner() {
-      document.getElementById('updateBanner').classList.remove('show');
-    }
+    function dismissBanner() { document.getElementById('updateBanner').classList.remove('show'); }
 
     async function checkUpdateNow() {
       document.getElementById('modalNewVer').textContent = '检测中...';
@@ -2387,7 +3444,7 @@
       pathBox.textContent = lines.join('\n');
 
       if (env.ready && env.has_google_chrome) {
-        btn.textContent = env.has_portable_chrome && env.active_engine.includes('便携') ? '✓ 便携 Chrome 内核' : '✓ Chrome 内核就绪';
+        btn.textContent = env.has_portable_chrome && env.active_engine.includes('便携') ? '便携 Chrome 内核' : 'Chrome 内核就绪';
         btn.style.color = '#15803d';
         btn.style.borderColor = '#86efac';
         btn.style.background = '#f0fdf4';
@@ -2398,7 +3455,7 @@
           installBtn.textContent = env.has_portable_chrome ? '重新下载便携版 Chrome 内核' : '下载内置便携版 Chrome 内核';
         }
       } else if (env.ready) {
-        btn.textContent = '⚡ ' + (env.active_engine || 'Edge 内核');
+        btn.textContent = env.active_engine || 'Edge 内核';
         btn.style.color = '#1d4ed8';
         btn.style.borderColor = '#93c5fd';
         btn.style.background = '#eff6ff';
@@ -2409,7 +3466,7 @@
           installBtn.textContent = '自动下载便携版 Chrome 内核';
         }
       } else {
-        btn.textContent = '⚠ 缺少 Chrome 内核';
+        btn.textContent = '缺少 Chrome 内核';
         btn.style.color = '#b91c1c';
         btn.style.borderColor = '#fca5a5';
         btn.style.background = '#fef2f2';
@@ -2419,9 +3476,7 @@
           installBtn.disabled = false;
           installBtn.textContent = '立即自动下载便携版 Chrome 内核';
         }
-        if (autoPopup) {
-          document.getElementById('envModal').classList.add('show');
-        }
+        if (autoPopup) document.getElementById('envModal').classList.add('show');
       }
     }
 
@@ -2445,7 +3500,7 @@
         isInstallingChrome = false;
         installBtn.disabled = false;
         installBtn.textContent = '重新下载便携版 Chrome 内核';
-        showToast('🎉 便携版谷歌 Chrome 内核安装完成，正在启动浏览器！');
+        showToast('便携版谷歌 Chrome 内核安装完成，正在启动浏览器！');
         showBrowserLoading('便携版谷歌 Chrome 内核已就绪，正在打开网页...', false);
         recheckEnvNow();
       } else if (prog.stage === 'error') {
@@ -2458,25 +3513,17 @@
 
     function openEnvModal(refresh) {
       document.getElementById('envModal').classList.add('show');
-      if (refresh || !latestEnvStatus) {
-        recheckEnvNow();
-      } else {
-        renderEnvStatus(latestEnvStatus, false);
-      }
+      if (refresh || !latestEnvStatus) recheckEnvNow();
+      else renderEnvStatus(latestEnvStatus, false);
     }
-
-    function closeEnvModal() {
-      document.getElementById('envModal').classList.remove('show');
-    }
+    function closeEnvModal() { document.getElementById('envModal').classList.remove('show'); }
 
     async function recheckEnvNow() {
       try {
         const res = await fetch('/api/env/check', { cache: 'no-store' });
         const data = await res.json();
         if (data.env) renderEnvStatus(data.env, false);
-        if (data.progress && data.progress.stage && data.progress.stage !== 'idle') {
-          handleEnvProgress(data.progress);
-        }
+        if (data.progress && data.progress.stage && data.progress.stage !== 'idle') handleEnvProgress(data.progress);
       } catch (e) {
         showToast('环境检测失败：' + e.message);
       }
@@ -2507,20 +3554,20 @@
       }
     }
 
+    // ---- Main State, Save & Bot Controls ----
     async function loadState(attempt = 1) {
       try {
         const res = await fetch('/api/state', { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.0.0';
+        currentVersion = data.version || '1.1.0';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
+        document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
         applyConfig(data.config);
         applyStatus(data.status);
         renderAvatarPool(data.avatar_pool || data.avatars || []);
-        if (data.env_status) {
-          renderEnvStatus(data.env_status, data.env_status.needs_install);
-        }
+        if (data.env_status) renderEnvStatus(data.env_status, data.env_status.needs_install);
         if (data.env_progress && data.env_progress.stage && data.env_progress.stage !== 'idle') {
           handleEnvProgress(data.env_progress);
           if (data.env_progress.stage === 'resolving' || data.env_progress.stage === 'downloading' || data.env_progress.stage === 'extracting') {
@@ -2530,15 +3577,9 @@
         const box = document.getElementById('logBox');
         box.innerHTML = '';
         (data.logs || []).forEach(appendLog);
-        if (data.update_info && data.update_info.has_update) {
-          renderUpdateInfo(data.update_info, true);
-        }
-        if (data.update_progress && data.update_progress.stage && data.update_progress.stage !== 'idle') {
-          handleUpdateProgress(data.update_progress);
-        }
-        if (data.just_updated) {
-          showToast('🎉 软件已自动更新并重启至 v' + currentVersion + '！');
-        }
+        if (data.update_info && data.update_info.has_update) renderUpdateInfo(data.update_info, true);
+        if (data.update_progress && data.update_progress.stage && data.update_progress.stage !== 'idle') handleUpdateProgress(data.update_progress);
+        if (data.just_updated) showToast('软件已自动更新并重启至 v' + currentVersion + '！');
       } catch (e) {
         if (attempt < 5 && !isClosing && !isUpdating) {
           setTimeout(() => loadState(attempt + 1), 500);
@@ -2557,23 +3598,42 @@
       }
     }
 
-    async function saveConfig() {
-      const cfg = collectConfig();
-      const res = await fetch('/api/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cfg)
-      });
-      const data = await res.json();
-      if (data.ok) {
-        applyConfig(data.config);
-        showToast('配置已保存到本地 config.json');
-      } else {
-        showToast('保存失败：' + (data.error || '未知错误'));
+    async function saveConfig(isAuto = false) {
+      clearTimeout(autoSaveTimer);
+      setSaveIndicator('saving', isAuto ? '正在自动保存...' : '正在保存...');
+      try {
+        const cfg = collectConfig();
+        const url = isAuto ? '/api/config?auto=1' : '/api/config';
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cfg)
+        });
+        const data = await res.json();
+        if (data.ok) {
+          if (!isAuto && data.config) {
+            applyConfig(data.config);
+          }
+          const t = new Date().toTimeString().slice(0, 8);
+          if (data.hot_reloaded) {
+            setSaveIndicator('ok', (isAuto ? '已自动保存热生效 ' : '已保存热生效 ') + t);
+            if (!isAuto) showToast('配置已保存并热生效（下一个账号立即使用新配置）');
+          } else {
+            setSaveIndicator('ok', (isAuto ? '已自动保存 ' : '已保存 ') + t);
+            if (!isAuto) showToast('配置已保存到本地 config.json');
+          }
+        } else {
+          setSaveIndicator('dirty', '保存失败');
+          if (!isAuto) showToast('保存失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        setSaveIndicator('dirty', '保存异常');
+        if (!isAuto) showToast('保存失败：' + e.message);
       }
     }
 
     async function startBot() {
+      clearTimeout(autoSaveTimer);
       const cfg = collectConfig();
       const res = await fetch('/api/start', {
         method: 'POST',
@@ -2584,7 +3644,33 @@
       if (!data.ok) {
         showToast(data.error || '启动失败');
       } else {
+        setSaveIndicator('ok', '配置已同步并启动');
         showToast('已开始批量自动运行');
+      }
+    }
+
+    async function togglePauseResume() {
+      const endpoint = isBotPaused ? '/api/resume' : '/api/pause';
+      try {
+        const res = await fetch(endpoint, { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          showToast(isBotPaused ? '已恢复运行' : '任务已暂停，可随时点击「继续」恢复');
+        }
+      } catch (e) {
+        showToast('操作失败：' + e.message);
+      }
+    }
+
+    async function skipSwitchWaitNow() {
+      try {
+        const res = await fetch('/api/skip-wait', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          showToast('已跳过本次倒计时，立即切换下一个账号');
+        }
+      } catch (e) {
+        showToast('跳过失败：' + e.message);
       }
     }
 
@@ -2617,6 +3703,12 @@
           const msg = JSON.parse(e.data);
           if (msg.type === 'log') appendLog(msg.data);
           else if (msg.type === 'status') applyStatus(msg.data);
+          else if (msg.type === 'status_meta') applyStatusMeta(msg.data);
+          else if (msg.type === 'account_update') applyAccountDelta(msg.data);
+          else if (msg.type === 'progress_update' && msg.data && typeof msg.data.start_account_index === 'number') {
+            const startInp = document.getElementById('start_account_index');
+            if (startInp && document.activeElement !== startInp) startInp.value = msg.data.start_account_index;
+          }
           else if (msg.type === 'clear_logs') document.getElementById('logBox').innerHTML = '';
           else if (msg.type === 'avatars_update') renderAvatarPool(msg.data);
           else if (msg.type === 'cursors_update' && msg.data) {
@@ -2648,13 +3740,21 @@
     window.addEventListener('pagehide', notifyWindowClosing);
 
     setInterval(() => {
-      if (!isClosing) {
-        fetch('/api/ping', { method: 'POST' }).catch(() => {});
-      }
+      if (!isClosing) fetch('/api/ping', { method: 'POST' }).catch(() => {});
     }, 2500);
 
-    // Launch state fetch, SSE stream, and visual Chrome WebSocket in parallel so none blocks the others.
+    // Restore last visited sidebar tab if available
+    try {
+      const lastTab = localStorage.getItem('autochat_active_tab');
+      if (lastTab && ['script', 'accounts', 'assets', 'logs'].includes(lastTab)) {
+        switchSidebarTab(lastTab);
+      }
+    } catch (e) {}
+
+    // Launch everything in parallel so none blocks another.
+    initSplitResizer();
     initAvatarDropZone();
+    initAutoSaveListeners();
     loadState();
     connectSSE();
     connectBrowserWS();

@@ -274,6 +274,22 @@ func ClearUsedAvatarFiles(appDir string, usedHashes []string) (int, error) {
 	return removed, nil
 }
 
+// DeleteAvatarFile safely deletes one avatar image file by basename inside <appDir>/avatars.
+func DeleteAvatarFile(appDir, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || !isAvatarExt(name) {
+		return errors.New("无效的头像文件名")
+	}
+	target := filepath.Join(AvatarsDir(appDir), name)
+	if err := os.Remove(target); err != nil {
+		if os.IsNotExist(err) {
+			return errors.New("头像文件不存在或已被删除")
+		}
+		return err
+	}
+	return nil
+}
+
 // AvatarSaveStatus indicates whether an imported avatar was saved as new, skipped as duplicate, or skipped as already used.
 type AvatarSaveStatus int
 

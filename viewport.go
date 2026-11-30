@@ -24,26 +24,33 @@ type wsClient struct {
 // ViewportBridge streams live JPEG frames from Chrome via CDP Page.startScreencast
 // over a local WebSocket and forwards mouse, wheel, keyboard, and resize events back to Chrome.
 type ViewportBridge struct {
-	mu         sync.Mutex
-	clients    map[*wsClient]struct{}
-	lastFrame  []byte
-	lastError  string
-	currentURL string
-	viewWidth  int64
-	viewHeight int64
-	streaming  bool
-	browserCtx context.Context
-	ackCh      chan int64
-	ackStop    chan struct{}
-	bot        *Bot
+	mu               sync.Mutex
+	clients          map[*wsClient]struct{}
+	lastFrame        []byte
+	lastError        string
+	currentURL       string
+	viewWidth        int64
+	viewHeight       int64
+	streaming        bool
+	idleMode         bool
+	lastUserInteract time.Time
+	snapshotInterval time.Duration
+	browserCtx       context.Context
+	ackNotify        chan struct{}
+	pendingAckID     int64
+	hasPendingAck    bool
+	ackStop          chan struct{}
+	ackSender        func(ctx context.Context, sid int64) // optional test hook
+	bot              *Bot
 }
 
 func NewViewportBridge(bot *Bot) *ViewportBridge {
 	return &ViewportBridge{
-		clients:    make(map[*wsClient]struct{}),
-		viewWidth:  960,
-		viewHeight: 740,
-		bot:        bot,
+		clients:          make(map[*wsClient]struct{}),
+		viewWidth:        960,
+		viewHeight:       740,
+		snapshotInterval: 2500 * time.Millisecond,
+		bot:              bot,
 	}
 }
 
@@ -66,23 +73,77 @@ func (v *ViewportBridge) BroadcastError(msg string) {
 	v.broadcastMeta(map[string]any{"type": "error", "message": msg})
 }
 
+// SetIdleMode toggles smart low-power mode during long account-switch countdowns:
+// when idle is true (and user is not actively interacting with the left Chrome pane),
+// high-frequency Screencast pauses and refreshes every ~2.5s via lightweight snapshots;
+// when idle becomes false (or user interacts), smooth live Screencast resumes immediately.
+func (v *ViewportBridge) SetIdleMode(idle bool) {
+	v.mu.Lock()
+	v.idleMode = idle
+	bctx := v.browserCtx
+	hasClients := len(v.clients) > 0
+	streaming := v.streaming
+	recentInteract := !v.lastUserInteract.IsZero() && time.Since(v.lastUserInteract) < 8*time.Second
+	w, h := v.viewWidth, v.viewHeight
+	v.mu.Unlock()
+
+	if bctx == nil || !hasClients {
+		return
+	}
+	if idle {
+		if streaming && !recentInteract {
+			go func() {
+				v.PushSnapshotFrame(bctx)
+				v.stopScreencast(bctx)
+			}()
+		}
+	} else {
+		if !streaming {
+			go func() {
+				v.startScreencast(bctx, w, h)
+				v.PushSnapshotFrame(bctx)
+			}()
+		}
+	}
+}
+
+func (v *ViewportBridge) touchUserActivity() {
+	v.mu.Lock()
+	v.lastUserInteract = time.Now()
+	bctx := v.browserCtx
+	needWake := v.idleMode && !v.streaming && bctx != nil && len(v.clients) > 0
+	w, h := v.viewWidth, v.viewHeight
+	v.mu.Unlock()
+
+	if needWake {
+		go v.startScreencast(bctx, w, h)
+	}
+}
+
 // AttachBrowser binds a freshly launched Chrome context to the live viewport bridge.
 func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 	v.mu.Lock()
 	if v.ackStop != nil {
 		close(v.ackStop)
 	}
-	ackCh := make(chan int64, 16)
+	ackNotify := make(chan struct{}, 1)
 	ackStop := make(chan struct{})
 	v.browserCtx = browserCtx
-	v.ackCh = ackCh
+	v.ackNotify = ackNotify
+	v.pendingAckID = 0
+	v.hasPendingAck = false
 	v.ackStop = ackStop
 	v.streaming = false
 	v.lastError = ""
 	w, h := v.viewWidth, v.viewHeight
+	snapEvery := v.snapshotInterval
+	if snapEvery <= 0 {
+		snapEvery = 2500 * time.Millisecond
+	}
 	v.mu.Unlock()
 
-	// Dedicated goroutine to send Page.screencastFrameAck without blocking the CDP listener
+	// Dedicated goroutine to send Page.screencastFrameAck using a latest-SessionID overwrite slot
+	// so heavy frame bursts NEVER drop the latest Ack and deadlock Chrome's Screencast pipeline.
 	go func() {
 		for {
 			select {
@@ -90,15 +151,64 @@ func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 				return
 			case <-browserCtx.Done():
 				return
-			case sid := <-ackCh:
-				ctx, cancel := context.WithTimeout(browserCtx, 2*time.Second)
-				_ = chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
-					_, err := cdp.Call(ctx, t, page.ScreencastFrameAck, page.ScreencastFrameAckParams{
-						SessionID: sid,
-					})
-					return err
-				}))
-				cancel()
+			case <-ackNotify:
+				for {
+					v.mu.Lock()
+					if !v.hasPendingAck {
+						v.mu.Unlock()
+						break
+					}
+					sid := v.pendingAckID
+					v.hasPendingAck = false
+					sender := v.ackSender
+					v.mu.Unlock()
+
+					if sender != nil {
+						sender(browserCtx, sid)
+					} else {
+						ctx, cancel := context.WithTimeout(browserCtx, 2*time.Second)
+						_ = chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+							_, err := cdp.Call(ctx, t, page.ScreencastFrameAck, page.ScreencastFrameAckParams{
+								SessionID: sid,
+							})
+							return err
+						}))
+						cancel()
+					}
+				}
+			}
+		}
+	}()
+
+	// Adaptive idle refresh goroutine: pushes a lightweight snapshot every ~2.5s while in switch countdown
+	// so incoming group messages remain visible at a fraction of full Screencast CPU/RAM usage.
+	go func() {
+		ticker := time.NewTicker(snapEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ackStop:
+				return
+			case <-browserCtx.Done():
+				return
+			case <-ticker.C:
+				v.mu.Lock()
+				sameCtx := v.browserCtx == browserCtx
+				idle := v.idleMode
+				hasClients := len(v.clients) > 0
+				streaming := v.streaming
+				recentInteract := !v.lastUserInteract.IsZero() && time.Since(v.lastUserInteract) < 8*time.Second
+				v.mu.Unlock()
+				if !sameCtx || !idle || !hasClients {
+					continue
+				}
+				if recentInteract {
+					continue
+				}
+				if streaming {
+					v.stopScreencast(browserCtx)
+				}
+				v.PushSnapshotFrame(browserCtx)
 			}
 		}
 	}()
@@ -109,12 +219,17 @@ func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 		v.mu.Lock()
 		hasClients := len(v.clients) > 0
 		curW, curH := v.viewWidth, v.viewHeight
+		idle := v.idleMode
 		v.mu.Unlock()
 		if curW != w || curH != h {
 			v.applyViewportSize(browserCtx, curW, curH)
 		}
 		if hasClients {
-			v.startScreencast(browserCtx, curW, curH)
+			if idle {
+				v.PushSnapshotFrame(browserCtx)
+			} else {
+				v.startScreencast(browserCtx, curW, curH)
+			}
 		}
 	}()
 }
@@ -126,6 +241,8 @@ func (v *ViewportBridge) DetachBrowser() {
 		v.ackStop = nil
 	}
 	v.browserCtx = nil
+	v.ackNotify = nil
+	v.hasPendingAck = false
 	v.streaming = false
 	v.mu.Unlock()
 }
@@ -171,12 +288,14 @@ func (v *ViewportBridge) HandleCDPEvent(ev any) {
 			return
 		}
 		v.mu.Lock()
-		ackCh := v.ackCh
+		v.pendingAckID = e.SessionID
+		v.hasPendingAck = true
+		notify := v.ackNotify
 		v.mu.Unlock()
 
-		if ackCh != nil {
+		if notify != nil {
 			select {
-			case ackCh <- e.SessionID:
+			case notify <- struct{}{}:
 			default:
 			}
 		}
@@ -195,7 +314,7 @@ func (v *ViewportBridge) PushSnapshotFrame(browserCtx context.Context) {
 	if browserCtx == nil {
 		return
 	}
-	q := int64(84)
+	q := int64(78)
 	fast := true
 	ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
 	defer cancel()
@@ -279,7 +398,7 @@ func (v *ViewportBridge) startScreencast(browserCtx context.Context, w, h int64)
 	v.streaming = true
 	v.mu.Unlock()
 
-	q := int64(86)
+	q := int64(78)
 	sendLast := true
 	ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
 	defer cancel()
@@ -290,7 +409,7 @@ func (v *ViewportBridge) startScreencast(browserCtx context.Context, w, h int64)
 			Quality:       &q,
 			MaxWidth:      w,
 			MaxHeight:     h,
-			EveryNthFrame: 1,
+			EveryNthFrame: 2,
 			SendLastFrame: &sendLast,
 		})
 		return err
@@ -336,7 +455,8 @@ func (v *ViewportBridge) ServeWS(w http.ResponseWriter, r *http.Request, onConne
 	lastFrame := v.lastFrame
 	lastErr := v.lastError
 	curURL := v.currentURL
-	needStart := !v.streaming && bctx != nil
+	idle := v.idleMode
+	needStart := !v.streaming && !idle && bctx != nil
 	vw, vh := v.viewWidth, v.viewHeight
 	v.mu.Unlock()
 
@@ -374,6 +494,8 @@ func (v *ViewportBridge) ServeWS(w http.ResponseWriter, r *http.Request, onConne
 				v.PushSnapshotFrame(bctx)
 			}
 		}()
+	} else if idle && bctx != nil && len(lastFrame) == 0 {
+		go v.PushSnapshotFrame(bctx)
 	}
 
 	done := make(chan struct{})
@@ -462,11 +584,14 @@ func (v *ViewportBridge) handleClientCommand(data []byte) {
 		changed := v.viewWidth != w || v.viewHeight != h
 		v.viewWidth, v.viewHeight = w, h
 		bctx := v.browserCtx
+		idle := v.idleMode
 		v.mu.Unlock()
 		if changed && bctx != nil {
 			go func() {
 				v.applyViewportSize(bctx, w, h)
-				v.startScreencast(bctx, w, h)
+				if !idle {
+					v.startScreencast(bctx, w, h)
+				}
 				v.PushSnapshotFrame(bctx)
 			}()
 		}
@@ -479,6 +604,9 @@ func (v *ViewportBridge) handleClientCommand(data []byte) {
 	if bctx == nil {
 		return
 	}
+
+	// Any user interaction in the left Chrome pane wakes up smooth real-time streaming immediately.
+	v.touchUserActivity()
 
 	switch msg.Type {
 

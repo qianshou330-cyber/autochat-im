@@ -33,22 +33,78 @@ type AccountStatus struct {
 	Detail  string `json:"detail"`
 }
 
-type BotStatus struct {
-	State           string          `json:"state"`      // idle, running, waiting_verify, stopping, done, error
-	StateText       string          `json:"state_text"` // human readable Chinese state
-	Round           int             `json:"round"`      // current batch loop round (1-indexed)
-	CurrentAccount  string          `json:"current_account"`
-	CurrentNick     string          `json:"current_nick"`
-	AccountIndex    int             `json:"account_index"`
-	AccountTotal    int             `json:"account_total"`
-	SuccessCount    int             `json:"success_count"`
-	FailCount       int             `json:"fail_count"`
-	SentCount       int             `json:"sent_count"`
-	ActiveChat      string          `json:"active_chat"`
-	BrowserOpen     bool            `json:"browser_open"`
-	LastError       string          `json:"last_error"`
-	AccountStatuses []AccountStatus `json:"account_statuses"`
+// BotStatusMeta holds lightweight scalar status fields broadcast every second during countdowns
+// WITHOUT the potentially 1,000+ entry AccountStatuses slice (cuts SSE bandwidth by >99%).
+type BotStatusMeta struct {
+	State             string `json:"state"`      // idle, running, paused, waiting_verify, stopping, done, error
+	StateText         string `json:"state_text"` // human readable Chinese state
+	Round             int    `json:"round"`      // current batch loop round (1-indexed)
+	CurrentAccount    string `json:"current_account"`
+	CurrentNick       string `json:"current_nick"`
+	AccountIndex      int    `json:"account_index"`
+	AccountTotal      int    `json:"account_total"`
+	SuccessCount      int    `json:"success_count"`
+	FailCount         int    `json:"fail_count"`
+	SentCount         int    `json:"sent_count"`
+	ActiveChat        string `json:"active_chat"`
+	BrowserOpen       bool   `json:"browser_open"`
+	LastError         string `json:"last_error"`
+	Paused            bool   `json:"paused"`
+	WaitingSwitch     bool   `json:"waiting_switch"`
+	WaitRemainSec     int    `json:"wait_remain_sec"`
+	WaitTotalSec      int    `json:"wait_total_sec"`
+	WaitNextAccount   string `json:"wait_next_account,omitempty"`
+	StartAccountIndex int    `json:"start_account_index"`
 }
+
+type BotStatus struct {
+	State             string          `json:"state"`      // idle, running, paused, waiting_verify, stopping, done, error
+	StateText         string          `json:"state_text"` // human readable Chinese state
+	Round             int             `json:"round"`      // current batch loop round (1-indexed)
+	CurrentAccount    string          `json:"current_account"`
+	CurrentNick       string          `json:"current_nick"`
+	AccountIndex      int             `json:"account_index"`
+	AccountTotal      int             `json:"account_total"`
+	SuccessCount      int             `json:"success_count"`
+	FailCount         int             `json:"fail_count"`
+	SentCount         int             `json:"sent_count"`
+	ActiveChat        string          `json:"active_chat"`
+	BrowserOpen       bool            `json:"browser_open"`
+	LastError         string          `json:"last_error"`
+	Paused            bool            `json:"paused"`
+	WaitingSwitch     bool            `json:"waiting_switch"`
+	WaitRemainSec     int             `json:"wait_remain_sec"`
+	WaitTotalSec      int             `json:"wait_total_sec"`
+	WaitNextAccount   string          `json:"wait_next_account,omitempty"`
+	StartAccountIndex int             `json:"start_account_index"`
+	AccountStatuses   []AccountStatus `json:"account_statuses"`
+}
+
+func (s BotStatus) Meta() BotStatusMeta {
+	return BotStatusMeta{
+		State:             s.State,
+		StateText:         s.StateText,
+		Round:             s.Round,
+		CurrentAccount:    s.CurrentAccount,
+		CurrentNick:       s.CurrentNick,
+		AccountIndex:      s.AccountIndex,
+		AccountTotal:      s.AccountTotal,
+		SuccessCount:      s.SuccessCount,
+		FailCount:         s.FailCount,
+		SentCount:         s.SentCount,
+		ActiveChat:        s.ActiveChat,
+		BrowserOpen:       s.BrowserOpen,
+		LastError:         s.LastError,
+		Paused:            s.Paused,
+		WaitingSwitch:     s.WaitingSwitch,
+		WaitRemainSec:     s.WaitRemainSec,
+		WaitTotalSec:      s.WaitTotalSec,
+		WaitNextAccount:   s.WaitNextAccount,
+		StartAccountIndex: s.StartAccountIndex,
+	}
+}
+
+var errAccountWatchdogTimeout = errors.New("单账号执行超过 3 分钟硬超时看门狗，疑似浏览器卡死")
 
 type Bot struct {
 	mu             sync.Mutex
@@ -63,8 +119,12 @@ type Bot struct {
 	usedAvatarHashes  []string
 	onCursorsUpdate   func(avatarCursor, nickCursor int)
 	onStatePersist    func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string)
+	onConfigReload    func() Config
+	onStartIndexSave  func(nextIdx int)
 	randPercent       func() int
 	accountRunner     func(runCtx, browserCtx context.Context, cfg Config, acc AccountCred, idx, total int) (int, error)
+	browserRecycler   func(cfg Config, reason string) (context.Context, error) // optional test hook
+	singleAcctTimeout time.Duration                                            // defaults to 3 * time.Minute
 
 	Viewport *ViewportBridge
 
@@ -78,7 +138,11 @@ type Bot struct {
 	chromeCmd     *exec.Cmd
 	botProfileDir string
 
-	runCancel context.CancelFunc
+	runCancel   context.CancelFunc
+	runDone     chan struct{}
+	paused      bool
+	pauseNotify chan struct{}
+	skipWaitCh  chan struct{}
 
 	subsMu sync.Mutex
 	subs   map[chan string]struct{}
@@ -89,11 +153,14 @@ func NewBot(appDir string, embeddedView bool) *Bot {
 		appDir:       appDir,
 		embeddedView: embeddedView,
 		status: BotStatus{
-			State:     "idle",
-			StateText: "就绪，等待启动",
+			State:             "idle",
+			StateText:         "就绪，等待启动",
+			StartAccountIndex: 1,
 		},
-		logs: make([]LogEntry, 0, 250),
-		subs: make(map[chan string]struct{}),
+		logs:        make([]LogEntry, 0, 250),
+		subs:        make(map[chan string]struct{}),
+		pauseNotify: make(chan struct{}),
+		skipWaitCh:  make(chan struct{}, 1),
 	}
 	b.Viewport = NewViewportBridge(b)
 	return b
@@ -111,6 +178,20 @@ func (b *Bot) SetStatePersistCallback(fn func(avatarCursor, nickCursor, newbieNi
 	b.mu.Unlock()
 }
 
+// SetConfigProvider registers a hot-reload callback returning the latest saved Config before each account/wait.
+func (b *Bot) SetConfigProvider(fn func() Config) {
+	b.mu.Lock()
+	b.onConfigReload = fn
+	b.mu.Unlock()
+}
+
+// SetStartIndexCallback registers a callback persisted whenever the resume checkpoint advances.
+func (b *Bot) SetStartIndexCallback(fn func(nextIdx int)) {
+	b.mu.Lock()
+	b.onStartIndexSave = fn
+	b.mu.Unlock()
+}
+
 func (b *Bot) ResetAvatarState(cursor int, usedHashes []string) {
 	b.mu.Lock()
 	b.avatarCursor = cursor
@@ -125,6 +206,15 @@ func (b *Bot) SyncPersistedState(avatarCursor, nickCursor, newbieNickCursor int,
 	b.newbieNickCursor = newbieNickCursor
 	b.usedAvatarHashes = append([]string(nil), usedHashes...)
 	b.mu.Unlock()
+}
+
+func (b *Bot) SetStartAccountIndexDisplay(nextIdx int) {
+	if nextIdx < 1 {
+		nextIdx = 1
+	}
+	b.setStatus(func(s *BotStatus) {
+		s.StartAccountIndex = nextIdx
+	})
 }
 
 func (b *Bot) shouldChangeAvatar(prob int) (bool, int) {
@@ -147,7 +237,7 @@ func (b *Bot) shouldChangeAvatar(prob int) (bool, int) {
 }
 
 func (b *Bot) Subscribe() chan string {
-	ch := make(chan string, 64)
+	ch := make(chan string, 128)
 	b.subsMu.Lock()
 	b.subs[ch] = struct{}{}
 	b.subsMu.Unlock()
@@ -197,9 +287,18 @@ func (b *Bot) Log(level, format string, args ...any) {
 	b.broadcast("log", entry)
 }
 
+// setStatus mutates scalar status fields and broadcasts ONLY lightweight status_meta (~260B)
+// so large 1,000+ account pools never spam the SSE stream or trigger full DOM rebuilds every second.
 func (b *Bot) setStatus(fn func(*BotStatus)) {
 	b.mu.Lock()
 	fn(&b.status)
+	meta := b.status.Meta()
+	b.mu.Unlock()
+	b.broadcast("status_meta", meta)
+}
+
+func (b *Bot) broadcastFullStatus() {
+	b.mu.Lock()
 	snap := b.cloneStatusLocked()
 	b.mu.Unlock()
 	b.broadcast("status", snap)
@@ -234,6 +333,7 @@ func (b *Bot) ClearLogs() {
 func (b *Bot) BootEmbeddedBrowser(cfg Config) {
 	cfg.Normalize()
 	b.Viewport.ClearError()
+	b.Viewport.SetIdleMode(false)
 	browserCtx, _, err := b.ensureBrowser(cfg, false)
 	if err != nil {
 		b.Log("error", "内置浏览器启动失败: %v", err)
@@ -253,9 +353,10 @@ func (b *Bot) BootEmbeddedBrowser(cfg Config) {
 }
 
 func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
-	b.Stop()
+	b.stopAndWait(4 * time.Second)
 	cfg.Normalize()
 	b.Viewport.ClearError()
+	b.Viewport.SetIdleMode(false)
 	browserCtx, _, err := b.ensureBrowser(cfg, true)
 	if err != nil {
 		b.Viewport.BroadcastError(fmt.Sprintf("重启内置浏览器失败：%v", err))
@@ -264,85 +365,206 @@ func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
 	ctx, cancel := context.WithTimeout(browserCtx, 30*time.Second)
 	err = chromedp.Do(ctx, chromedp.Navigate(cfg.URL))
 	cancel()
-	if err == nil {
-		b.Viewport.SetCurrentURL(cfg.URL)
+	if err != nil {
+		b.Viewport.BroadcastError(fmt.Sprintf("内置浏览器已启动，但加载页面失败：%v（可点击重试）", err))
+		return err
 	}
+	b.Viewport.SetCurrentURL(cfg.URL)
 	b.Viewport.PushSnapshotFrame(browserCtx)
-	return err
+	return nil
 }
 
 func (b *Bot) Start(cfg Config) error {
 	cfg.Normalize()
 	accounts := ParseAccounts(cfg.AccountsText)
 	if len(accounts) == 0 {
-		return errors.New("请先在右侧工具栏粘贴至少一个账号密码（每行格式：账号 密码 或 账号----密码）")
+		return errors.New("请先在「账号与切号」页签粘贴至少一个账号密码（每行格式：账号 密码 或 账号----密码）")
 	}
 	if cfg.TargetMode == "group_id" && cfg.GroupID == "" {
 		return errors.New("请输入要发送的目标群号（例如 1231231），或切换到“收藏夹/会话名”模式")
 	}
 	if len(cfg.Messages) == 0 {
-		return errors.New("请先在右侧工具栏填写自定义内置文本")
+		return errors.New("请先在「话术与目标」页签填写自定义内置文本")
 	}
 
 	b.mu.Lock()
-	if b.status.State == "running" || b.status.State == "waiting_verify" {
+	if b.status.State == "running" || b.status.State == "waiting_verify" || b.status.State == "paused" {
 		b.mu.Unlock()
 		return errors.New("任务正在运行中")
 	}
 	runCtx, runCancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
 	b.runCancel = runCancel
+	b.runDone = runDone
+	b.paused = false
+	close(b.pauseNotify)
+	b.pauseNotify = make(chan struct{})
+	// Drain any stale skip-wait token before starting a new run
+	select {
+	case <-b.skipWaitCh:
+	default:
+	}
+
+	startIdx := cfg.StartAccountIndex - 1
+	if startIdx < 0 || startIdx >= len(accounts) {
+		startIdx = 0
+	}
 
 	acctStatuses := make([]AccountStatus, len(accounts))
 	for i, a := range accounts {
+		st := "pending"
+		detail := "等待中"
+		if i < startIdx {
+			st = "done"
+			detail = "断点前已跳过"
+		}
 		acctStatuses[i] = AccountStatus{
 			Index:   i + 1,
 			Account: a.Account,
-			State:   "pending",
-			Detail:  "等待中",
+			State:   st,
+			Detail:  detail,
 		}
 	}
 
+	startMsg := fmt.Sprintf("准备执行（共 %d 个账号）...", len(accounts))
+	if startIdx > 0 {
+		startMsg = fmt.Sprintf("断点续跑：从第 %d/%d 个账号开始...", startIdx+1, len(accounts))
+	}
 	b.status = BotStatus{
-		State:           "running",
-		StateText:       fmt.Sprintf("准备执行（共 %d 个账号）...", len(accounts)),
-		Round:           1,
-		CurrentAccount:  "",
-		AccountIndex:    0,
-		AccountTotal:    len(accounts),
-		SuccessCount:    0,
-		FailCount:       0,
-		SentCount:       0,
-		ActiveChat:      "",
-		BrowserOpen:     b.browserCtx != nil,
-		LastError:       "",
-		AccountStatuses: acctStatuses,
+		State:             "running",
+		StateText:         startMsg,
+		Round:             1,
+		CurrentAccount:    "",
+		AccountIndex:      startIdx,
+		AccountTotal:      len(accounts),
+		SuccessCount:      0,
+		FailCount:         0,
+		SentCount:         0,
+		ActiveChat:        "",
+		BrowserOpen:       b.browserCtx != nil,
+		LastError:         "",
+		Paused:            false,
+		WaitingSwitch:     false,
+		WaitRemainSec:     0,
+		WaitTotalSec:      0,
+		WaitNextAccount:   "",
+		StartAccountIndex: startIdx + 1,
+		AccountStatuses:   acctStatuses,
 	}
 	snap := b.cloneStatusLocked()
 	b.mu.Unlock()
 	b.broadcast("status", snap)
 
-	go b.runBatchLoop(runCtx, cfg, accounts)
+	go b.runBatchLoopFrom(runCtx, runDone, cfg, accounts, startIdx)
 	return nil
+}
+
+func (b *Bot) Pause() bool {
+	b.mu.Lock()
+	if b.runCancel == nil || b.paused || (b.status.State != "running" && b.status.State != "waiting_verify") {
+		b.mu.Unlock()
+		return false
+	}
+	b.paused = true
+	b.status.Paused = true
+	b.status.State = "paused"
+	b.status.StateText = "已暂停（点击「继续」恢复运行）"
+	meta := b.status.Meta()
+	b.mu.Unlock()
+	b.broadcast("status_meta", meta)
+	b.Log("warn", "⏸ 任务已暂停，可在左屏手动操作，点击「继续」后无缝续跑")
+	return true
+}
+
+func (b *Bot) Resume() bool {
+	b.mu.Lock()
+	if !b.paused {
+		b.mu.Unlock()
+		return false
+	}
+	b.paused = false
+	b.status.Paused = false
+	if b.status.State == "paused" {
+		b.status.State = "running"
+		b.status.StateText = "正在恢复运行..."
+	}
+	close(b.pauseNotify)
+	b.pauseNotify = make(chan struct{})
+	meta := b.status.Meta()
+	b.mu.Unlock()
+	b.broadcast("status_meta", meta)
+	b.Log("info", "▶ 任务已恢复继续运行")
+	return true
+}
+
+// SkipSwitchWait immediately wakes up an active account-switch countdown so the next account starts right away.
+func (b *Bot) SkipSwitchWait() bool {
+	b.mu.Lock()
+	if b.runCancel == nil || !b.status.WaitingSwitch {
+		b.mu.Unlock()
+		return false
+	}
+	if b.paused {
+		b.paused = false
+		b.status.Paused = false
+		if b.status.State == "paused" {
+			b.status.State = "running"
+		}
+		close(b.pauseNotify)
+		b.pauseNotify = make(chan struct{})
+	}
+	b.mu.Unlock()
+
+	select {
+	case b.skipWaitCh <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 func (b *Bot) Stop() {
 	b.mu.Lock()
 	cancel := b.runCancel
-	if b.status.State == "running" || b.status.State == "waiting_verify" {
+	wasPaused := b.paused
+	b.paused = false
+	b.status.Paused = false
+	b.status.WaitingSwitch = false
+	b.status.WaitRemainSec = 0
+	b.status.WaitTotalSec = 0
+	b.status.WaitNextAccount = ""
+	if wasPaused {
+		close(b.pauseNotify)
+		b.pauseNotify = make(chan struct{})
+	}
+	if b.status.State == "running" || b.status.State == "waiting_verify" || b.status.State == "paused" {
 		b.status.State = "stopping"
 		b.status.StateText = "正在停止..."
 	}
-	snap := b.cloneStatusLocked()
+	meta := b.status.Meta()
 	b.mu.Unlock()
-	b.broadcast("status", snap)
+	b.broadcast("status_meta", meta)
 
 	if cancel != nil {
 		cancel()
 	}
 }
 
-func (b *Bot) CloseBrowser() {
+func (b *Bot) stopAndWait(timeout time.Duration) {
 	b.Stop()
+	b.mu.Lock()
+	done := b.runDone
+	b.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
+func (b *Bot) CloseBrowser() {
+	b.stopAndWait(2 * time.Second)
 	b.mu.Lock()
 	b.closeBrowserLocked()
 	b.status.BrowserOpen = false
@@ -350,9 +572,9 @@ func (b *Bot) CloseBrowser() {
 		b.status.State = "idle"
 		b.status.StateText = "浏览器已关闭"
 	}
-	snap := b.cloneStatusLocked()
+	meta := b.status.Meta()
 	b.mu.Unlock()
-	b.broadcast("status", snap)
+	b.broadcast("status_meta", meta)
 	b.Log("info", "已关闭内置浏览器")
 }
 
@@ -379,7 +601,16 @@ func (b *Bot) closeBrowserLocked() {
 	if b.botProfileDir != "" {
 		dir := b.botProfileDir
 		b.botProfileDir = ""
-		_ = os.RemoveAll(dir)
+		// Remove temporary profile asynchronously with short retries so Windows file-lock
+		// release latency never stalls b.mu or browser restarts.
+		go func(p string) {
+			for attempt := 0; attempt < 4; attempt++ {
+				if err := os.RemoveAll(p); err == nil {
+					return
+				}
+				time.Sleep(300 * time.Millisecond)
+			}
+		}(dir)
 	}
 	b.browserCtx = nil
 	b.allocCtx = nil
@@ -433,6 +664,7 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 			}
 		}
 
+		var cmdMu sync.Mutex
 		var capturedCmd *exec.Cmd
 		opts := append(chromedp.DefaultExecAllocatorOptions[:],
 			chromedp.ExecPath(browserPath),
@@ -443,11 +675,18 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 			chromedp.Flag("no-first-run", true),
 			chromedp.Flag("no-default-browser-check", true),
 			chromedp.Flag("disable-background-mode", true),
+			chromedp.Flag("disable-dev-shm-usage", true),
+			chromedp.Flag("disable-extensions", true),
+			chromedp.Flag("disable-renderer-backgrounding", true),
+			chromedp.Flag("disk-cache-size", "33554432"),
+			chromedp.Flag("media-cache-size", "16777216"),
 			chromedp.Flag("disable-blink-features", "AutomationControlled"),
 			chromedp.WindowSize(1024, 780),
 			chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
 				hideConsole(cmd)
+				cmdMu.Lock()
 				capturedCmd = cmd
+				cmdMu.Unlock()
 			}),
 		)
 		if mode.useWebSocket {
@@ -457,21 +696,32 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
 		browserCtx, browserDone := chromedp.NewContext(allocCtx, chromedp.WithListener(b.Viewport.HandleCDPEvent))
 
-		// Guard startup with a 15s timeout so a hung mode fails fast and falls back cleanly.
+		// Guard startup with a 15s timeout: kill the process tree FIRST so zombie Windows Chrome
+		// never blocks allocCancel/chromedp.Do indefinitely.
 		startTimer := time.AfterFunc(15*time.Second, func() {
+			cmdMu.Lock()
+			c := capturedCmd
+			cmdMu.Unlock()
+			if c != nil && c.Process != nil {
+				killProcessTree(c.Process.Pid)
+			}
 			browserDone()
 			allocCancel()
 		})
 		startErr := chromedp.Do(browserCtx)
 		startTimer.Stop()
 
+		cmdMu.Lock()
+		finalCmd := capturedCmd
+		cmdMu.Unlock()
+
 		if startErr != nil {
 			browserDone()
 			allocCancel()
-			if capturedCmd != nil && capturedCmd.Process != nil {
-				killProcessTree(capturedCmd.Process.Pid)
+			if finalCmd != nil && finalCmd.Process != nil {
+				killProcessTree(finalCmd.Process.Pid)
 			}
-			_ = os.RemoveAll(profileDir)
+			go func(p string) { _ = os.RemoveAll(p) }(profileDir)
 			lastErr = startErr
 			if i+1 < len(modes) {
 				b.Log("warn", "内置浏览器 %s 模式启动失败，自动切换下一兼容模式重试...", mode.name)
@@ -485,12 +735,12 @@ func (b *Bot) ensureBrowser(cfg Config, forceNew bool) (context.Context, bool, e
 		b.allocCancel = allocCancel
 		b.browserCtx = browserCtx
 		b.browserDone = browserDone
-		b.chromeCmd = capturedCmd
+		b.chromeCmd = finalCmd
 		b.botProfileDir = profileDir
 		b.status.BrowserOpen = true
-		snap := b.cloneStatusLocked()
+		meta := b.status.Meta()
 		b.mu.Unlock()
-		b.broadcast("status", snap)
+		b.broadcast("status_meta", meta)
 
 		b.Viewport.AttachBrowser(browserCtx)
 		return browserCtx, false, nil
@@ -506,19 +756,182 @@ func clearCookiesAction() chromedp.Action[chromedp.Void] {
 }
 
 func (b *Bot) updateAccountState(idx int, state, detail string) {
-	b.setStatus(func(s *BotStatus) {
-		if idx >= 0 && idx < len(s.AccountStatuses) {
-			s.AccountStatuses[idx].State = state
-			s.AccountStatuses[idx].Detail = detail
-		}
-	})
+	b.mu.Lock()
+	var updated *AccountStatus
+	if idx >= 0 && idx < len(b.status.AccountStatuses) {
+		b.status.AccountStatuses[idx].State = state
+		b.status.AccountStatuses[idx].Detail = detail
+		cp := b.status.AccountStatuses[idx]
+		updated = &cp
+	}
+	b.mu.Unlock()
+	if updated != nil {
+		b.broadcast("account_update", updated)
+	}
+}
+
+func (b *Bot) updateAccountNick(idx int, nick string) {
+	b.mu.Lock()
+	b.status.CurrentNick = nick
+	var updated *AccountStatus
+	if idx >= 0 && idx < len(b.status.AccountStatuses) {
+		b.status.AccountStatuses[idx].Nick = nick
+		cp := b.status.AccountStatuses[idx]
+		updated = &cp
+	}
+	meta := b.status.Meta()
+	b.mu.Unlock()
+	b.broadcast("status_meta", meta)
+	if updated != nil {
+		b.broadcast("account_update", updated)
+	}
 }
 
 func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []AccountCred) {
+	b.runBatchLoopFrom(runCtx, nil, cfg, accounts, 0)
+}
+
+func (b *Bot) reloadHotConfig(current Config) Config {
+	b.mu.Lock()
+	fn := b.onConfigReload
+	b.mu.Unlock()
+	if fn == nil {
+		return current
+	}
+	fresh := fn()
+	fresh.Normalize()
+	return fresh
+}
+
+func (b *Bot) persistStartIndex(nextIdx int) {
+	if nextIdx < 1 {
+		nextIdx = 1
+	}
+	b.setStatus(func(s *BotStatus) {
+		s.StartAccountIndex = nextIdx
+	})
+	b.mu.Lock()
+	cb := b.onStartIndexSave
+	b.mu.Unlock()
+	if cb != nil {
+		cb(nextIdx)
+	}
+}
+
+func (b *Bot) waitIfPaused(runCtx context.Context) bool {
+	for {
+		if runCtx.Err() != nil {
+			return false
+		}
+		b.mu.Lock()
+		isPaused := b.paused
+		ch := b.pauseNotify
+		b.mu.Unlock()
+		if !isPaused {
+			return true
+		}
+		select {
+		case <-runCtx.Done():
+			return false
+		case <-ch:
+		}
+	}
+}
+
+func isBrowserFatalError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, errAccountWatchdogTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	fatalTokens := []string{
+		"target closed",
+		"websocket",
+		"connection reset",
+		"connection refused",
+		"broken pipe",
+		"invalid context",
+		"context deadline exceeded",
+		"eof",
+		"打开页面失败",
+		"browser",
+		"inspector detached",
+		"session closed",
+		"crashed",
+	}
+	for _, tok := range fatalTokens {
+		if strings.Contains(msg, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bot) recycleBrowserForLoop(cfg Config, reason string) (context.Context, error) {
+	b.mu.Lock()
+	hook := b.browserRecycler
+	b.mu.Unlock()
+	if hook != nil {
+		return hook(cfg, reason)
+	}
+	b.Viewport.ClearError()
+	b.Viewport.SetIdleMode(false)
+	newCtx, _, err := b.ensureBrowser(cfg, true)
+	if err != nil {
+		b.Viewport.BroadcastError(fmt.Sprintf("自动重建内置浏览器失败：%v", err))
+		return nil, err
+	}
+	navCtx, cancel := context.WithTimeout(newCtx, 25*time.Second)
+	navErr := chromedp.Do(navCtx, chromedp.Navigate(cfg.URL))
+	cancel()
+	if navErr == nil {
+		b.Viewport.SetCurrentURL(cfg.URL)
+	}
+	b.Viewport.PushSnapshotFrame(newCtx)
+	return newCtx, nil
+}
+
+func (b *Bot) runAccountWithWatchdog(
+	runCtx, browserCtx context.Context,
+	runner func(runCtx, browserCtx context.Context, cfg Config, acc AccountCred, idx, total int) (int, error),
+	cfg Config, acc AccountCred, idx, total int,
+) (int, error) {
+	b.mu.Lock()
+	limit := b.singleAcctTimeout
+	b.mu.Unlock()
+	if limit <= 0 {
+		limit = 3 * time.Minute
+	}
+	acctCtx, acctCancel := context.WithTimeout(runCtx, limit)
+	defer acctCancel()
+
+	sent, err := runner(acctCtx, browserCtx, cfg, acc, idx, total)
+	if err != nil && runCtx.Err() == nil && errors.Is(acctCtx.Err(), context.DeadlineExceeded) {
+		return sent, errAccountWatchdogTimeout
+	}
+	return sent, err
+}
+
+func (b *Bot) runBatchLoopFrom(runCtx context.Context, runDone chan struct{}, cfg Config, accounts []AccountCred, startIdx int) {
 	defer func() {
+		b.Viewport.SetIdleMode(false)
 		b.mu.Lock()
 		b.runCancel = nil
+		if b.runDone == runDone {
+			b.runDone = nil
+		}
+		b.paused = false
+		b.status.Paused = false
+		b.status.WaitingSwitch = false
+		b.status.WaitRemainSec = 0
+		b.status.WaitTotalSec = 0
+		b.status.WaitNextAccount = ""
 		b.mu.Unlock()
+		if runDone != nil {
+			close(runDone)
+		}
 	}()
 
 	abortCanceled := func() {
@@ -526,6 +939,11 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 		b.setStatus(func(s *BotStatus) {
 			s.State = "idle"
 			s.StateText = "已停止"
+			s.Paused = false
+			s.WaitingSwitch = false
+			s.WaitRemainSec = 0
+			s.WaitTotalSec = 0
+			s.WaitNextAccount = ""
 		})
 	}
 
@@ -537,8 +955,9 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 	runner := b.accountRunner
 	b.mu.Unlock()
 
+	useRealBrowser := runner == nil
 	var browserCtx context.Context
-	if runner == nil {
+	if useRealBrowser {
 		var err error
 		browserCtx, _, err = b.ensureBrowser(cfg, false)
 		if err != nil {
@@ -553,58 +972,169 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 		runner = b.runSingleAccount
 	}
 
+	if startIdx < 0 || startIdx >= len(accounts) {
+		startIdx = 0
+	}
+
 	loopHint := "单轮执行"
 	if cfg.LoopAccounts {
 		loopHint = "用完自动循环（手动停止才停）"
 	}
-	b.Log("info", "开始批量自动执行：共 %d 个账号，模式：%s，目标：%s", len(accounts), loopHint, map[string]string{
-		"group_id":  "指定群号 " + cfg.GroupID,
-		"chat_name": "会话「" + cfg.TargetChat + "」",
-	}[cfg.TargetMode])
+	recycleHint := "关闭"
+	if cfg.BrowserRecycleEvery > 0 {
+		recycleHint = fmt.Sprintf("每 %d 号自动无感回收", cfg.BrowserRecycleEvery)
+	}
+	b.Log("info", "开始批量自动执行：共 %d 个账号（起始第 %d 个），模式：%s，浏览器防卡死：%s，目标：%s",
+		len(accounts), startIdx+1, loopHint, recycleHint, map[string]string{
+			"group_id":  "指定群号 " + cfg.GroupID,
+			"chat_name": "会话「" + cfg.TargetChat + "」",
+		}[cfg.TargetMode])
+
+	accountsSinceRecycle := 0
+	failedAccounts := make(map[string]struct{})
 
 	for round := 1; ; round++ {
-		if runCtx.Err() != nil {
+		if !b.waitIfPaused(runCtx) {
 			abortCanceled()
 			return
 		}
-		if round > 1 {
-			b.setStatus(func(s *BotStatus) {
-				s.Round = round
-				s.AccountIndex = 0
-				for j := range s.AccountStatuses {
-					s.AccountStatuses[j].State = "pending"
-					s.AccountStatuses[j].Detail = fmt.Sprintf("第 %d 轮等待中", round)
+
+		cfg = b.reloadHotConfig(cfg)
+
+		roundStart := 0
+		if round == 1 {
+			roundStart = startIdx
+		} else {
+			b.mu.Lock()
+			b.status.Round = round
+			b.status.AccountIndex = 0
+			for j := range b.status.AccountStatuses {
+				if cfg.SkipFailedInNextRounds {
+					if _, bad := failedAccounts[b.status.AccountStatuses[j].Account]; bad {
+						b.status.AccountStatuses[j].State = "error"
+						b.status.AccountStatuses[j].Detail = "历史失败（已移出本轮）"
+						continue
+					}
 				}
-			})
+				b.status.AccountStatuses[j].State = "pending"
+				b.status.AccountStatuses[j].Detail = fmt.Sprintf("第 %d 轮等待中", round)
+			}
+			b.mu.Unlock()
+			b.broadcastFullStatus()
 			b.Log("info", "🔄 账号库已自动循环，开始第 %d 轮（共 %d 个账号，手动点击停止才会终止）", round, len(accounts))
 		}
 
 		roundSuccess := 0
-		for i, acc := range accounts {
-			if runCtx.Err() != nil {
+		roundAttempted := 0
+		for i := roundStart; i < len(accounts); i++ {
+			acc := accounts[i]
+			if !b.waitIfPaused(runCtx) {
 				abortCanceled()
 				return
 			}
 
+			// Hot-reload latest saved configuration before every single account.
+			cfg = b.reloadHotConfig(cfg)
+
+			if round > 1 && cfg.SkipFailedInNextRounds {
+				if _, bad := failedAccounts[acc.Account]; bad {
+					b.updateAccountState(i, "error", "历史失败（已移出循环）")
+					continue
+				}
+			}
+
+			roundAttempted++
+
+			// Periodic clean Chrome recycling to keep memory/cache flat across 1,000+ accounts.
+			if cfg.BrowserRecycleEvery > 0 && accountsSinceRecycle >= cfg.BrowserRecycleEvery {
+				b.Log("info", "♻️ 已连续处理 %d 个账号，正在自动无感重启内置 Chrome 释放内存与缓存...", accountsSinceRecycle)
+				b.setStatus(func(s *BotStatus) {
+					s.State = "running"
+					s.StateText = fmt.Sprintf("♻️ 正在无感重启内置 Chrome 释放内存（已完成 %d 号）...", accountsSinceRecycle)
+				})
+				if newCtx, rerr := b.recycleBrowserForLoop(cfg, "periodic"); rerr != nil {
+					b.Log("warn", "周期性重启内置 Chrome 提示: %v（将继续尝试当前内核）", rerr)
+				} else {
+					browserCtx = newCtx
+					accountsSinceRecycle = 0
+					b.Log("ok", "♻️ 内置 Chrome 已无感重启完成，内存与临时缓存已彻底清空")
+				}
+			} else if useRealBrowser {
+				// Quick pre-account health probe: automatically rebuild if Chrome crashed silently.
+				if hCtx, reused, herr := b.ensureBrowser(cfg, false); herr != nil {
+					b.Log("error", "内置浏览器自检重建失败: %v", herr)
+					b.setStatus(func(s *BotStatus) {
+						s.State = "error"
+						s.StateText = "浏览器启动失败"
+						s.LastError = herr.Error()
+					})
+					return
+				} else {
+					browserCtx = hCtx
+					if !reused {
+						accountsSinceRecycle = 0
+					}
+				}
+			}
+
+			b.Viewport.SetIdleMode(false)
 			b.Log("info", "========== [第 %d 轮] 开始处理第 %d/%d 个账号：%s ==========", round, i+1, len(accounts), acc.Account)
 			b.setStatus(func(s *BotStatus) {
 				s.State = "running"
 				s.Round = round
 				s.CurrentAccount = acc.Account
 				s.AccountIndex = i + 1
+				s.WaitingSwitch = false
+				s.WaitRemainSec = 0
+				s.WaitTotalSec = 0
+				s.WaitNextAccount = ""
 				s.StateText = fmt.Sprintf("第 %d 轮 · 账号 %d/%d (%s)：准备登录...", round, i+1, len(accounts), acc.Account)
 			})
 			b.updateAccountState(i, "running", fmt.Sprintf("第 %d 轮登录中...", round))
 
-			sentForAccount, accErr := runner(runCtx, browserCtx, cfg, acc, i, len(accounts))
+			sentForAccount, accErr := b.runAccountWithWatchdog(runCtx, browserCtx, runner, cfg, acc, i, len(accounts))
+
+			// Automatic crash / CDP disconnect / 3-min watchdog recovery + single clean retry!
+			if accErr != nil && !errors.Is(accErr, context.Canceled) && runCtx.Err() == nil && isBrowserFatalError(accErr) {
+				b.Log("warn", "⚠️ 账号 %s 遇到内置浏览器异常或超时（%v），正在自动强杀重建干净 Chrome 并重试本号 1 次...", acc.Account, accErr)
+				b.updateAccountState(i, "running", "浏览器异常，重建重试中...")
+				b.setStatus(func(s *BotStatus) {
+					s.State = "running"
+					s.StateText = fmt.Sprintf("⚠️ 浏览器自愈重建中，即将重试 %s ...", acc.Account)
+				})
+				if newCtx, rerr := b.recycleBrowserForLoop(cfg, "crash-recovery"); rerr == nil {
+					browserCtx = newCtx
+					accountsSinceRecycle = 0
+					b.Log("ok", "♻️ 浏览器自愈重建完成，立即重试账号 %s", acc.Account)
+					sentRetry, retryErr := b.runAccountWithWatchdog(runCtx, browserCtx, runner, cfg, acc, i, len(accounts))
+					sentForAccount += sentRetry
+					accErr = retryErr
+				} else {
+					b.Log("error", "浏览器自愈重建失败: %v", rerr)
+				}
+			}
+
 			if errors.Is(accErr, context.Canceled) || runCtx.Err() != nil {
 				b.updateAccountState(i, "pending", "已中止")
 				abortCanceled()
 				return
 			}
 
+			accountsSinceRecycle++
+
+			// Advance resume breakpoint checkpoint right after handling this account.
+			nextCheckpoint := i + 2
+			if nextCheckpoint > len(accounts) {
+				nextCheckpoint = 1
+			}
+			b.persistStartIndex(nextCheckpoint)
+
+			// Reload latest config again before deciding skip/wait behavior.
+			cfg = b.reloadHotConfig(cfg)
+
 			hasNext := i+1 < len(accounts) || cfg.LoopAccounts
 			if accErr != nil {
+				failedAccounts[acc.Account] = struct{}{}
 				b.Log("error", "[第 %d 轮 · 账号 %d/%d %s] 执行失败: %v", round, i+1, len(accounts), acc.Account, accErr)
 				b.updateAccountState(i, "error", accErr.Error())
 				b.setStatus(func(s *BotStatus) {
@@ -623,7 +1153,7 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 					waitSec := resolveSwitchDelay(cfg)
 					b.Log("warn", "已开启失败跳过，按随机间隔 [%g~%g秒] 本次等待 %s 后自动切换下一个账号 (%s)...",
 						cfg.AccountSwitchDelayMin, cfg.AccountSwitchDelayMax, formatDurationCN(waitSec), nextAcc)
-					if !b.waitSwitchCountdown(runCtx, waitSec, func(remain int) string {
+					if !b.waitSwitchCountdownNext(runCtx, waitSec, nextAcc, func(remain int) string {
 						return fmt.Sprintf("第 %d 轮 · 失败跳过等待切号：剩余 %s → %s", round, formatDurationCN(float64(remain)), nextAcc)
 					}) {
 						abortCanceled()
@@ -633,6 +1163,7 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 				continue
 			}
 
+			delete(failedAccounts, acc.Account)
 			roundSuccess++
 			b.updateAccountState(i, "done", fmt.Sprintf("第 %d 轮完成（发 %d 条）", round, sentForAccount))
 			b.setStatus(func(s *BotStatus) {
@@ -645,7 +1176,7 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 				waitSec := resolveSwitchDelay(cfg)
 				b.Log("info", "正在准备切换下一个账号 (%s)，按随机间隔 [%g~%g秒] 本次等待 %s...",
 					nextAcc, cfg.AccountSwitchDelayMin, cfg.AccountSwitchDelayMax, formatDurationCN(waitSec))
-				if !b.waitSwitchCountdown(runCtx, waitSec, func(remain int) string {
+				if !b.waitSwitchCountdownNext(runCtx, waitSec, nextAcc, func(remain int) string {
 					return fmt.Sprintf("第 %d 轮 · 随机等待切号：剩余 %s → %s", round, formatDurationCN(float64(remain)), nextAcc)
 				}) {
 					abortCanceled()
@@ -654,7 +1185,12 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 			}
 		}
 
+		cfg = b.reloadHotConfig(cfg)
 		if !cfg.LoopAccounts {
+			break
+		}
+		if roundAttempted == 0 {
+			b.Log("warn", "所有账号均已被标记失败并移出后续循环，自动停止运行（请检查或清理失败账号）")
 			break
 		}
 
@@ -666,7 +1202,7 @@ func (b *Bot) runBatchLoop(runCtx context.Context, cfg Config, accounts []Accoun
 		firstAcc := accounts[0].Account
 		b.Log("ok", "🔄 第 %d 轮全部 %d 个账号已执行完，按随机间隔 [%g~%g秒] 本次等待 %s 后自动循环开始第 %d 轮（手动停止才停）...",
 			round, len(accounts), cfg.AccountSwitchDelayMin, cfg.AccountSwitchDelayMax, formatDurationCN(waitSec), round+1)
-		if !b.waitSwitchCountdown(runCtx, waitSec, func(remain int) string {
+		if !b.waitSwitchCountdownNext(runCtx, waitSec, firstAcc, func(remain int) string {
 			return fmt.Sprintf("第 %d 轮完成 · 随机等待循环第 %d 轮：剩余 %s → %s", round, round+1, formatDurationCN(float64(remain)), firstAcc)
 		}) {
 			abortCanceled()
@@ -707,36 +1243,121 @@ func formatDurationCN(sec float64) string {
 }
 
 func (b *Bot) waitSwitchCountdown(runCtx context.Context, waitSec float64, labelFn func(remainSec int) string) bool {
+	return b.waitSwitchCountdownNext(runCtx, waitSec, "", labelFn)
+}
+
+func (b *Bot) waitSwitchCountdownNext(runCtx context.Context, waitSec float64, nextAcc string, labelFn func(remainSec int) string) bool {
 	if waitSec <= 0 {
 		return runCtx.Err() == nil
 	}
-	if waitSec <= 1.5 {
-		if labelFn != nil {
-			b.setStatus(func(s *BotStatus) { s.StateText = labelFn(int(waitSec + 0.5)) })
-		}
-		return sleepCtx(runCtx, time.Duration(waitSec*float64(time.Second)))
+	// Drain any stale skip token from before this countdown started.
+	select {
+	case <-b.skipWaitCh:
+	default:
 	}
-	deadline := time.Now().Add(time.Duration(waitSec * float64(time.Second)))
-	for {
-		remain := time.Until(deadline)
-		if remain <= 0 {
+
+	totalSec := int(waitSec + 0.5)
+	if totalSec < 1 {
+		totalSec = 1
+	}
+
+	if waitSec > 3 {
+		b.Viewport.SetIdleMode(true)
+	}
+	defer func() {
+		b.Viewport.SetIdleMode(false)
+		b.setStatus(func(s *BotStatus) {
+			s.WaitingSwitch = false
+			s.WaitRemainSec = 0
+			s.WaitTotalSec = 0
+			s.WaitNextAccount = ""
+		})
+	}()
+
+	if waitSec <= 1.5 {
+		b.setStatus(func(s *BotStatus) {
+			s.WaitingSwitch = true
+			s.WaitTotalSec = totalSec
+			s.WaitRemainSec = totalSec
+			s.WaitNextAccount = nextAcc
+			if labelFn != nil {
+				s.StateText = labelFn(totalSec)
+			}
+		})
+		timer := time.NewTimer(time.Duration(waitSec * float64(time.Second)))
+		defer timer.Stop()
+		select {
+		case <-runCtx.Done():
+			return false
+		case <-b.skipWaitCh:
+			b.Log("info", "⏭ 已手动跳过本次切号等待，立即切换下一个账号")
+			return true
+		case <-timer.C:
 			return runCtx.Err() == nil
 		}
-		if labelFn != nil {
-			remSec := int(remain.Seconds() + 0.99)
-			if remSec < 1 {
-				remSec = 1
-			}
-			b.setStatus(func(s *BotStatus) { s.StateText = labelFn(remSec) })
-		}
-		step := time.Second
-		if remain < step {
-			step = remain
-		}
-		if !sleepCtx(runCtx, step) {
+	}
+
+	remaining := time.Duration(waitSec * float64(time.Second))
+	for remaining > 0 {
+		if runCtx.Err() != nil {
 			return false
 		}
+		// If paused, freeze remaining countdown cleanly until resumed, skipped, or stopped.
+		b.mu.Lock()
+		isPaused := b.paused
+		pCh := b.pauseNotify
+		b.mu.Unlock()
+		if isPaused {
+			select {
+			case <-runCtx.Done():
+				return false
+			case <-b.skipWaitCh:
+				b.Log("info", "⏭ 已手动跳过本次切号等待，立即切换下一个账号")
+				return true
+			case <-pCh:
+				continue
+			}
+		}
+
+		remSec := int(remaining.Seconds() + 0.99)
+		if remSec < 1 {
+			remSec = 1
+		}
+		b.setStatus(func(s *BotStatus) {
+			s.WaitingSwitch = true
+			s.WaitTotalSec = totalSec
+			s.WaitRemainSec = remSec
+			s.WaitNextAccount = nextAcc
+			if labelFn != nil {
+				s.StateText = labelFn(remSec)
+			}
+		})
+
+		step := time.Second
+		if remaining < step {
+			step = remaining
+		}
+		stepStart := time.Now()
+		timer := time.NewTimer(step)
+		select {
+		case <-runCtx.Done():
+			timer.Stop()
+			return false
+		case <-b.skipWaitCh:
+			timer.Stop()
+			b.Log("info", "⏭ 已手动跳过本次切号等待，立即切换下一个账号")
+			return true
+		case <-pCh:
+			timer.Stop()
+			elapsed := time.Since(stepStart)
+			if elapsed > 0 && elapsed < remaining {
+				remaining -= elapsed
+			}
+		case <-timer.C:
+			remaining -= step
+		}
 	}
+	return runCtx.Err() == nil
 }
 
 func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, acc AccountCred, idx, total int) (int, error) {
@@ -875,12 +1496,7 @@ func (b *Bot) runSingleAccount(runCtx, browserCtx context.Context, cfg Config, a
 		accountNick = acc.Account
 		b.Log("warn", "未能采集到账号昵称，将暂用账号名 %s 替代", acc.Account)
 	}
-	b.setStatus(func(s *BotStatus) {
-		s.CurrentNick = accountNick
-		if idx >= 0 && idx < len(s.AccountStatuses) {
-			s.AccountStatuses[idx].Nick = accountNick
-		}
-	})
+	b.updateAccountNick(idx, accountNick)
 
 	// Step D: Open target chat (Group ID via + -> 加好友/群 -> 查找 -> 查看/自动加群, OR Favorites/Chat Name)
 	var activeChat string
@@ -1230,7 +1846,8 @@ func (b *Bot) fetchCurrentUserNick(runCtx, browserCtx context.Context) string {
 			return ""
 		}
 		ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
-		nick, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(() => {
+		stopWatch := context.AfterFunc(runCtx, cancel)
+		nick, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(async () => {
 			try {
 				const app = document.querySelector('#app');
 				const rootVue = app && app.__vue__;
@@ -1248,19 +1865,27 @@ func (b *Bot) fetchCurrentUserNick(runCtx, browserCtx context.Context) string {
 				}
 			} catch (e) {}
 			try {
-				const xhr = new XMLHttpRequest();
-				xhr.open('GET', '/mytio/user/curr.tio_x?appid=1', false);
-				xhr.withCredentials = true;
-				xhr.send(null);
-				if (xhr.status >= 200 && xhr.status < 300) {
-					const data = JSON.parse(xhr.responseText || '{}');
-					if (data && data.ok && data.data && data.data.nick) {
-						return String(data.data.nick).trim();
+				const ctrl = new AbortController();
+				const tid = setTimeout(() => ctrl.abort(), 3500);
+				try {
+					const resp = await fetch('/mytio/user/curr.tio_x?appid=1', {
+						method: 'GET',
+						credentials: 'include',
+						signal: ctrl.signal
+					});
+					if (resp.ok) {
+						const data = await resp.json();
+						if (data && data.ok && data.data && data.data.nick) {
+							return String(data.data.nick).trim();
+						}
 					}
+				} finally {
+					clearTimeout(tid);
 				}
 			} catch (e) {}
 			return '';
-		})()`))
+		})()`, chromedp.EvalAwaitPromise))
+		stopWatch()
 		cancel()
 		if err == nil && strings.TrimSpace(nick) != "" {
 			return strings.TrimSpace(nick)

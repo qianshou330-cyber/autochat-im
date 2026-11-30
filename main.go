@@ -97,7 +97,26 @@ func main() {
 		_ = SaveConfig(cfgPath, cfg)
 		cfgMu.Unlock()
 	})
+	bot.SetConfigProvider(func() Config {
+		cfgMu.RLock()
+		c := cfg
+		c.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
+		c.AmountTiers = append([]AmountTier(nil), cfg.AmountTiers...)
+		cfgMu.RUnlock()
+		return c
+	})
+	bot.SetStartIndexCallback(func(nextIdx int) {
+		if nextIdx < 1 {
+			nextIdx = 1
+		}
+		cfgMu.Lock()
+		cfg.StartAccountIndex = nextIdx
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+		bot.broadcast("progress_update", map[string]any{"start_account_index": nextIdx})
+	})
 	bot.SyncPersistedState(cfg.AvatarCursor, cfg.NickCursor, cfg.NewbieNickCursor, cfg.UsedAvatarHashes)
+	bot.SetStartAccountIndexDisplay(cfg.StartAccountIndex)
 
 	quitCh := make(chan struct{})
 	var quitOnce sync.Once
@@ -175,17 +194,25 @@ func main() {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		isAuto := r.URL.Query().Get("auto") == "1"
 		newCfg := DefaultConfig()
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		stNow, _ := bot.Snapshot()
+		isRunning := stNow.State == "running" || stNow.State == "paused" || stNow.State == "waiting_verify"
+
 		cfgMu.Lock()
 		newCfg.AvatarCursor = cfg.AvatarCursor
 		newCfg.NickCursor = cfg.NickCursor
 		newCfg.NewbieNickCursor = cfg.NewbieNickCursor
 		newCfg.AvatarCollectPage = cfg.AvatarCollectPage
 		newCfg.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
+		if isAuto && isRunning {
+			// Preserve live breakpoint checkpoint during mid-run auto-saves.
+			newCfg.StartAccountIndex = cfg.StartAccountIndex
+		}
 		newCfg.Normalize()
 		if err := SaveConfig(cfgPath, newCfg); err != nil {
 			cfgMu.Unlock()
@@ -194,8 +221,17 @@ func main() {
 		}
 		cfg = newCfg
 		cfgMu.Unlock()
-		bot.Log("info", "配置已保存到本地 config.json")
-		writeJSON(w, map[string]any{"ok": true, "config": newCfg})
+		if !isRunning {
+			bot.SetStartAccountIndexDisplay(newCfg.StartAccountIndex)
+		}
+		if !isAuto {
+			if isRunning {
+				bot.Log("info", "配置已保存并热更新（将自动对下一个账号生效）")
+			} else {
+				bot.Log("info", "配置已保存到本地 config.json")
+			}
+		}
+		writeJSON(w, map[string]any{"ok": true, "config": newCfg, "hot_reloaded": isRunning})
 	})
 
 	mux.HandleFunc("/api/start", func(w http.ResponseWriter, r *http.Request) {
@@ -229,6 +265,55 @@ func main() {
 	mux.HandleFunc("/api/stop", func(w http.ResponseWriter, r *http.Request) {
 		bot.Stop()
 		writeJSON(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/pause", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ok := bot.Pause()
+		writeJSON(w, map[string]any{"ok": ok})
+	})
+
+	mux.HandleFunc("/api/resume", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ok := bot.Resume()
+		writeJSON(w, map[string]any{"ok": ok})
+	})
+
+	mux.HandleFunc("/api/skip-wait", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ok := bot.SkipSwitchWait()
+		writeJSON(w, map[string]any{"ok": ok})
+	})
+
+	mux.HandleFunc("/api/accounts/reset-progress", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			StartIndex int `json:"start_index"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.StartIndex < 1 {
+			req.StartIndex = 1
+		}
+		cfgMu.Lock()
+		cfg.StartAccountIndex = req.StartIndex
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+		bot.SetStartAccountIndexDisplay(req.StartIndex)
+		bot.broadcast("progress_update", map[string]any{"start_account_index": req.StartIndex})
+		bot.Log("info", "断点起始序号已设为第 %d 个账号", req.StartIndex)
+		writeJSON(w, map[string]any{"ok": true, "start_account_index": req.StartIndex})
 	})
 
 	mux.HandleFunc("/api/browser/restart", func(w http.ResponseWriter, r *http.Request) {
@@ -507,6 +592,31 @@ func main() {
 		bot.broadcast("avatars_update", pool)
 		bot.Log("info", "已清空本地 avatars 头像库并重置使用记录")
 		writeJSON(w, map[string]any{"ok": true, "pool": pool, "items": []AvatarInfo{}})
+	})
+
+	mux.HandleFunc("/api/avatars/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "参数解析失败: " + err.Error()})
+			return
+		}
+		if err := DeleteAvatarFile(appDir, req.Name); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedAvatarHashes...)
+		cfgMu.RUnlock()
+		pool, _ := ListAvatarsWithUsed(appDir, used)
+		bot.broadcast("avatars_update", pool)
+		bot.Log("info", "已删除单张本地头像: %s（当前可用 %d / 共 %d 张）", req.Name, pool.Unused, pool.Total)
+		writeJSON(w, map[string]any{"ok": true, "pool": pool, "items": pool.Items})
 	})
 
 	mux.HandleFunc("/api/nicks/reset", func(w http.ResponseWriter, r *http.Request) {
