@@ -54,6 +54,15 @@ type Config struct {
 	AvatarCursor        int          `json:"avatar_cursor"`         // next avatar index in sequential scan
 	AvatarCollectPage   int          `json:"avatar_collect_page"`   // next pagination offset for manual avatar collection
 	UsedAvatarHashes    []string     `json:"used_avatar_hashes"`    // SHA-256 short hashes of already-used avatars (never reused)
+	DiningKeyword       string       `json:"dining_keyword"`        // search keyword for auto-collecting HD watermark-free dining photos
+	DiningFetchCount    int          `json:"dining_fetch_count"`    // number of dining photos to fetch per collect run (1-100)
+	DiningTargetGroupID string       `json:"dining_target_group_id"` // optional dedicated target group ID for dining photo send (blank = inherit GroupID)
+	DiningSendCount     int          `json:"dining_send_count"`     // photos per one-click send (1-9, default 1)
+	DiningCaption       string       `json:"dining_caption"`        // optional caption sent alongside dining photo(s)
+	DiningTrimBottom    bool         `json:"dining_trim_bottom"`    // auto-trim bottom 6% corner watermark strip during auto-collect (never affects manual import)
+	DiningCursor        int          `json:"dining_cursor"`         // next dining photo index in sequential scan
+	DiningCollectPage   int          `json:"dining_collect_page"`   // next pagination offset for dining photo auto-collect
+	UsedDiningHashes    []string     `json:"used_dining_hashes"`    // SHA-256 short hashes of already-sent dining photos
 	AutoChangeNick      bool         `json:"auto_change_nick"`      // auto-rename account from NickPoolText before joining group
 	NickPoolText        string       `json:"nick_pool_text"`        // manually pasted referrer nickname pool (cycles automatically)
 	NickCursor          int          `json:"nick_cursor"`           // next referrer nickname index in cycling rotation
@@ -105,6 +114,15 @@ func DefaultConfig() Config {
 		AvatarCursor:           0,
 		AvatarCollectPage:      0,
 		UsedAvatarHashes:       []string{},
+		DiningKeyword:          DefaultDiningKeyword,
+		DiningFetchCount:       20,
+		DiningTargetGroupID:    "",
+		DiningSendCount:        1,
+		DiningCaption:          "",
+		DiningTrimBottom:       true,
+		DiningCursor:           0,
+		DiningCollectPage:      0,
+		UsedDiningHashes:       []string{},
 		AutoChangeNick:         true,
 		NickPoolText:           "",
 		NickCursor:             0,
@@ -200,6 +218,44 @@ func (c *Config) Normalize() {
 		cleanUsed = append(cleanUsed, h)
 	}
 	c.UsedAvatarHashes = cleanUsed
+	c.DiningKeyword = strings.TrimSpace(c.DiningKeyword)
+	if c.DiningKeyword == "" {
+		c.DiningKeyword = DefaultDiningKeyword
+	}
+	if c.DiningFetchCount < 1 {
+		c.DiningFetchCount = 20
+	}
+	if c.DiningFetchCount > 100 {
+		c.DiningFetchCount = 100
+	}
+	c.DiningTargetGroupID = strings.TrimSpace(c.DiningTargetGroupID)
+	if c.DiningSendCount < 1 {
+		c.DiningSendCount = 1
+	}
+	if c.DiningSendCount > 9 {
+		c.DiningSendCount = 9
+	}
+	c.DiningCaption = strings.TrimSpace(c.DiningCaption)
+	if c.DiningCursor < 0 {
+		c.DiningCursor = 0
+	}
+	if c.DiningCollectPage < 0 {
+		c.DiningCollectPage = 0
+	}
+	seenDining := make(map[string]struct{}, len(c.UsedDiningHashes))
+	cleanDining := make([]string, 0, len(c.UsedDiningHashes))
+	for _, h := range c.UsedDiningHashes {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if _, ok := seenDining[h]; ok {
+			continue
+		}
+		seenDining[h] = struct{}{}
+		cleanDining = append(cleanDining, h)
+	}
+	c.UsedDiningHashes = cleanDining
 	if c.NickCursor < 0 {
 		c.NickCursor = 0
 	}

@@ -406,12 +406,12 @@
       overflow: hidden;
     }
 
-    /* Tier 1: Fixed Segmented 4-Tab Nav */
+    /* Tier 1: Fixed Segmented 5-Tab Nav */
     .sidebar-tabs {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 4px;
-      padding: 7px 8px;
+      padding: 6px 7px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       flex-shrink: 0;
@@ -422,17 +422,19 @@
       background: var(--surface-subtle);
       color: var(--muted);
       border-radius: 8px;
-      padding: 6px 4px;
-      font-size: 12px;
+      padding: 6px 2px 5px;
+      font-size: 11px;
       font-weight: 600;
       font-family: inherit;
       cursor: pointer;
       display: inline-flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: 3px;
       transition: background 0.15s, color 0.15s, border-color 0.15s;
       white-space: nowrap;
+      min-width: 0;
     }
     .nav-tab:hover { color: var(--text); background: #eef2f6; }
     .nav-tab.active {
@@ -442,14 +444,18 @@
       box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
     }
     .tab-pill {
-      font-size: 10px;
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      font-size: 9.5px;
       font-weight: 700;
-      padding: 0 5px;
+      padding: 0 4px;
       border-radius: 999px;
       background: #e2e8f0;
       color: #475569;
-      line-height: 1.5;
+      line-height: 1.45;
       font-variant-numeric: tabular-nums;
+      pointer-events: none;
     }
     .nav-tab.active .tab-pill {
       background: #dbeafe;
@@ -1157,6 +1163,200 @@
       color: var(--text-secondary);
     }
 
+    /* Dining Photo Zone */
+    .dining-send-row {
+      display: grid;
+      grid-template-columns: 1fr 82px;
+      gap: 6px;
+      align-items: end;
+      margin-bottom: 6px;
+    }
+    .dining-send-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .dining-send-actions .btn-dining-send {
+      flex: 1;
+      padding: 8px 12px;
+      font-size: 12.5px;
+    }
+    .dining-preset-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .dining-preset-chip {
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+    }
+    .dining-preset-chip:hover {
+      background: var(--primary-soft);
+      border-color: #93c5fd;
+      color: var(--primary-hover);
+    }
+    .dining-preset-chip.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary-hover);
+    }
+    .dining-gallery {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      padding: 6px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 8px;
+      background: var(--surface-subtle);
+      flex: 1;
+      min-height: 148px;
+      max-height: 290px;
+      overflow-y: auto;
+      align-content: start;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .dining-gallery.drag-over {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+    }
+    .dining-gallery-empty {
+      grid-column: 1 / -1;
+      padding: 24px 12px;
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .dining-card {
+      position: relative;
+      aspect-ratio: 4 / 3;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #e2e8f0;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: border-color 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
+    }
+    .dining-card:hover {
+      border-color: #93c5fd;
+    }
+    .dining-card.selected {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+    }
+    .dining-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 0.2s ease, opacity 0.15s ease;
+    }
+    .dining-card:hover img {
+      transform: scale(1.03);
+    }
+    .dining-card.used img {
+      opacity: 0.56;
+      filter: grayscale(40%);
+    }
+    .dining-sel-badge {
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      min-width: 19px;
+      height: 19px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.3);
+      pointer-events: none;
+    }
+    .dining-card.selected .dining-sel-badge { display: inline-flex; }
+    .dining-res-badge {
+      position: absolute;
+      left: 4px;
+      bottom: 4px;
+      background: rgba(15, 23, 42, 0.72);
+      color: #f8fafc;
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 1px 4px;
+      border-radius: 4px;
+      line-height: 1.3;
+      pointer-events: none;
+      font-variant-numeric: tabular-nums;
+    }
+    .dining-used-badge {
+      position: absolute;
+      right: 4px;
+      bottom: 4px;
+      background: rgba(51, 65, 85, 0.9);
+      color: #f8fafc;
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      line-height: 1.3;
+      pointer-events: none;
+    }
+    .dining-card-actions {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      display: flex;
+      gap: 3px;
+      opacity: 0;
+      transition: opacity 0.12s ease;
+    }
+    .dining-card:hover .dining-card-actions,
+    .dining-card:focus-within .dining-card-actions {
+      opacity: 1;
+    }
+    .dining-icon-btn {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      background: rgba(15, 23, 42, 0.78);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      font-size: 11px;
+      line-height: 1;
+    }
+    .dining-icon-btn:hover { background: var(--primary); }
+    .dining-icon-btn.del { background: rgba(220, 38, 38, 0.9); }
+    .dining-icon-btn.del:hover { background: var(--danger-hover); }
+    .modal-dining-preview { max-width: 640px; }
+    .dining-lightbox-img {
+      max-width: 100%;
+      max-height: 58vh;
+      border-radius: 10px;
+      object-fit: contain;
+      border: 1.5px solid var(--border);
+      background: #0f172a;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+    }
+
     .toast {
       position: fixed;
       bottom: 20px;
@@ -1182,7 +1382,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.1.0</span>
+      <span id="headerVersion" class="version-tag">v1.2.0</span>
       <span class="author-tag">作者：新一</span>
     </div>
 
@@ -1209,7 +1409,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.1.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.2.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -1255,7 +1455,7 @@
 
     <!-- RIGHT: 3-Tier Control Sidebar -->
     <aside id="toolbarPane" class="toolbar-pane">
-      <!-- Tier 1: Fixed Segmented 4-Tab Nav -->
+      <!-- Tier 1: Fixed Segmented 5-Tab Nav -->
       <nav class="sidebar-tabs" role="tablist">
         <button type="button" class="nav-tab active" data-tab="script" onclick="switchSidebarTab('script')">
           <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1270,6 +1470,12 @@
           <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
           <span>昵称头像</span>
           <span id="tabAssetDot" class="tab-alert-dot"></span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="dining" onclick="switchSidebarTab('dining')">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+          <span>聚餐发图</span>
+          <span id="tabDiningPill" class="tab-pill">0</span>
+          <span id="tabDiningDot" class="tab-alert-dot"></span>
         </button>
         <button type="button" class="nav-tab" data-tab="logs" onclick="switchSidebarTab('logs')">
           <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
@@ -1610,7 +1816,107 @@
           </div>
         </div>
 
-        <!-- TAB 4: Live Logs & Advanced Settings -->
+        <!-- TAB 4: HD Watermark-Free Dining Photo Zone -->
+        <div id="pane-dining" class="tab-panel">
+          <!-- One-Click Group Send Card -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="11" y1="2" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                一键发送高清聚餐图
+              </span>
+              <span id="diningSendModeBadge" class="mini-badge">顺序取下 1 张未发</span>
+            </div>
+            <div class="dining-send-row">
+              <div>
+                <label class="field-label">目标群号（留空默认沿用「话术目标」主群号）</label>
+                <input type="text" id="dining_target_group_id" class="group-id-input" placeholder="留空自动沿用主群号"
+                  onkeydown="if(event.key==='Enter'){sendDiningPhotosNow();}" />
+              </div>
+              <div>
+                <label class="field-label">每次发几张</label>
+                <select id="dining_send_count" onchange="updateDiningSendButtonLabel()">
+                  <option value="1" selected>1 张</option>
+                  <option value="2">2 张</option>
+                  <option value="3">3 张</option>
+                  <option value="4">4 张</option>
+                  <option value="5">5 张</option>
+                  <option value="6">6 张</option>
+                  <option value="7">7 张</option>
+                  <option value="8">8 张</option>
+                  <option value="9">9 张</option>
+                </select>
+              </div>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label class="field-label">可选附言（留空则纯发图片）</label>
+              <input type="text" id="dining_caption" placeholder="例如：今晚和朋友小聚一下（留空仅发图）" />
+            </div>
+            <div class="dining-send-actions">
+              <button type="button" id="btnSendDining" class="btn btn-primary btn-dining-send" onclick="sendDiningPhotosNow()">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                <span id="btnSendDiningLabel">一键发送聚餐图到指定群</span>
+              </button>
+              <button type="button" id="btnClearDiningSel" class="btn btn-outline btn-sm hidden" onclick="clearDiningSelection()">取消选择</button>
+            </div>
+            <div class="hint">使用左屏当前已登录账号直发（约 2~4 秒，不重登）；批量任务暂停时也可随时补发。</div>
+          </div>
+
+          <!-- Auto-Collect HD Watermark-Free Dining Photos Card -->
+          <div class="card">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+                自动采集高清无水印聚餐图
+              </span>
+              <span class="mini-badge">实拍风格 · 水印过滤</span>
+            </div>
+            <div class="dining-preset-row">
+              <button type="button" class="dining-preset-chip active" data-kw="朋友聚餐 一大桌菜 饭桌 实拍" onclick="applyDiningPreset(this)">朋友聚餐实拍</button>
+              <button type="button" class="dining-preset-chip" data-kw="家人朋友 饭店包间 圆桌聚餐 实拍" onclick="applyDiningPreset(this)">包间圆桌聚会</button>
+              <button type="button" class="dining-preset-chip" data-kw="朋友火锅烧烤 聚餐 一桌菜 实拍" onclick="applyDiningPreset(this)">火锅烧烤一桌</button>
+              <button type="button" class="dining-preset-chip" data-kw="同事同学聚餐 举杯吃饭 一大桌菜" onclick="applyDiningPreset(this)">同事同学举杯</button>
+            </div>
+            <div class="avatar-ctrl-row">
+              <input type="text" id="dining_keyword" placeholder="输入聚餐关键词，默认：朋友聚餐 一大桌菜 饭桌 实拍" value="朋友聚餐 一大桌菜 饭桌 实拍" oninput="syncDiningPresetActive()" />
+              <input type="number" id="dining_fetch_count" min="1" max="100" value="20" title="每次采集目标张数" />
+              <button id="btnCollectDining" type="button" class="btn btn-primary btn-sm" onclick="collectDiningNow()">自动采集</button>
+            </div>
+            <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+              <input type="checkbox" id="dining_trim_bottom" checked />
+              自动采集轻裁底边 6% 去除角落水印（人工导入原图绝不裁剪）
+            </label>
+          </div>
+
+          <!-- Local HD Dining Photo Gallery & Manual Import Card -->
+          <div class="card card-grow">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                聚餐高清图库（点击选图 · 悬浮放大/单删）
+              </span>
+              <span id="diningCountBadge" class="mini-badge">未发 0 / 共 0 张</span>
+            </div>
+            <div id="diningExhaustedWarn" class="avatar-warn">
+              聚餐图库已全部发送完毕（已自动停发避免群内重复）；请点「自动采集」或「导入文件夹」补充新图，也可直接点选下方图片指定发送。
+            </div>
+            <div class="avatar-tools-row">
+              <button id="btnImportDiningFolder" type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('diningFolderInput').click()" title="选择整个文件夹递归导入高清聚餐图（原图不裁剪）">导入文件夹</button>
+              <button id="btnImportDiningFiles" type="button" class="btn btn-outline btn-xs" onclick="document.getElementById('diningFileInput').click()" title="从电脑选择单张或多张聚餐图导入（原图不裁剪）">导入图片</button>
+              <button type="button" class="btn btn-outline btn-xs" onclick="openDiningDir()" title="打开程序同目录 dining_photos 文件夹">打开目录</button>
+              <button type="button" class="btn btn-outline btn-xs" onclick="refreshDiningNow(false)" title="重新扫描 dining_photos 文件夹">刷新</button>
+              <button type="button" class="btn btn-outline btn-xs" onclick="pruneUsedDiningNow()" title="删除已发送过的图片文件（保留防重复记录）">清理已发</button>
+              <button type="button" class="btn btn-outline btn-xs" onclick="clearDiningNow()" title="清空 dining_photos 文件夹并重置已发记录">清空重置</button>
+              <input id="diningFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalDiningPhotos(this.files, 'folder')" />
+              <input id="diningFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalDiningPhotos(this.files, 'files')" />
+            </div>
+            <div id="diningGallery" class="dining-gallery" title="支持直接将整个聚餐图片文件夹或图片拖放到此处导入">
+              <div class="dining-gallery-empty">暂无聚餐图片<br />点击上方「自动采集」获取高清无水印聚餐实拍，或点「导入文件夹 / 导入图片」（支持直接把文件夹拖到这里，人工导入原图绝不裁剪）。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 5: Live Logs & Advanced Settings -->
         <div id="pane-logs" class="tab-panel">
           <div class="card card-grow">
             <div class="card-title">
@@ -1718,6 +2024,37 @@
     </div>
   </div>
 
+  <!-- HD Dining Photo Lightbox Modal -->
+  <div id="diningLightboxModal" class="modal-backdrop" onclick="if(event.target===this) closeDiningLightbox()">
+    <div class="modal modal-dining-preview">
+      <div class="modal-head">
+        <h2>聚餐高清原图预览</h2>
+        <button class="modal-close" onclick="closeDiningLightbox()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="lightbox-stage">
+          <img id="diningLightboxImg" class="dining-lightbox-img" src="" alt="聚餐高清原图" />
+          <div class="lightbox-meta">
+            <div id="diningLightboxName" style="font-weight:700;color:#0f172a;">-</div>
+            <div id="diningLightboxInfo" style="margin-top:3px;color:#64748b;">-</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-outline btn-sm" onclick="stepDiningLightbox(-1)">上一张</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="stepDiningLightbox(1)">下一张</button>
+          <button type="button" id="btnDiningLightboxToggleSel" class="btn btn-soft-primary btn-sm" onclick="toggleCurrentLightboxDiningSelection()">勾选</button>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="btnDiningLightboxSend" class="btn btn-primary btn-sm" onclick="sendCurrentLightboxDiningPhoto()">直接发这张到群</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="deleteCurrentLightboxDiningPhoto()">删除此图</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="closeDiningLightbox()">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Online Update Modal -->
   <div id="updateModal" class="modal-backdrop">
     <div class="modal">
@@ -1729,7 +2066,7 @@
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.1.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.2.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -1805,7 +2142,7 @@
   <script>
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.1.0';
+    let currentVersion = '1.2.0';
     let latestUpdateInfo = null;
     let isUpdating = false;
     let isApplyingConfig = false;
@@ -2744,6 +3081,603 @@
       }
     }
 
+    // ---- HD Watermark-Free Dining Photo Zone ----
+    let currentDiningList = [];
+    let selectedDiningNames = [];
+    let diningLightboxIdx = -1;
+    let diningImporting = false;
+    let diningSending = false;
+
+    function syncDiningGroupPlaceholder() {
+      const mainGid = (document.getElementById('group_id') && document.getElementById('group_id').value || '').trim();
+      const inp = document.getElementById('dining_target_group_id');
+      if (!inp) return;
+      inp.placeholder = mainGid ? ('留空自动沿用主群号：' + mainGid) : '留空自动沿用主群号（或直接填群号）';
+    }
+
+    function applyDiningPreset(btn) {
+      if (!btn || !btn.dataset.kw) return;
+      const inp = document.getElementById('dining_keyword');
+      if (inp) inp.value = btn.dataset.kw;
+      syncDiningPresetActive();
+      scheduleAutoSave(false);
+    }
+
+    function syncDiningPresetActive() {
+      const val = (document.getElementById('dining_keyword') && document.getElementById('dining_keyword').value || '').trim();
+      document.querySelectorAll('.dining-preset-chip').forEach(ch => {
+        ch.classList.toggle('active', ch.dataset.kw === val);
+      });
+    }
+
+    function updateDiningSendButtonLabel() {
+      const badge = document.getElementById('diningSendModeBadge');
+      const lbl = document.getElementById('btnSendDiningLabel');
+      const clrBtn = document.getElementById('btnClearDiningSel');
+      const cnt = Math.max(1, Math.min(9, parseInt(document.getElementById('dining_send_count').value, 10) || 1));
+      if (selectedDiningNames.length > 0) {
+        if (badge) badge.textContent = '已指定选中 ' + selectedDiningNames.length + ' 张';
+        if (lbl && !diningSending) lbl.textContent = '一键发送已选 ' + selectedDiningNames.length + ' 张聚餐图到指定群';
+        if (clrBtn) clrBtn.classList.remove('hidden');
+      } else {
+        if (badge) badge.textContent = '顺序取下 ' + cnt + ' 张未发';
+        if (lbl && !diningSending) lbl.textContent = cnt > 1 ? ('一键发送下 ' + cnt + ' 张未发聚餐图到指定群') : '一键发送聚餐图到指定群';
+        if (clrBtn) clrBtn.classList.add('hidden');
+      }
+    }
+
+    function clearDiningSelection() {
+      selectedDiningNames = [];
+      renderDiningGalleryGrid();
+      updateDiningSendButtonLabel();
+      if (diningLightboxIdx >= 0) renderDiningLightbox();
+    }
+
+    function toggleDiningSelection(name) {
+      if (!name) return;
+      const idx = selectedDiningNames.indexOf(name);
+      if (idx >= 0) {
+        selectedDiningNames.splice(idx, 1);
+      } else {
+        if (selectedDiningNames.length >= 9) {
+          showToast('单次最多勾选 9 张图片发送');
+          return;
+        }
+        selectedDiningNames.push(name);
+      }
+      renderDiningGalleryGrid();
+      updateDiningSendButtonLabel();
+      if (diningLightboxIdx >= 0) renderDiningLightbox();
+    }
+
+    function renderDiningPool(poolOrItems) {
+      let list = [];
+      let total = 0;
+      let unused = 0;
+      let exhausted = false;
+      if (poolOrItems && !Array.isArray(poolOrItems) && Array.isArray(poolOrItems.items)) {
+        list = poolOrItems.items;
+        total = typeof poolOrItems.total === 'number' ? poolOrItems.total : list.length;
+        unused = typeof poolOrItems.unused === 'number' ? poolOrItems.unused : list.filter(x => !x.used).length;
+        exhausted = !!poolOrItems.exhausted || (total > 0 && unused === 0);
+      } else if (Array.isArray(poolOrItems)) {
+        list = poolOrItems;
+        total = list.length;
+        unused = list.filter(x => !x.used).length;
+        exhausted = total > 0 && unused === 0;
+      }
+
+      currentDiningList = list;
+      const validNames = new Set(list.map(x => x.name));
+      selectedDiningNames = selectedDiningNames.filter(n => validNames.has(n));
+
+      const badge = document.getElementById('diningCountBadge');
+      const warn = document.getElementById('diningExhaustedWarn');
+      const pill = document.getElementById('tabDiningPill');
+      const dot = document.getElementById('tabDiningDot');
+
+      if (pill) pill.textContent = String(unused);
+      if (exhausted) {
+        if (badge) {
+          badge.textContent = '未发 0 / 共 ' + total + ' 张 · 请补充';
+          badge.style.background = '#fef2f2';
+          badge.style.color = '#b91c1c';
+        }
+        if (warn) warn.classList.add('show');
+        if (dot) dot.classList.add('show');
+      } else if (total > 0) {
+        if (badge) {
+          badge.textContent = '未发 ' + unused + ' / 共 ' + total + ' 张';
+          badge.style.background = '#eff6ff';
+          badge.style.color = '#1d4ed8';
+        }
+        if (warn) warn.classList.remove('show');
+        if (dot) dot.classList.remove('show');
+      } else {
+        if (badge) {
+          badge.textContent = '未发 0 / 共 0 张';
+          badge.style.background = '#f1f5f9';
+          badge.style.color = '#475569';
+        }
+        if (warn) warn.classList.remove('show');
+        if (dot) dot.classList.remove('show');
+      }
+
+      renderDiningGalleryGrid();
+      updateDiningSendButtonLabel();
+
+      if (diningLightboxIdx >= 0) {
+        if (currentDiningList.length === 0) {
+          closeDiningLightbox();
+        } else {
+          if (diningLightboxIdx >= currentDiningList.length) diningLightboxIdx = currentDiningList.length - 1;
+          renderDiningLightbox();
+        }
+      }
+    }
+
+    function renderDiningGalleryGrid() {
+      const gallery = document.getElementById('diningGallery');
+      if (!gallery) return;
+      gallery.innerHTML = '';
+      if (!currentDiningList.length) {
+        const empty = document.createElement('div');
+        empty.className = 'dining-gallery-empty';
+        empty.innerHTML = '暂无聚餐图片<br />点击上方「自动采集」获取高清无水印聚餐实拍，或点「导入文件夹 / 导入图片」（支持直接把文件夹拖到这里，人工导入原图绝不裁剪）。';
+        gallery.appendChild(empty);
+        return;
+      }
+
+      const previewMax = Math.min(currentDiningList.length, 90);
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < previewMax; i++) {
+        const item = currentDiningList[i];
+        const selOrder = selectedDiningNames.indexOf(item.name);
+        const card = document.createElement('div');
+        card.className = 'dining-card' + (item.used ? ' used' : '') + (selOrder >= 0 ? ' selected' : '');
+        card.title = item.name + (item.width && item.height ? (' (' + item.width + '×' + item.height + ')') : '') + (item.used ? ' · 已发' : ' · 点击勾选指定发送');
+        card.onclick = () => toggleDiningSelection(item.name);
+
+        const img = document.createElement('img');
+        img.src = item.url;
+        img.alt = item.name;
+        img.loading = 'lazy';
+        card.appendChild(img);
+
+        const selBadge = document.createElement('span');
+        selBadge.className = 'dining-sel-badge';
+        selBadge.textContent = selOrder >= 0 ? ('✓ ' + (selOrder + 1)) : '';
+        card.appendChild(selBadge);
+
+        if (item.width && item.height) {
+          const resBadge = document.createElement('span');
+          resBadge.className = 'dining-res-badge';
+          resBadge.textContent = item.width + '×' + item.height;
+          card.appendChild(resBadge);
+        }
+
+        if (item.used) {
+          const usedBadge = document.createElement('span');
+          usedBadge.className = 'dining-used-badge';
+          usedBadge.textContent = '已发';
+          card.appendChild(usedBadge);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'dining-card-actions';
+
+        const zoomBtn = document.createElement('button');
+        zoomBtn.type = 'button';
+        zoomBtn.className = 'dining-icon-btn';
+        zoomBtn.title = '查看高清原图';
+        zoomBtn.innerHTML = '<svg style="width:11px;height:11px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>';
+        zoomBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          openDiningLightbox(i);
+        };
+        actions.appendChild(zoomBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'dining-icon-btn del';
+        delBtn.title = '删除这张图片';
+        delBtn.textContent = '×';
+        delBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          deleteSingleDiningPhoto(item.name);
+        };
+        actions.appendChild(delBtn);
+
+        card.appendChild(actions);
+        frag.appendChild(card);
+      }
+
+      if (currentDiningList.length > previewMax) {
+        const more = document.createElement('div');
+        more.className = 'dining-gallery-empty';
+        more.style.padding = '8px';
+        more.textContent = '还有 ' + (currentDiningList.length - previewMax) + ' 张图片保存在本地 dining_photos 目录（按顺序自动发送）';
+        frag.appendChild(more);
+      }
+      gallery.appendChild(frag);
+    }
+
+    function openDiningLightbox(idx) {
+      if (!currentDiningList.length) return;
+      diningLightboxIdx = Math.max(0, Math.min(currentDiningList.length - 1, idx));
+      renderDiningLightbox();
+      document.getElementById('diningLightboxModal').classList.add('show');
+    }
+
+    function closeDiningLightbox() {
+      diningLightboxIdx = -1;
+      const m = document.getElementById('diningLightboxModal');
+      if (m) m.classList.remove('show');
+    }
+
+    function stepDiningLightbox(delta) {
+      if (!currentDiningList.length) return;
+      diningLightboxIdx = (diningLightboxIdx + delta + currentDiningList.length) % currentDiningList.length;
+      renderDiningLightbox();
+    }
+
+    function renderDiningLightbox() {
+      const item = currentDiningList[diningLightboxIdx];
+      if (!item) return;
+      document.getElementById('diningLightboxImg').src = item.url;
+      document.getElementById('diningLightboxName').textContent = item.name;
+      const kb = item.size ? (Math.max(1, Math.round(item.size / 1024)) + ' KB') : '-';
+      const dims = (item.width && item.height) ? (item.width + '×' + item.height) : '高清';
+      const st = item.used ? '已发送' : '未发送（待自动顺序发图）';
+      document.getElementById('diningLightboxInfo').textContent = '第 ' + (diningLightboxIdx + 1) + ' / ' + currentDiningList.length + ' 张 · ' + dims + ' · ' + kb + ' · ' + st;
+      const isSel = selectedDiningNames.includes(item.name);
+      const selBtn = document.getElementById('btnDiningLightboxToggleSel');
+      if (selBtn) selBtn.textContent = isSel ? '取消勾选' : '勾选发送';
+    }
+
+    function toggleCurrentLightboxDiningSelection() {
+      const item = currentDiningList[diningLightboxIdx];
+      if (!item) return;
+      toggleDiningSelection(item.name);
+    }
+
+    async function sendCurrentLightboxDiningPhoto() {
+      const item = currentDiningList[diningLightboxIdx];
+      if (!item) return;
+      closeDiningLightbox();
+      await sendDiningPhotosNow([item.name]);
+    }
+
+    async function deleteCurrentLightboxDiningPhoto() {
+      const item = currentDiningList[diningLightboxIdx];
+      if (!item) return;
+      await deleteSingleDiningPhoto(item.name);
+    }
+
+    async function sendDiningPhotosNow(explicitFiles) {
+      if (diningSending) {
+        showToast('正在发送聚餐图片中，请稍候...');
+        return;
+      }
+      const targetGid = (document.getElementById('dining_target_group_id').value || '').trim();
+      const cnt = Math.max(1, Math.min(9, parseInt(document.getElementById('dining_send_count').value, 10) || 1));
+      const caption = (document.getElementById('dining_caption').value || '').trim();
+      const filesToSend = Array.isArray(explicitFiles) && explicitFiles.length > 0
+        ? explicitFiles
+        : (selectedDiningNames.length > 0 ? selectedDiningNames.slice() : []);
+
+      const btn = document.getElementById('btnSendDining');
+      const lbl = document.getElementById('btnSendDiningLabel');
+      diningSending = true;
+      if (btn) btn.disabled = true;
+      if (lbl) lbl.textContent = '正在进入群聊并上传发送...';
+
+      try {
+        const res = await fetch('/api/dining/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target_group_id: targetGid,
+            file_names: filesToSend,
+            count: cnt,
+            caption
+          })
+        });
+        const data = await res.json();
+        if (data.pool || data.items) renderDiningPool(data.pool || data.items);
+        if (data.ok) {
+          if (filesToSend.length > 0) {
+            selectedDiningNames = selectedDiningNames.filter(n => !filesToSend.includes(n));
+            renderDiningGalleryGrid();
+          }
+          const p = data.pool || {};
+          showToast('发送成功！已发 ' + (data.sent_count || 1) + ' 张高清聚餐图到群「' + (data.active_chat || data.target_group_id) + '」（剩余未发 ' + (p.unused ?? 0) + ' 张）');
+        } else {
+          showToast('发送失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('发送请求失败：' + e.message);
+      } finally {
+        diningSending = false;
+        if (btn) btn.disabled = false;
+        updateDiningSendButtonLabel();
+      }
+    }
+
+    async function collectDiningNow() {
+      const btn = document.getElementById('btnCollectDining');
+      const kw = (document.getElementById('dining_keyword').value || '').trim() || '朋友聚餐 一大桌菜 饭桌 实拍';
+      const cnt = Math.max(1, Math.min(100, parseInt(document.getElementById('dining_fetch_count').value, 10) || 20));
+      const trimBottom = document.getElementById('dining_trim_bottom').checked;
+      btn.disabled = true;
+      btn.textContent = '采集中...';
+      try {
+        const res = await fetch('/api/dining/collect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keyword: kw, count: cnt, trim_bottom: trimBottom })
+        });
+        const data = await res.json();
+        if (data.pool || data.items) renderDiningPool(data.pool || data.items);
+        if (data.ok) {
+          const p = data.pool || {};
+          showToast('高清聚餐图采集完成：新增 ' + (data.added || 0) + ' 张（拦截水印源 ' + (data.skipped_watermark || 0) + '），当前未发 ' + (p.unused ?? 0) + ' / 共 ' + (data.total || 0) + ' 张');
+        } else {
+          showToast('采集提示：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('采集请求失败：' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '自动采集';
+      }
+    }
+
+    async function uploadLocalDiningPhotos(files, mode = 'files', explicitFolderName = '') {
+      if (!files || !files.length) return;
+      if (diningImporting) {
+        showToast('正在导入聚餐图片中，请稍候...');
+        return;
+      }
+
+      const allFiles = Array.from(files);
+      const imageFiles = allFiles.filter(isSupportedAvatarFile);
+      const ignoredCount = allFiles.length - imageFiles.length;
+
+      let folderName = explicitFolderName || '';
+      if (!folderName && mode === 'folder') {
+        const samplePath = getAvatarRelPath(imageFiles[0] || allFiles[0]);
+        if (samplePath && samplePath.includes('/')) folderName = samplePath.split('/')[0];
+      }
+
+      if (imageFiles.length === 0) {
+        showToast(mode === 'folder'
+          ? '所选文件夹中未找到图片文件（支持 jpg/png/webp/gif/bmp）'
+          : '未找到有效的图片文件（支持 jpg/png/webp/gif/bmp）');
+        document.getElementById('diningFolderInput').value = '';
+        document.getElementById('diningFileInput').value = '';
+        return;
+      }
+
+      imageFiles.sort((a, b) => getAvatarRelPath(a).localeCompare(getAvatarRelPath(b), undefined, { numeric: true, sensitivity: 'base' }));
+
+      const MAX_FILES_PER_BATCH = 12;
+      const MAX_BYTES_PER_BATCH = 20 * 1024 * 1024;
+      const batches = [];
+      let curBatch = [];
+      let curBytes = 0;
+      for (const f of imageFiles) {
+        const sz = f.size || 0;
+        if (curBatch.length >= MAX_FILES_PER_BATCH || (curBatch.length > 0 && curBytes + sz > MAX_BYTES_PER_BATCH)) {
+          batches.push(curBatch);
+          curBatch = [];
+          curBytes = 0;
+        }
+        curBatch.push(f);
+        curBytes += sz;
+      }
+      if (curBatch.length > 0) batches.push(curBatch);
+
+      const btnFolder = document.getElementById('btnImportDiningFolder');
+      const btnFiles = document.getElementById('btnImportDiningFiles');
+      const activeBtn = mode === 'folder' ? btnFolder : btnFiles;
+      const origFolderLabel = btnFolder ? btnFolder.textContent : '导入文件夹';
+      const origFilesLabel = btnFiles ? btnFiles.textContent : '导入图片';
+
+      diningImporting = true;
+      if (btnFolder) btnFolder.disabled = true;
+      if (btnFiles) btnFiles.disabled = true;
+
+      let totalAdded = 0, totalDup = 0, totalUsed = 0, totalInvalid = 0, processed = 0;
+      let lastPool = null, lastErr = '';
+
+      try {
+        for (let bi = 0; bi < batches.length; bi++) {
+          const batch = batches[bi];
+          if (activeBtn) activeBtn.textContent = '导入中 ' + processed + '/' + imageFiles.length + '...';
+          const fd = new FormData();
+          fd.append('source', mode === 'folder' ? 'folder' : 'files');
+          if (folderName) fd.append('folder_name', folderName);
+          fd.append('batch_index', String(bi + 1));
+          fd.append('batch_total', String(batches.length));
+          for (const f of batch) fd.append('files', f, f.name);
+          const res = await fetch('/api/dining/upload', { method: 'POST', body: fd });
+          const data = await res.json();
+          if (data.pool || data.items) {
+            lastPool = data.pool || null;
+            renderDiningPool(data.pool || data.items);
+          }
+          if (!data.ok) {
+            lastErr = data.error || '未知错误';
+            break;
+          }
+          totalAdded += data.added || 0;
+          totalDup += data.skipped_dup || 0;
+          totalUsed += data.skipped_used || 0;
+          totalInvalid += data.skipped_invalid || 0;
+          processed += batch.length;
+        }
+
+        if (lastErr) {
+          showToast('聚餐图导入中断：' + lastErr + '（已导入 ' + totalAdded + ' 张）');
+        } else {
+          const prefix = mode === 'folder'
+            ? (folderName ? ('文件夹「' + folderName + '」导入完成') : '文件夹导入完成')
+            : '聚餐图片导入完成';
+          const skipParts = [];
+          if (totalDup > 0) skipParts.push('重复 ' + totalDup);
+          if (totalUsed > 0) skipParts.push('已发 ' + totalUsed);
+          if (totalInvalid > 0) skipParts.push('无效/过小 ' + totalInvalid);
+          if (ignoredCount > 0) skipParts.push('非图片 ' + ignoredCount);
+          const skipText = skipParts.length ? ('（跳过' + skipParts.join('、') + '）') : '';
+          const poolText = lastPool ? ('，当前未发 ' + (lastPool.unused ?? 0) + ' / 共 ' + (lastPool.total ?? 0) + ' 张') : '';
+          showToast(prefix + '：新增 ' + totalAdded + ' 张高清图（原图不裁剪）' + skipText + poolText);
+        }
+      } catch (e) {
+        showToast('导入失败：' + e.message);
+      } finally {
+        diningImporting = false;
+        if (btnFolder) { btnFolder.disabled = false; btnFolder.textContent = origFolderLabel; }
+        if (btnFiles) { btnFiles.disabled = false; btnFiles.textContent = origFilesLabel; }
+        document.getElementById('diningFolderInput').value = '';
+        document.getElementById('diningFileInput').value = '';
+      }
+    }
+
+    function initDiningDropZone() {
+      const gallery = document.getElementById('diningGallery');
+      if (!gallery) return;
+      ['dragenter', 'dragover'].forEach((evt) => {
+        gallery.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          gallery.classList.add('drag-over');
+        });
+      });
+      ['dragleave', 'dragend'].forEach((evt) => {
+        gallery.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          gallery.classList.remove('drag-over');
+        });
+      });
+      gallery.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        gallery.classList.remove('drag-over');
+        const dt = e.dataTransfer;
+        if (!dt) return;
+        const items = dt.items ? Array.from(dt.items) : [];
+        const entries = items
+          .map((it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null))
+          .filter(Boolean);
+        if (entries.length > 0) {
+          let hasDir = false;
+          let folderName = '';
+          const collected = [];
+          for (const entry of entries) {
+            if (entry.isDirectory) {
+              hasDir = true;
+              if (!folderName) folderName = entry.name || '';
+            }
+            const sub = await collectFilesFromEntry(entry, '');
+            collected.push(...sub);
+          }
+          if (collected.length > 0) {
+            uploadLocalDiningPhotos(collected, hasDir ? 'folder' : 'files', folderName);
+          } else {
+            showToast('拖入的文件夹中没有找到图片文件');
+          }
+          return;
+        }
+        if (dt.files && dt.files.length > 0) {
+          uploadLocalDiningPhotos(dt.files, 'files');
+        }
+      });
+    }
+
+    async function refreshDiningNow(silent) {
+      try {
+        const res = await fetch('/api/dining', { cache: 'no-store' });
+        const data = await res.json();
+        if (data.ok) {
+          renderDiningPool(data.pool || data.items || []);
+          if (!silent) {
+            const p = data.pool || {};
+            showToast('已刷新聚餐图库：未发 ' + (p.unused ?? 0) + ' / 共 ' + (p.total ?? 0) + ' 张');
+          }
+        }
+      } catch (e) {
+        if (!silent) showToast('刷新失败：' + e.message);
+      }
+    }
+
+    async function openDiningDir() {
+      try {
+        const res = await fetch('/api/dining/open-dir', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          showToast('已打开 dining_photos 文件夹，放完图片后点「刷新」即可查看');
+        } else {
+          showToast('聚餐图片目录：' + (data.dir || 'dining_photos'));
+        }
+      } catch (e) {
+        showToast('打开目录失败：' + e.message);
+      }
+    }
+
+    async function deleteSingleDiningPhoto(name) {
+      if (!name) return;
+      try {
+        const res = await fetch('/api/dining/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          selectedDiningNames = selectedDiningNames.filter(n => n !== name);
+          if (data.pool || data.items) renderDiningPool(data.pool || data.items);
+          showToast('已删除聚餐图片：' + name);
+        } else {
+          showToast('删除失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('删除失败：' + e.message);
+      }
+    }
+
+    async function pruneUsedDiningNow() {
+      try {
+        const res = await fetch('/api/dining/prune-used', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          renderDiningPool(data.pool || data.items || []);
+          showToast('已清理 ' + (data.removed || 0) + ' 张已发送的图片文件（仍保持防重复记录）');
+        } else {
+          showToast('清理失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('清理失败：' + e.message);
+      }
+    }
+
+    async function clearDiningNow() {
+      try {
+        const res = await fetch('/api/dining/clear', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          selectedDiningNames = [];
+          renderDiningPool(data.pool || []);
+          showToast('已清空本地聚餐图库并重置已发记录');
+        } else {
+          showToast('清空失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('清空失败：' + e.message);
+      }
+    }
+
     // ---- Config Collect, Apply & 1.5s Auto-Save Hot-Reload ----
     const DEFAULT_AMOUNT_TIERS = [
       { recharge: '20000', rmb1: '3300', rmb2: '200' },
@@ -2786,6 +3720,8 @@
       const recycleEvery = Number.isFinite(parsedRecycle) ? Math.max(0, Math.min(500, parsedRecycle)) : 15;
       const parsedStart = parseInt(document.getElementById('start_account_index').value, 10);
       const startIdx = Number.isFinite(parsedStart) && parsedStart >= 1 ? parsedStart : 1;
+      const parsedDiningSend = parseInt(document.getElementById('dining_send_count').value, 10);
+      const diningSendCnt = Number.isFinite(parsedDiningSend) ? Math.max(1, Math.min(9, parsedDiningSend)) : 1;
       return {
         url: document.getElementById('url').value.trim(),
         accounts_text: document.getElementById('accounts_text').value,
@@ -2801,6 +3737,12 @@
         auto_avatar_prob: avatarProb,
         avatar_keyword: document.getElementById('avatar_keyword').value.trim() || '头像',
         avatar_fetch_count: parseInt(document.getElementById('avatar_fetch_count').value, 10) || 20,
+        dining_keyword: document.getElementById('dining_keyword').value.trim() || '朋友聚餐 一大桌菜 饭桌 实拍',
+        dining_fetch_count: parseInt(document.getElementById('dining_fetch_count').value, 10) || 20,
+        dining_target_group_id: document.getElementById('dining_target_group_id').value.trim(),
+        dining_send_count: diningSendCnt,
+        dining_caption: document.getElementById('dining_caption').value.trim(),
+        dining_trim_bottom: document.getElementById('dining_trim_bottom').checked,
         auto_change_nick: document.getElementById('auto_change_nick').checked,
         nick_pool_text: document.getElementById('nick_pool_text').value,
         auto_replace_newbie: document.getElementById('auto_replace_newbie').checked,
@@ -2848,6 +3790,12 @@
         document.getElementById('auto_avatar_prob').value = (typeof cfg.auto_avatar_prob === 'number') ? cfg.auto_avatar_prob : 30;
         document.getElementById('avatar_keyword').value = cfg.avatar_keyword || '头像';
         document.getElementById('avatar_fetch_count').value = cfg.avatar_fetch_count || 20;
+        document.getElementById('dining_keyword').value = cfg.dining_keyword || '朋友聚餐 一大桌菜 饭桌 实拍';
+        document.getElementById('dining_fetch_count').value = cfg.dining_fetch_count || 20;
+        document.getElementById('dining_target_group_id').value = cfg.dining_target_group_id || '';
+        document.getElementById('dining_send_count').value = String(cfg.dining_send_count >= 1 && cfg.dining_send_count <= 9 ? cfg.dining_send_count : 1);
+        document.getElementById('dining_caption').value = cfg.dining_caption || '';
+        document.getElementById('dining_trim_bottom').checked = cfg.dining_trim_bottom !== false;
         document.getElementById('auto_change_nick').checked = cfg.auto_change_nick !== false;
         document.getElementById('nick_pool_text').value = cfg.nick_pool_text || '';
         document.getElementById('auto_replace_newbie').checked = cfg.auto_replace_newbie !== false;
@@ -2878,6 +3826,9 @@
         updateAccountCount();
         updateNickCount();
         updateNewbieNickCount();
+        syncDiningGroupPlaceholder();
+        syncDiningPresetActive();
+        updateDiningSendButtonLabel();
       } finally {
         isApplyingConfig = false;
       }
@@ -2910,11 +3861,12 @@
     function initAutoSaveListeners() {
       const vp = document.getElementById('tabViewport');
       if (!vp) return;
-      const ignoreIds = new Set(['ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count', 'start_account_index', 'avatarFolderInput', 'avatarFileInput', 'accountTxtInput']);
+      const ignoreIds = new Set(['ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count', 'start_account_index', 'avatarFolderInput', 'avatarFileInput', 'diningFolderInput', 'diningFileInput', 'accountTxtInput']);
       const handler = (e) => {
         if (isApplyingConfig) return;
         const t = e.target;
         if (!t || !t.id || ignoreIds.has(t.id)) return;
+        if (t.id === 'group_id') syncDiningGroupPlaceholder();
         scheduleAutoSave(false);
       };
       vp.addEventListener('input', handler);
@@ -3560,13 +4512,14 @@
         const res = await fetch('/api/state', { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.1.0';
+        currentVersion = data.version || '1.2.0';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
         applyConfig(data.config);
         applyStatus(data.status);
         renderAvatarPool(data.avatar_pool || data.avatars || []);
+        renderDiningPool(data.dining_pool || data.dining_photos || []);
         if (data.env_status) renderEnvStatus(data.env_status, data.env_status.needs_install);
         if (data.env_progress && data.env_progress.stage && data.env_progress.stage !== 'idle') {
           handleEnvProgress(data.env_progress);
@@ -3711,6 +4664,7 @@
           }
           else if (msg.type === 'clear_logs') document.getElementById('logBox').innerHTML = '';
           else if (msg.type === 'avatars_update') renderAvatarPool(msg.data);
+          else if (msg.type === 'dining_update') renderDiningPool(msg.data);
           else if (msg.type === 'cursors_update' && msg.data) {
             if (typeof msg.data.nick_cursor === 'number') currentNickCursor = msg.data.nick_cursor;
             if (typeof msg.data.newbie_nick_cursor === 'number') currentNewbieNickCursor = msg.data.newbie_nick_cursor;
@@ -3746,7 +4700,7 @@
     // Restore last visited sidebar tab if available
     try {
       const lastTab = localStorage.getItem('autochat_active_tab');
-      if (lastTab && ['script', 'accounts', 'assets', 'logs'].includes(lastTab)) {
+      if (lastTab && ['script', 'accounts', 'assets', 'dining', 'logs'].includes(lastTab)) {
         switchSidebarTab(lastTab);
       }
     } catch (e) {}
@@ -3754,6 +4708,7 @@
     // Launch everything in parallel so none blocks another.
     initSplitResizer();
     initAvatarDropZone();
+    initDiningDropZone();
     initAutoSaveListeners();
     loadState();
     connectSSE();

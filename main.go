@@ -49,6 +49,7 @@ func main() {
 
 	appDir := GetAppDir()
 	_ = EnsureAvatarsDir(appDir)
+	_ = EnsureDiningPhotosDir(appDir)
 	cfgPath := ConfigPath(*cfgFile)
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
@@ -86,6 +87,7 @@ func main() {
 	var cfgMu sync.RWMutex
 	var activeSSE atomic.Int32
 	var avatarCollecting atomic.Bool
+	var diningCollecting atomic.Bool
 	lifecycle := newWindowLifecycle(time.Now().UnixMilli())
 
 	bot.SetStatePersistCallback(func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string) {
@@ -97,10 +99,18 @@ func main() {
 		_ = SaveConfig(cfgPath, cfg)
 		cfgMu.Unlock()
 	})
+	bot.SetDiningPersistCallback(func(diningCursor int, usedDiningHashes []string) {
+		cfgMu.Lock()
+		cfg.DiningCursor = diningCursor
+		cfg.UsedDiningHashes = append([]string(nil), usedDiningHashes...)
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+	})
 	bot.SetConfigProvider(func() Config {
 		cfgMu.RLock()
 		c := cfg
 		c.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
+		c.UsedDiningHashes = append([]string(nil), cfg.UsedDiningHashes...)
 		c.AmountTiers = append([]AmountTier(nil), cfg.AmountTiers...)
 		cfgMu.RUnlock()
 		return c
@@ -116,6 +126,7 @@ func main() {
 		bot.broadcast("progress_update", map[string]any{"start_account_index": nextIdx})
 	})
 	bot.SyncPersistedState(cfg.AvatarCursor, cfg.NickCursor, cfg.NewbieNickCursor, cfg.UsedAvatarHashes)
+	bot.SyncDiningState(cfg.DiningCursor, cfg.UsedDiningHashes)
 	bot.SetStartAccountIndexDisplay(cfg.StartAccountIndex)
 
 	quitCh := make(chan struct{})
@@ -171,6 +182,7 @@ func main() {
 		st, logs := bot.Snapshot()
 		updInfo, updProg := updater.Snapshot()
 		avatarPool, _ := ListAvatarsWithUsed(appDir, c.UsedAvatarHashes)
+		diningPool, _ := ListDiningPhotosWithUsed(appDir, c.UsedDiningHashes)
 		envSt := InspectBrowserEnv(appDir, c.BrowserPath)
 		writeJSON(w, map[string]any{
 			"version":         AppVersion,
@@ -182,6 +194,9 @@ func main() {
 			"avatars":         avatarPool.Items,
 			"avatar_pool":     avatarPool,
 			"avatars_dir":     avatarPool.Dir,
+			"dining_photos":   diningPool.Items,
+			"dining_pool":     diningPool,
+			"dining_dir":      diningPool.Dir,
 			"env_status":      envSt,
 			"env_progress":    envInstaller.Snapshot(),
 			"update_info":     updInfo,
@@ -209,6 +224,9 @@ func main() {
 		newCfg.NewbieNickCursor = cfg.NewbieNickCursor
 		newCfg.AvatarCollectPage = cfg.AvatarCollectPage
 		newCfg.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
+		newCfg.DiningCursor = cfg.DiningCursor
+		newCfg.DiningCollectPage = cfg.DiningCollectPage
+		newCfg.UsedDiningHashes = append([]string(nil), cfg.UsedDiningHashes...)
 		if isAuto && isRunning {
 			// Preserve live breakpoint checkpoint during mid-run auto-saves.
 			newCfg.StartAccountIndex = cfg.StartAccountIndex
@@ -250,6 +268,9 @@ func main() {
 		newCfg.NewbieNickCursor = cfg.NewbieNickCursor
 		newCfg.AvatarCollectPage = cfg.AvatarCollectPage
 		newCfg.UsedAvatarHashes = append([]string(nil), cfg.UsedAvatarHashes...)
+		newCfg.DiningCursor = cfg.DiningCursor
+		newCfg.DiningCollectPage = cfg.DiningCollectPage
+		newCfg.UsedDiningHashes = append([]string(nil), cfg.UsedDiningHashes...)
 		newCfg.Normalize()
 		_ = SaveConfig(cfgPath, newCfg)
 		cfg = newCfg
@@ -617,6 +638,369 @@ func main() {
 		bot.broadcast("avatars_update", pool)
 		bot.Log("info", "已删除单张本地头像: %s（当前可用 %d / 共 %d 张）", req.Name, pool.Unused, pool.Total)
 		writeJSON(w, map[string]any{"ok": true, "pool": pool, "items": pool.Items})
+	})
+
+	mux.HandleFunc("/api/dining", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.RUnlock()
+		pool, err := ListDiningPhotosWithUsed(appDir, used)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ok":    true,
+			"dir":   pool.Dir,
+			"count": pool.Total,
+			"pool":  pool,
+			"items": pool.Items,
+		})
+	})
+
+	mux.HandleFunc("/api/dining/open-dir", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_ = EnsureDiningPhotosDir(appDir)
+		dir := DiningPhotosDir(appDir)
+		if err := openFolderInExplorer(dir); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "dir": dir})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "dir": dir})
+	})
+
+	mux.HandleFunc("/api/dining/file", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		if name == "" || filepath.Base(name) != name || !isAvatarExt(name) {
+			http.NotFound(w, r)
+			return
+		}
+		full := filepath.Join(DiningPhotosDir(appDir), name)
+		data, err := os.ReadFile(full)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", avatarContentType(name))
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("/api/dining/collect", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !diningCollecting.CompareAndSwap(false, true) {
+			writeJSON(w, map[string]any{"ok": false, "error": "正在采集高清聚餐图中，请稍候..."})
+			return
+		}
+		defer diningCollecting.Store(false)
+
+		var req struct {
+			Keyword    string `json:"keyword"`
+			Count      int    `json:"count"`
+			TrimBottom *bool  `json:"trim_bottom"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		cfgMu.Lock()
+		if strings.TrimSpace(req.Keyword) != "" {
+			newKw := strings.TrimSpace(req.Keyword)
+			if newKw != cfg.DiningKeyword {
+				cfg.DiningCollectPage = 0
+			}
+			cfg.DiningKeyword = newKw
+		}
+		if req.Count >= 1 && req.Count <= 100 {
+			cfg.DiningFetchCount = req.Count
+		}
+		if req.TrimBottom != nil {
+			cfg.DiningTrimBottom = *req.TrimBottom
+		}
+		kw := cfg.DiningKeyword
+		cnt := cfg.DiningFetchCount
+		trimBottom := cfg.DiningTrimBottom
+		startPage := cfg.DiningCollectPage
+		used := append([]string(nil), cfg.UsedDiningHashes...)
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+		defer cancel()
+		colRes, err := CollectDiningPhotosWithOptions(ctx, appDir, kw, cnt, startPage, trimBottom, used, bot.Log)
+
+		cfgMu.Lock()
+		cfg.DiningCollectPage = colRes.NextPage
+		_ = SaveConfig(cfgPath, cfg)
+		usedNow := append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.Unlock()
+
+		pool, _ := ListDiningPhotosWithUsed(appDir, usedNow)
+		bot.broadcast("dining_update", pool)
+		if err != nil {
+			writeJSON(w, map[string]any{
+				"ok":                false,
+				"error":             err.Error(),
+				"added":             colRes.Added,
+				"skipped_watermark": colRes.SkippedWatermark,
+				"skipped_low_res":   colRes.SkippedLowRes,
+				"skipped_dup":       colRes.SkippedDup,
+				"total":             pool.Total,
+				"pool":              pool,
+				"items":             pool.Items,
+			})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ok":                true,
+			"added":             colRes.Added,
+			"skipped_watermark": colRes.SkippedWatermark,
+			"skipped_low_res":   colRes.SkippedLowRes,
+			"skipped_dup":       colRes.SkippedDup,
+			"total":             pool.Total,
+			"dir":               pool.Dir,
+			"pool":              pool,
+			"items":             pool.Items,
+		})
+	})
+
+	mux.HandleFunc("/api/dining/upload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_ = EnsureDiningPhotosDir(appDir)
+		if err := r.ParseMultipartForm(96 << 20); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "读取上传聚餐图片失败: " + err.Error()})
+			return
+		}
+		if r.MultipartForm != nil {
+			defer func() { _ = r.MultipartForm.RemoveAll() }()
+		}
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.RUnlock()
+		usedSet := makeUsedSet(used)
+
+		added, skippedDup, skippedUsed, skippedInvalid := 0, 0, 0, 0
+		if r.MultipartForm != nil {
+			for _, fhs := range r.MultipartForm.File {
+				for _, fh := range fhs {
+					f, err := fh.Open()
+					if err != nil {
+						skippedInvalid++
+						continue
+					}
+					raw, rerr := io.ReadAll(io.LimitReader(f, diningMaxUploadBytes+1))
+					_ = f.Close()
+					if rerr != nil || len(raw) == 0 || len(raw) > diningMaxUploadBytes {
+						skippedInvalid++
+						continue
+					}
+					// Manual import: isManual=true, trimBottomPercent=0 (NEVER crops user photos).
+					_, status, serr := SaveDiningPhotoWithStatus(appDir, raw, usedSet, true, 0)
+					if serr != nil {
+						skippedInvalid++
+						continue
+					}
+					switch status {
+					case DiningSavedNew:
+						added++
+					case DiningSkippedUsed:
+						skippedUsed++
+					default:
+						skippedDup++
+					}
+				}
+			}
+		}
+
+		pool, _ := ListDiningPhotosWithUsed(appDir, used)
+		bot.broadcast("dining_update", pool)
+
+		source := strings.TrimSpace(r.FormValue("source"))
+		folderName := strings.TrimSpace(r.FormValue("folder_name"))
+		batchIdx := strings.TrimSpace(r.FormValue("batch_index"))
+		batchTotal := strings.TrimSpace(r.FormValue("batch_total"))
+		label := "本地聚餐图片"
+		if source == "folder" {
+			if folderName != "" {
+				label = "文件夹「" + folderName + "」"
+			} else {
+				label = "聚餐图片文件夹"
+			}
+		}
+		if batchIdx != "" && batchTotal != "" && batchTotal != "1" {
+			bot.Log("info", "聚餐图 %s 导入进度 (%s/%s)：本批新增 %d 张（重复 %d / 已发 %d / 无效 %d），当前未发 %d / 共 %d 张",
+				label, batchIdx, batchTotal, added, skippedDup, skippedUsed, skippedInvalid, pool.Unused, pool.Total)
+		} else {
+			bot.Log("ok", "已从%s导入 %d 张高清聚餐图（原图不裁剪；跳过重复 %d / 已发 %d / 无效 %d），当前未发 %d / 共 %d 张",
+				label, added, skippedDup, skippedUsed, skippedInvalid, pool.Unused, pool.Total)
+		}
+		writeJSON(w, map[string]any{
+			"ok":              true,
+			"added":           added,
+			"skipped_dup":     skippedDup,
+			"skipped_used":    skippedUsed,
+			"skipped_invalid": skippedInvalid,
+			"total":           pool.Total,
+			"pool":            pool,
+			"items":           pool.Items,
+		})
+	})
+
+	mux.HandleFunc("/api/dining/import-folder", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Dir string `json:"dir"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "请求参数解析失败: " + err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.RUnlock()
+
+		res, err := ImportDiningPhotosFromDir(appDir, req.Dir, used)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		bot.broadcast("dining_update", res.Pool)
+		bot.Log("ok", "已从文件夹「%s」导入 %d 张高清聚餐图（共扫描 %d 张，跳过重复 %d / 已发 %d / 无效 %d），当前未发 %d / 共 %d 张",
+			filepath.Base(strings.TrimSpace(req.Dir)), res.Added, res.TotalFiles, res.SkippedDup, res.SkippedUsed, res.SkippedInvalid, res.Pool.Unused, res.Pool.Total)
+		writeJSON(w, map[string]any{
+			"ok":              true,
+			"added":           res.Added,
+			"skipped_dup":     res.SkippedDup,
+			"skipped_used":    res.SkippedUsed,
+			"skipped_invalid": res.SkippedInvalid,
+			"total_files":     res.TotalFiles,
+			"total":           res.Pool.Total,
+			"pool":            res.Pool,
+			"items":           res.Pool.Items,
+		})
+	})
+
+	mux.HandleFunc("/api/dining/prune-used", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.RUnlock()
+		removed, err := ClearUsedDiningPhotoFiles(appDir, used)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		pool, _ := ListDiningPhotosWithUsed(appDir, used)
+		bot.broadcast("dining_update", pool)
+		bot.Log("info", "已清理 %d 张已发送的聚餐图片文件（仍保留防重复记录），剩余未发 %d 张", removed, pool.Unused)
+		writeJSON(w, map[string]any{"ok": true, "removed": removed, "pool": pool, "items": pool.Items})
+	})
+
+	mux.HandleFunc("/api/dining/clear", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if err := ClearDiningPhotos(appDir); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.Lock()
+		cfg.DiningCursor = 0
+		cfg.DiningCollectPage = 0
+		cfg.UsedDiningHashes = []string{}
+		_ = SaveConfig(cfgPath, cfg)
+		cfgMu.Unlock()
+		bot.ResetDiningState(0, nil)
+		pool, _ := ListDiningPhotosWithUsed(appDir, nil)
+		bot.broadcast("dining_update", pool)
+		bot.Log("info", "已清空本地 dining_photos 聚餐图库并重置已发记录")
+		writeJSON(w, map[string]any{"ok": true, "pool": pool, "items": []DiningPhotoInfo{}})
+	})
+
+	mux.HandleFunc("/api/dining/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "参数解析失败: " + err.Error()})
+			return
+		}
+		if err := DeleteDiningPhotoFile(appDir, req.Name); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		used := append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.RUnlock()
+		pool, _ := ListDiningPhotosWithUsed(appDir, used)
+		bot.broadcast("dining_update", pool)
+		bot.Log("info", "已删除单张聚餐图片: %s（当前未发 %d / 共 %d 张）", req.Name, pool.Unused, pool.Total)
+		writeJSON(w, map[string]any{"ok": true, "pool": pool, "items": pool.Items})
+	})
+
+	mux.HandleFunc("/api/dining/send", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			TargetGroupID string   `json:"target_group_id"`
+			FileNames     []string `json:"file_names"`
+			Count         int      `json:"count"`
+			Caption       string   `json:"caption"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		cfgMu.Lock()
+		cfg.DiningTargetGroupID = strings.TrimSpace(req.TargetGroupID)
+		if req.Count >= 1 && req.Count <= 9 {
+			cfg.DiningSendCount = req.Count
+		}
+		cfg.DiningCaption = strings.TrimSpace(req.Caption)
+		_ = SaveConfig(cfgPath, cfg)
+		c := cfg
+		c.UsedDiningHashes = append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		sendRes, err := bot.SendDiningPhotosToGroup(ctx, c, req.TargetGroupID, req.FileNames, req.Count, req.Caption)
+		if err != nil {
+			cfgMu.RLock()
+			usedNow := append([]string(nil), cfg.UsedDiningHashes...)
+			cfgMu.RUnlock()
+			pool, _ := ListDiningPhotosWithUsed(appDir, usedNow)
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "pool": pool, "items": pool.Items})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ok":              true,
+			"target_group_id": sendRes.TargetGroupID,
+			"active_chat":     sendRes.ActiveChat,
+			"sent_files":      sendRes.SentFiles,
+			"sent_count":      sendRes.SentCount,
+			"caption":         sendRes.Caption,
+			"pool":            sendRes.Pool,
+			"items":           sendRes.Pool.Items,
+		})
 	})
 
 	mux.HandleFunc("/api/nicks/reset", func(w http.ResponseWriter, r *http.Request) {

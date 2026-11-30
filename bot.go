@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -109,6 +110,7 @@ var errAccountWatchdogTimeout = errors.New("单账号执行超过 3 分钟硬超
 type Bot struct {
 	mu             sync.Mutex
 	browserStartMu sync.Mutex
+	diningSendMu   sync.Mutex
 
 	appDir            string
 	embeddedView      bool // true in GUI split-screen mode (runs headless Chrome streamed into left pane)
@@ -117,8 +119,11 @@ type Bot struct {
 	nickCursor        int
 	newbieNickCursor  int
 	usedAvatarHashes  []string
+	diningCursor      int
+	usedDiningHashes  []string
 	onCursorsUpdate   func(avatarCursor, nickCursor int)
 	onStatePersist    func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string)
+	onDiningPersist   func(diningCursor int, usedDiningHashes []string)
 	onConfigReload    func() Config
 	onStartIndexSave  func(nextIdx int)
 	randPercent       func() int
@@ -178,6 +183,12 @@ func (b *Bot) SetStatePersistCallback(fn func(avatarCursor, nickCursor, newbieNi
 	b.mu.Unlock()
 }
 
+func (b *Bot) SetDiningPersistCallback(fn func(diningCursor int, usedDiningHashes []string)) {
+	b.mu.Lock()
+	b.onDiningPersist = fn
+	b.mu.Unlock()
+}
+
 // SetConfigProvider registers a hot-reload callback returning the latest saved Config before each account/wait.
 func (b *Bot) SetConfigProvider(fn func() Config) {
 	b.mu.Lock()
@@ -206,6 +217,17 @@ func (b *Bot) SyncPersistedState(avatarCursor, nickCursor, newbieNickCursor int,
 	b.newbieNickCursor = newbieNickCursor
 	b.usedAvatarHashes = append([]string(nil), usedHashes...)
 	b.mu.Unlock()
+}
+
+func (b *Bot) SyncDiningState(cursor int, usedHashes []string) {
+	b.mu.Lock()
+	b.diningCursor = cursor
+	b.usedDiningHashes = append([]string(nil), usedHashes...)
+	b.mu.Unlock()
+}
+
+func (b *Bot) ResetDiningState(cursor int, usedHashes []string) {
+	b.SyncDiningState(cursor, usedHashes)
 }
 
 func (b *Bot) SetStartAccountIndexDisplay(nextIdx int) {
@@ -3003,3 +3025,443 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 		return true
 	}
 }
+
+func (b *Bot) markDiningHashesUsed(hashes ...string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	seen := makeUsedSet(b.usedDiningHashes)
+	for _, h := range hashes {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if _, ok := seen[h]; !ok {
+			seen[h] = struct{}{}
+			b.usedDiningHashes = append(b.usedDiningHashes, h)
+		}
+	}
+	return append([]string(nil), b.usedDiningHashes...)
+}
+
+func (b *Bot) persistDiningState() {
+	b.mu.Lock()
+	cur := b.diningCursor
+	used := append([]string(nil), b.usedDiningHashes...)
+	cb := b.onDiningPersist
+	b.mu.Unlock()
+	if cb != nil {
+		cb(cur, used)
+	}
+}
+
+func (b *Bot) isAlreadyInGroup(browserCtx context.Context, groupID string) (bool, string) {
+	ctx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+	defer cancel()
+	type checkGroupRes struct {
+		Matched bool   `json:"matched"`
+		Name    string `json:"name"`
+	}
+	js := fmt.Sprintf(`((gid) => {
+		const ed = document.querySelector('#chat-editor');
+		if (!ed || ed.offsetParent === null) return { matched: false, name: '' };
+		try {
+			const app = document.querySelector('#app');
+			const st = app && app.__vue__ && app.__vue__.$store && app.__vue__.$store.state;
+			const chatOn = st && st.Ws && st.Ws.chatOn;
+			if (chatOn) {
+				const ids = [chatOn.bizid, chatOn.groupno, chatOn.id, chatOn.groupid]
+					.filter(v => v !== undefined && v !== null)
+					.map(v => String(v).trim());
+				if (ids.includes(gid)) {
+					return { matched: true, name: String(chatOn.name || chatOn.groupname || gid).trim() };
+				}
+			}
+		} catch (e) {}
+		return { matched: false, name: '' };
+	})(%q)`, groupID)
+	res, err := chromedp.Run(ctx, chromedp.Evaluate[checkGroupRes](js))
+	if err != nil {
+		return false, ""
+	}
+	return res.Matched, res.Name
+}
+
+// SendDiningPhotosToGroup sends 1..9 selected or next-unused HD dining photos (with optional caption)
+// to the target group using the account currently logged into the left embedded Chrome browser.
+func (b *Bot) SendDiningPhotosToGroup(ctx context.Context, cfg Config, targetGroupID string, fileNames []string, count int, caption string) (DiningSendResult, error) {
+	var res DiningSendResult
+	b.diningSendMu.Lock()
+	defer b.diningSendMu.Unlock()
+
+	gid := strings.TrimSpace(targetGroupID)
+	if gid == "" {
+		gid = strings.TrimSpace(cfg.DiningTargetGroupID)
+	}
+	if gid == "" {
+		gid = strings.TrimSpace(cfg.GroupID)
+	}
+	if gid == "" {
+		return res, errors.New("请先填写目标群号（留空时自动沿用「话术目标」中的主群号）")
+	}
+	if count < 1 {
+		count = cfg.DiningSendCount
+	}
+	if count < 1 {
+		count = 1
+	}
+	if count > 9 {
+		count = 9
+	}
+	caption = strings.TrimSpace(caption)
+
+	b.mu.Lock()
+	state := b.status.State
+	browserCtx := b.browserCtx
+	cur := b.diningCursor
+	used := append([]string(nil), b.usedDiningHashes...)
+	b.mu.Unlock()
+
+	if state == "running" || state == "waiting_verify" || state == "stopping" {
+		return res, errors.New("当前正在执行批量自动发言，请先点击底部「暂停」后再手动发聚餐图，避免争抢同一个浏览器")
+	}
+
+	var picked []DiningPhotoInfo
+	nextCursor := cur
+	autoPicked := len(fileNames) == 0
+	var err error
+	if autoPicked {
+		picked, nextCursor, _, err = PickNextUnusedDiningPhotos(b.appDir, cur, count, used)
+		if err != nil {
+			return res, err
+		}
+	} else {
+		picked, _, err = ResolveDiningPhotosByNames(b.appDir, fileNames, used)
+		if err != nil {
+			return res, err
+		}
+	}
+
+	absPaths := make([]string, 0, len(picked))
+	sentNames := make([]string, 0, len(picked))
+	sentHashes := make([]string, 0, len(picked))
+	for _, it := range picked {
+		full := filepath.Join(DiningPhotosDir(b.appDir), it.Name)
+		abs, aerr := filepath.Abs(full)
+		if aerr != nil {
+			abs = full
+		}
+		if _, serr := os.Stat(abs); serr != nil {
+			return res, fmt.Errorf("聚餐图片文件不存在: %s", it.Name)
+		}
+		absPaths = append(absPaths, abs)
+		sentNames = append(sentNames, it.Name)
+		sentHashes = append(sentHashes, it.Hash)
+	}
+
+	if browserCtx == nil {
+		return res, errors.New("左侧内置浏览器尚未启动或已关闭，请先启动浏览器并登录算力IM 账号后再发图")
+	}
+
+	// Ensure browser is alive and logged into TioIM home page.
+	if b.Viewport != nil {
+		b.Viewport.SetIdleMode(false)
+	}
+	checkCtx, checkCancel := context.WithTimeout(browserCtx, 5*time.Second)
+	stopCheck := context.AfterFunc(ctx, checkCancel)
+	pageState, perr := chromedp.Run(checkCtx, chromedp.Evaluate[string](`(() => {
+		if (document.querySelector('#tioim-chat-list') || document.querySelector('.navbar')) return 'home';
+		if (document.querySelector('.user-form input[type="password"]') || document.querySelector('.user-form')) return 'login';
+		return 'other';
+	})()`))
+	stopCheck()
+	checkCancel()
+	if perr != nil {
+		return res, fmt.Errorf("左侧内置浏览器连接异常，请点击「重启浏览器」并登录后重试: %w", perr)
+	}
+	if pageState != "home" {
+		return res, errors.New("左侧浏览器尚未登录算力IM 账号，请先在左侧完成登录后再一键发送聚餐图")
+	}
+
+	b.Log("info", "准备一键发送 %d 张高清聚餐图到群号 %s（图片：%s）...", len(picked), gid, strings.Join(sentNames, ", "))
+
+	var activeChat string
+	if matched, chatName := b.isAlreadyInGroup(browserCtx, gid); matched {
+		activeChat = chatName
+		if activeChat == "" {
+			activeChat = gid
+		}
+		b.Log("info", "当前左侧浏览器已在目标群「%s」(%s) 中，直接上传图片...", activeChat, gid)
+	} else {
+		activeChat, err = b.openGroupByID(ctx, browserCtx, gid)
+		if err != nil {
+			return res, fmt.Errorf("进入目标群 %s 失败: %w", gid, err)
+		}
+		b.setStatus(func(s *BotStatus) { s.ActiveChat = activeChat })
+		if !sleepCtx(ctx, 350*time.Millisecond) {
+			return res, context.Canceled
+		}
+	}
+
+	if err := b.sendChatImages(ctx, browserCtx, absPaths, caption); err != nil {
+		return res, err
+	}
+
+	updatedUsed := b.markDiningHashesUsed(sentHashes...)
+	if autoPicked {
+		b.mu.Lock()
+		b.diningCursor = nextCursor
+		b.mu.Unlock()
+	}
+	b.persistDiningState()
+
+	freshPool, _ := ListDiningPhotosWithUsed(b.appDir, updatedUsed)
+	b.broadcast("dining_update", freshPool)
+
+	res = DiningSendResult{
+		TargetGroupID: gid,
+		ActiveChat:    activeChat,
+		SentFiles:     sentNames,
+		SentCount:     len(sentNames),
+		Caption:       caption,
+		Pool:          freshPool,
+	}
+	b.Log("ok", "已成功发送 %d 张高清聚餐图到群「%s」(%s)：%s（剩余未发 %d/%d 张）",
+		len(sentNames), activeChat, gid, strings.Join(sentNames, ", "), freshPool.Unused, freshPool.Total)
+	if freshPool.Exhausted {
+		b.Log("warn", "提示：本地聚餐图库共 %d 张已全部发送完毕！后续自动取图将停发以防群内重复，请采集或导入新图。", freshPool.Total)
+	}
+	return res, nil
+}
+
+// sendChatImages injects local image file(s) into TioIM's main chat toolbar input.chat-send-img via CDP
+// DOM.setFileInputFiles, waits for /chat/img/upload to populate Vuex imgUploadResult (or DOM preview),
+// optionally pastes caption text into #chat-editor, clicks Send, and verifies dispatch completion.
+func (b *Bot) sendChatImages(runCtx, browserCtx context.Context, absPaths []string, caption string) error {
+	if len(absPaths) == 0 {
+		return errors.New("没有待发送的图片文件")
+	}
+	if runCtx.Err() != nil {
+		return context.Canceled
+	}
+
+	type stepRes struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+
+	// Step 1: Ensure chat editor is visible, clear any leftover preview, and tag the main chat input.chat-send-img
+	// (strictly avoiding the secondary input.chat-send-img inside batch-forward modals).
+	prepCtx, prepCancel := context.WithTimeout(browserCtx, 8*time.Second)
+	stopPrep := context.AfterFunc(runCtx, prepCancel)
+	prep, err := chromedp.Run(prepCtx, chromedp.Evaluate[stepRes](`(() => {
+		const ed = document.querySelector('#chat-editor');
+		if (!ed || ed.offsetParent === null) {
+			return { ok: false, reason: '聊天输入框不可见，请确认目标群聊已打开' };
+		}
+		try {
+			const app = document.querySelector('#app');
+			const st = app && app.__vue__ && app.__vue__.$store;
+			if (st && st.state && st.state.Call && Array.isArray(st.state.Call.imgUploadResult) && st.state.Call.imgUploadResult.length > 0) {
+				if (typeof st.commit === 'function') {
+					try { st.commit('setImgUploadResult', []); } catch (e) {}
+				}
+				st.state.Call.imgUploadResult = [];
+			}
+		} catch (e) {}
+		document.querySelectorAll('input[data-autochat-img-input]').forEach(el => el.removeAttribute('data-autochat-img-input'));
+		const all = Array.from(document.querySelectorAll('input.chat-send-img[type="file"], i.iconIMweb_picture input[type="file"]'));
+		const isInModal = (el) => !!el.closest('.modelbody, .el-dialog, .el-dialog__wrapper, .batch, [class*="batch"]');
+		let target = all.find(el => !isInModal(el) && el.parentElement && el.parentElement.offsetParent !== null);
+		if (!target) target = all.find(el => !isInModal(el));
+		if (!target) target = all[0];
+		if (!target) {
+			return { ok: false, reason: '未在当前聊天窗口找到发送图片控件 (input.chat-send-img)' };
+		}
+		target.value = '';
+		target.setAttribute('data-autochat-img-input', '1');
+		return { ok: true, reason: '' };
+	})()`))
+	stopPrep()
+	prepCancel()
+	if err != nil {
+		return fmt.Errorf("准备图片上传控件失败: %w", err)
+	}
+	if !prep.OK {
+		return errors.New(prep.Reason)
+	}
+
+	defer func() {
+		cleanCtx, cleanCancel := context.WithTimeout(browserCtx, 2*time.Second)
+		_ = chromedp.Do(cleanCtx, chromedp.Evaluate[chromedp.Void](`(() => {
+			document.querySelectorAll('input[data-autochat-img-input]').forEach(el => el.removeAttribute('data-autochat-img-input'));
+		})()`))
+		cleanCancel()
+	}()
+
+	// Step 2: Inject local image files via CDP DOM.setFileInputFiles (triggers TioIM's native uploadImg -> /chat/img/upload).
+	uploadCtx, uploadCancel := context.WithTimeout(browserCtx, 15*time.Second)
+	stopUp := context.AfterFunc(runCtx, uploadCancel)
+	err = chromedp.Do(uploadCtx, chromedp.SetUploadFiles(chromedp.CSS(`input[data-autochat-img-input="1"]`), absPaths))
+	stopUp()
+	uploadCancel()
+	if err != nil {
+		return fmt.Errorf("注入待发图片文件失败: %w", err)
+	}
+
+	// Step 3: Poll until TioIM finishes uploading all images to /chat/img/upload.
+	type uploadPoll struct {
+		HasStore    bool   `json:"has_store"`
+		Loading     bool   `json:"loading"`
+		StoreCount  int    `json:"store_count"`
+		DomPreview  int    `json:"dom_preview"`
+		Toast       string `json:"toast"`
+	}
+	expected := len(absPaths)
+	uploadDeadline := time.Now().Add(30 * time.Second)
+	uploaded := false
+	for time.Now().Before(uploadDeadline) {
+		if runCtx.Err() != nil {
+			return context.Canceled
+		}
+		pCtx, pCancel := context.WithTimeout(browserCtx, 4*time.Second)
+		st, perr := chromedp.Run(pCtx, chromedp.Evaluate[uploadPoll](`(() => {
+			let hasStore = false, loading = false, storeCount = 0;
+			try {
+				const app = document.querySelector('#app');
+				const callSt = app && app.__vue__ && app.__vue__.$store && app.__vue__.$store.state && app.__vue__.$store.state.Call;
+				if (callSt) {
+					hasStore = true;
+					loading = !!callSt.fileLoading;
+					storeCount = Array.isArray(callSt.imgUploadResult) ? callSt.imgUploadResult.length : 0;
+				}
+			} catch (e) {}
+			const domPreview = document.querySelectorAll('.upload-img-item, .upload-file-box img, .chat-upload-preview img, [data-upload-preview-item]').length;
+			const toastEl = document.querySelector('.vl-notify-msg, .vl-notify-content, .el-message--error .el-message__content, .el-message__content');
+			const toast = toastEl ? (toastEl.innerText || '').trim() : '';
+			return { has_store: hasStore, loading, store_count: storeCount, dom_preview: domPreview, toast };
+		})()`))
+		pCancel()
+		if perr == nil {
+			if st.Toast != "" && (strings.Contains(st.Toast, "失败") || strings.Contains(st.Toast, "太大") || strings.Contains(st.Toast, "不支持") || strings.Contains(st.Toast, "超出")) {
+				return fmt.Errorf("图片上传被服务端拒绝: %s", st.Toast)
+			}
+			if !st.Loading && ((st.HasStore && st.StoreCount >= expected) || (!st.HasStore && st.DomPreview >= expected)) {
+				uploaded = true
+				break
+			}
+		}
+		if !sleepCtx(runCtx, 220*time.Millisecond) {
+			return context.Canceled
+		}
+	}
+	if !uploaded {
+		return errors.New("等待图片上传到群聊超时（30秒），请检查网络或当前账号是否具备群内发图权限")
+	}
+
+	// Short visible beat so the user sees the uploaded HD image preview inside the left browser before sending.
+	if !sleepCtx(runCtx, 260*time.Millisecond) {
+		return context.Canceled
+	}
+
+	// Step 4: If user entered optional caption text, paste it into #chat-editor before clicking Send.
+	if caption != "" {
+		capCtx, capCancel := context.WithTimeout(browserCtx, 8*time.Second)
+		capRes, cerr := chromedp.Run(capCtx, chromedp.Evaluate[stepRes](fmt.Sprintf(`((text) => {
+			const ed = document.querySelector('#chat-editor');
+			if (!ed || ed.offsetParent === null) return { ok: false, reason: '聊天输入框不可见' };
+			ed.focus();
+			ed.innerHTML = '';
+			const lines = text.split(/\r?\n/);
+			lines.forEach((line, i) => {
+				if (i > 0) ed.appendChild(document.createElement('br'));
+				ed.appendChild(document.createTextNode(line));
+			});
+			ed.dispatchEvent(new Event('input', { bubbles: true }));
+			return { ok: true, reason: '' };
+		})(%q)`, caption)))
+		capCancel()
+		if cerr != nil {
+			return fmt.Errorf("填入附言失败: %w", cerr)
+		}
+		if !capRes.OK {
+			return errors.New(capRes.Reason)
+		}
+		if !sleepCtx(runCtx, 180*time.Millisecond) {
+			return context.Canceled
+		}
+	}
+
+	// Step 5: Click Send button and wait for imgUploadResult to clear (confirming actual dispatch).
+	for attempt := 1; attempt <= 2; attempt++ {
+		sendCtx, sendCancel := context.WithTimeout(browserCtx, 8*time.Second)
+		sendRes, serr := chromedp.Run(sendCtx, chromedp.Evaluate[stepRes](`(() => {
+			const btn = document.querySelector('.chat-send-bot button.primarybtn');
+			if (!btn) return { ok: false, reason: '未找到聊天发送按钮 (.chat-send-bot button.primarybtn)' };
+			btn.click();
+			return { ok: true, reason: '' };
+		})()`))
+		sendCancel()
+		if serr != nil {
+			return fmt.Errorf("点击发送按钮异常: %w", serr)
+		}
+		if !sendRes.OK {
+			return errors.New(sendRes.Reason)
+		}
+
+		confirmDeadline := time.Now().Add(8 * time.Second)
+		rateLimited := false
+		for time.Now().Before(confirmDeadline) {
+			if runCtx.Err() != nil {
+				return context.Canceled
+			}
+			cCtx, cCancel := context.WithTimeout(browserCtx, 4*time.Second)
+			st, cerr := chromedp.Run(cCtx, chromedp.Evaluate[uploadPoll](`(() => {
+				let hasStore = false, loading = false, storeCount = 0;
+				try {
+					const app = document.querySelector('#app');
+					const callSt = app && app.__vue__ && app.__vue__.$store && app.__vue__.$store.state && app.__vue__.$store.state.Call;
+					if (callSt) {
+						hasStore = true;
+						loading = !!callSt.fileLoading;
+						storeCount = Array.isArray(callSt.imgUploadResult) ? callSt.imgUploadResult.length : 0;
+					}
+				} catch (e) {}
+				const domPreview = document.querySelectorAll('.upload-img-item, .upload-file-box img, .chat-upload-preview img, [data-upload-preview-item]').length;
+				const toastEl = document.querySelector('.vl-notify-msg, .vl-notify-content, .el-message__content');
+				const toast = toastEl ? (toastEl.innerText || '').trim() : '';
+				return { has_store: hasStore, loading, store_count: storeCount, dom_preview: domPreview, toast };
+			})()`))
+			cCancel()
+			if cerr == nil {
+				if strings.Contains(st.Toast, "太快") {
+					rateLimited = true
+					break
+				}
+				if strings.Contains(st.Toast, "禁言") || strings.Contains(st.Toast, "拒绝") || strings.Contains(st.Toast, "无权") {
+					return fmt.Errorf("发送图片失败: %s", st.Toast)
+				}
+				if !st.Loading && ((st.HasStore && st.StoreCount == 0) || (!st.HasStore && st.DomPreview == 0)) {
+					return nil
+				}
+			}
+			if !sleepCtx(runCtx, 250*time.Millisecond) {
+				return context.Canceled
+			}
+		}
+		if rateLimited && attempt == 1 {
+			b.Log("warn", "触发群聊发图频率提示，等待 2.5 秒后自动重试发送...")
+			if !sleepCtx(runCtx, 2500*time.Millisecond) {
+				return context.Canceled
+			}
+			continue
+		}
+		if attempt == 1 {
+			b.Log("warn", "图片待发区暂未清空，尝试再次点击发送...")
+			if !sleepCtx(runCtx, 500*time.Millisecond) {
+				return context.Canceled
+			}
+		}
+	}
+	return errors.New("点击发送后图片上传区未清空，请检查网络或目标群禁言设置")
+}
+

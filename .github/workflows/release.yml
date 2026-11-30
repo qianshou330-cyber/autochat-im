@@ -54,6 +54,7 @@ jobs:
               zf.write("AutoChat.exe", "AutoChat.exe")
               zf.write("README.md", "使用说明.txt")
               zf.write("avatars/头像存放说明.txt", "avatars/头像存放说明.txt")
+              zf.write("dining_photos/聚餐图片存放说明.txt", "dining_photos/聚餐图片存放说明.txt")
           '
           ls -lh AutoChat.exe AutoChat-Windows.zip
           echo "SHA256=$SHA"
