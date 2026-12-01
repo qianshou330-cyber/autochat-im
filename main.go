@@ -26,6 +26,9 @@ var indexHTML []byte
 //go:embed ui/avatar.png
 var avatarPNG []byte
 
+//go:embed ui/fonts/nunito-latin.woff2
+var nunitoLatinWOFF2 []byte
+
 func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	cliMode := flag.Bool("cli", false, "Run directly in CLI mode without opening the control panel UI")
@@ -196,6 +199,12 @@ func main() {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(avatarPNG)
+	})
+
+	mux.HandleFunc("/fonts/nunito-latin.woff2", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "font/woff2")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = w.Write(nunitoLatinWOFF2)
 	})
 
 	mux.HandleFunc("/ws/browser", func(w http.ResponseWriter, r *http.Request) {

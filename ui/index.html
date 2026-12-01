@@ -3,10 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
   <title>算力IM 自动登录发言助手 · 作者：新一</title>
   <link rel="icon" type="image/png" href="/avatar.png" />
+  <link rel="preconnect" href="https://fontsapi.zeoseven.com" crossorigin />
+  <link rel="stylesheet" referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css" />
   <style>
+    @font-face {
+      font-family: "Nunito Variable";
+      font-style: normal;
+      font-weight: 200 1000;
+      font-display: swap;
+      src: url("/fonts/nunito-latin.woff2") format("woff2-variations");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
     :root {
+      --app-font: "Nunito Variable", "LXGW 975 Yuan SC 400W", "LXGW 975 Yuan SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --bg: #eef2f6;
       --surface: #ffffff;
       --surface-subtle: #f8fafc;
@@ -25,18 +37,38 @@
       --success-soft: #f0fdf4;
       --warning: #d97706;
       --warning-soft: #fffbeb;
-      --radius: 10px;
-      --radius-sm: 7px;
+      --radius: 14px;
+      --radius-sm: 9px;
+
+      /* Mindmap Branch Semantic Tokens */
+      --c-cyan: #0891b2;
+      --c-cyan-soft: #ecfeff;
+      --c-blue: #2563eb;
+      --c-blue-soft: #eff6ff;
+      --c-indigo: #4f46e5;
+      --c-indigo-soft: #eef2ff;
+      --c-violet: #7c3aed;
+      --c-violet-soft: #f5f3ff;
+      --c-amber: #d97706;
+      --c-amber-soft: #fffbeb;
+      --c-emerald: #059669;
+      --c-emerald-soft: #ecfdf5;
+      --c-rose: #e11d48;
+      --c-rose-soft: #fff1f2;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       height: 100%;
       overflow: hidden;
-      font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: var(--app-font);
+      font-synthesis-weight: auto;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.01em;
       background: var(--bg);
       color: var(--text);
       font-size: 13px;
       line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
     }
     body {
       display: flex;
@@ -393,38 +425,72 @@
       opacity: 1;
     }
 
-    /* RIGHT: Three-Tier Sidebar (Fixed Tabs + Scrollable Body + Sticky Action Dock) */
+    /* RIGHT: Mindmap Node-Tree Studio Sidebar (Clean Light Dot-Grid) */
     .toolbar-pane {
-      width: 452px;
-      min-width: 360px;
-      max-width: 660px;
+      --rp-bg: #f4f7fc;
+      --rp-dot: rgba(100, 116, 139, 0.23);
+      --rp-surface: #ffffff;
+      --rp-surface-2: #f8fafc;
+      --rp-glass: rgba(255, 255, 255, 0.90);
+      --rp-border: rgba(15, 23, 42, 0.09);
+      --rp-border-strong: rgba(15, 23, 42, 0.16);
+      --rp-spine: rgba(100, 116, 139, 0.28);
+      --rp-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 20px -8px rgba(15, 23, 42, 0.09);
+
+      width: 468px;
+      min-width: 372px;
+      max-width: 680px;
       flex-shrink: 0;
-      background: var(--bg);
+      background-color: var(--rp-bg);
+      background-image: radial-gradient(var(--rp-dot) 1.1px, transparent 1.1px);
+      background-size: 18px 18px;
       display: flex;
       flex-direction: column;
       min-height: 0;
       overflow: hidden;
     }
 
-    /* Tier 1: Fixed Segmented 5-Tab Nav */
+    /* Tier 1: Connected 5-Node Mindmap Branch Rail + Flow Breadcrumb Strip */
+    .rp-nav-wrap {
+      padding: 9px 11px 8px;
+      background: var(--rp-glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--rp-border);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+      z-index: 12;
+    }
     .sidebar-tabs {
+      position: relative;
       display: grid;
       grid-template-columns: repeat(5, 1fr);
-      gap: 4px;
-      padding: 6px 7px;
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
+      gap: 5px;
       flex-shrink: 0;
+    }
+    .sidebar-tabs::before {
+      content: "";
+      position: absolute;
+      left: 10%;
+      right: 10%;
+      top: 17px;
+      height: 1.5px;
+      background: var(--rp-spine);
+      z-index: 0;
+      pointer-events: none;
     }
     .nav-tab {
       position: relative;
-      border: 1px solid transparent;
-      background: var(--surface-subtle);
+      z-index: 1;
+      border: 1.5px solid var(--rp-border);
+      background: var(--rp-surface);
       color: var(--muted);
-      border-radius: 8px;
+      border-radius: 12px;
       padding: 6px 2px 5px;
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 700;
       font-family: inherit;
       cursor: pointer;
       display: inline-flex;
@@ -432,182 +498,438 @@
       align-items: center;
       justify-content: center;
       gap: 3px;
-      transition: background 0.15s, color 0.15s, border-color 0.15s;
+      transition: transform 0.16s ease, background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
       white-space: nowrap;
       min-width: 0;
     }
-    .nav-tab:hover { color: var(--text); background: #eef2f6; }
+    .nav-tab:hover {
+      color: var(--text);
+      border-color: var(--node-c, var(--primary));
+      transform: translateY(-1px);
+    }
     .nav-tab.active {
-      background: var(--primary-soft);
-      color: var(--primary-hover);
-      border-color: #bfdbfe;
-      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
+      background: color-mix(in srgb, var(--node-c, var(--primary)) 10%, #ffffff);
+      color: var(--node-c, var(--primary-hover));
+      border-color: var(--node-c, var(--primary));
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--node-c, var(--primary)) 15%, transparent), var(--rp-shadow);
+    }
+    .rail-ico {
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: var(--rp-surface-2);
+      color: var(--muted);
+      transition: background 0.16s ease, color 0.16s ease;
+    }
+    .nav-tab.active .rail-ico {
+      background: var(--node-c, var(--primary));
+      color: #ffffff;
+    }
+    .nav-tab.is-live-pulse {
+      border-color: var(--node-c, var(--primary));
+      animation: mindPulseHalo 1.9s ease-in-out infinite;
+    }
+    .nav-tab.is-live-pulse .rail-ico {
+      background: var(--node-c, var(--primary));
+      color: #ffffff;
+    }
+    @keyframes mindPulseHalo {
+      0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--node-c, var(--primary)) 22%, transparent); }
+      50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--node-c, var(--primary)) 10%, transparent); }
     }
     .tab-pill {
       position: absolute;
-      top: 3px;
-      right: 3px;
+      top: -5px;
+      right: -4px;
+      min-width: 18px;
+      height: 16px;
       font-size: 9.5px;
-      font-weight: 700;
+      font-weight: 800;
       padding: 0 4px;
       border-radius: 999px;
-      background: #e2e8f0;
-      color: #475569;
-      line-height: 1.45;
+      background: var(--node-c, #64748b);
+      color: #ffffff;
+      border: 1.5px solid #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
       font-variant-numeric: tabular-nums;
       pointer-events: none;
     }
-    .nav-tab.active .tab-pill {
-      background: #dbeafe;
-      color: var(--primary-hover);
-    }
     .tab-alert-dot {
       display: none;
-      width: 7px;
-      height: 7px;
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
       background: var(--danger);
+      border: 1.5px solid #ffffff;
       position: absolute;
-      top: 4px;
-      right: 5px;
+      top: -2px;
+      left: -2px;
     }
     .tab-alert-dot.show { display: block; }
 
-    /* Tier 2: Tab Content Viewport */
+    /* Sub-strip: Active Branch Breadcrumbs + Quick Fold Button */
+    .rp-flow-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 9px;
+      background: var(--rp-surface-2);
+      border: 1px solid var(--rp-border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .rp-flow-crumbs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+      white-space: nowrap;
+    }
+    .rp-flow-crumbs::-webkit-scrollbar { display: none; }
+    .crumb-pill {
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-border);
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all 0.14s ease;
+      font-family: inherit;
+    }
+    .crumb-pill:hover {
+      border-color: var(--active-branch-c, var(--c-cyan));
+      color: var(--active-branch-c, var(--c-cyan));
+    }
+    .crumb-pill.lit {
+      background: color-mix(in srgb, var(--active-branch-c, var(--c-cyan)) 13%, #ffffff);
+      border-color: color-mix(in srgb, var(--active-branch-c, var(--c-cyan)) 35%, transparent);
+      color: var(--active-branch-c, var(--c-cyan));
+    }
+    .crumb-arrow { color: #94a3b8; font-size: 10px; flex-shrink: 0; }
+    .rp-mini-btn {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--rp-border-strong);
+      background: var(--rp-surface);
+      color: var(--text-secondary);
+      font-size: 10.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+      font-family: inherit;
+      transition: all 0.14s ease;
+    }
+    .rp-mini-btn:hover { background: #eff6ff; border-color: #93c5fd; color: var(--primary-hover); }
+
+    /* Tier 2: Vertical Mindmap Node-Tree Viewport */
     .tab-viewport {
       flex: 1;
       min-height: 0;
       overflow-y: auto;
-      padding: 8px;
+      padding: 11px 11px 10px 9px;
       display: flex;
       flex-direction: column;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(100, 116, 139, 0.28) transparent;
     }
+    .tab-viewport::-webkit-scrollbar { width: 5px; }
+    .tab-viewport::-webkit-scrollbar-track { background: transparent; }
+    .tab-viewport::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.28); border-radius: 999px; }
+
     .tab-panel {
       display: none;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
       min-height: 100%;
+      position: relative;
+      padding-left: 22px;
     }
     .tab-panel.active { display: flex; }
+    .tab-panel::before {
+      content: "";
+      position: absolute;
+      left: 8px;
+      top: 18px;
+      bottom: 24px;
+      width: 2px;
+      border-radius: 2px;
+      background: linear-gradient(180deg, var(--tree-c, var(--c-cyan)), var(--rp-spine));
+      opacity: 0.65;
+      pointer-events: none;
+    }
 
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 9px 10px;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    /* Mindmap Collapsible Node Card */
+    .card, .m-node {
+      position: relative;
+      background: var(--rp-surface);
+      border: 1.5px solid var(--rp-border);
+      border-radius: 14px;
+      box-shadow: var(--rp-shadow);
       flex-shrink: 0;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .m-node:hover {
+      border-color: color-mix(in srgb, var(--nc, var(--c-cyan)) 42%, var(--rp-border));
+    }
+    .m-node::before {
+      content: "";
+      position: absolute;
+      left: -15px;
+      top: 19px;
+      width: 15px;
+      height: 10px;
+      border-left: 2px solid color-mix(in srgb, var(--nc, var(--c-cyan)) 55%, var(--rp-spine));
+      border-bottom: 2px solid color-mix(in srgb, var(--nc, var(--c-cyan)) 55%, var(--rp-spine));
+      border-bottom-left-radius: 9px;
+      pointer-events: none;
+    }
+    .m-node::after {
+      content: "";
+      position: absolute;
+      left: -5.5px;
+      top: 24px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--nc, var(--c-cyan));
+      border: 2px solid var(--rp-surface);
+      box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--nc, var(--c-cyan)) 22%, transparent);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .m-node.is-live-pulse {
+      border-color: color-mix(in srgb, var(--nc, var(--c-cyan)) 60%, var(--rp-border));
+    }
+    .m-node.is-live-pulse::after {
+      animation: portPulse 1.5s ease-in-out infinite;
+    }
+    @keyframes portPulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 0 3px color-mix(in srgb, var(--nc, var(--c-cyan)) 35%, transparent); }
+      50% { transform: scale(1.25); box-shadow: 0 0 0 7px color-mix(in srgb, var(--nc, var(--c-cyan)) 12%, transparent); }
     }
     .card-grow {
       flex: 1;
       display: flex;
       flex-direction: column;
-      min-height: 240px;
+      min-height: 230px;
     }
-    .card-title {
-      font-size: 12.5px;
-      font-weight: 700;
-      color: #1e293b;
-      margin-bottom: 6px;
+    .card-grow.collapsed {
+      flex: 0 0 auto;
+      min-height: 0;
+    }
+    .m-node-head {
+      padding: 9px 11px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
+      cursor: pointer;
+      user-select: none;
     }
-    .card-title-left {
+    .m-node-head-l {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 7px;
       min-width: 0;
     }
-    .card-title-left svg { color: var(--primary); }
-    .mini-badge {
+    .m-step-ico {
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--nc, var(--c-cyan)) 14%, transparent);
+      color: var(--nc, var(--c-cyan));
+      display: grid;
+      place-items: center;
       font-size: 11px;
-      font-weight: 600;
-      padding: 1px 7px;
-      border-radius: 999px;
-      background: var(--primary-soft);
-      color: var(--primary-hover);
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+    .m-node-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
       white-space: nowrap;
-      max-width: 210px;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .m-node-head-r {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .m-chev {
+      width: 18px;
+      height: 18px;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      font-size: 11px;
+      transition: transform 0.18s ease;
+      flex-shrink: 0;
+    }
+    .m-node.collapsed .m-chev { transform: rotate(-90deg); }
+    .m-node-body {
+      padding: 9px 11px 11px;
+      border-top: 1px dashed var(--rp-border);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex: 1;
+      min-height: 0;
+    }
+    .m-node.collapsed .m-node-body { display: none; }
 
-    .field { margin-bottom: 6px; }
+    .mini-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--nc, var(--primary)) 13%, #ffffff);
+      color: var(--nc, var(--primary-hover));
+      border: 1px solid color-mix(in srgb, var(--nc, var(--primary)) 26%, transparent);
+      white-space: nowrap;
+      max-width: 175px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .field { margin-bottom: 5px; }
     .field:last-child { margin-bottom: 0; }
     label.field-label {
       display: block;
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 700;
       color: #475569;
       margin-bottom: 3px;
     }
     input[type="text"],
+    input[type="password"],
     input[type="number"],
     select,
     textarea {
       width: 100%;
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-sm);
-      padding: 5px 8px;
+      padding: 6px 9px;
       font-size: 12.5px;
       font-family: inherit;
+      font-variant-numeric: tabular-nums;
       color: var(--text);
-      background: #fff;
+      background: #f8fafc;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
     }
+    input[type="number"], .group-id-input { font-weight: 700; }
     input:focus, select:focus, textarea:focus {
       outline: none;
-      border-color: var(--primary);
-      box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.14);
+      border-color: var(--c-indigo);
+      background: #ffffff;
+      box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
     }
-    textarea { resize: vertical; line-height: 1.45; }
-    #message_text { min-height: 76px; }
+    textarea { resize: vertical; line-height: 1.5; }
+    #message_text { min-height: 90px; }
     #accounts_text {
-      min-height: 62px;
-      font-family: "Consolas", "Cascadia Mono", monospace;
+      min-height: 66px;
+      font-family: "Nunito Variable", "Consolas", "Cascadia Mono", monospace;
       font-size: 12px;
     }
     .group-id-input {
-      font-size: 15px !important;
-      font-weight: 700;
+      font-size: 14.5px !important;
+      font-weight: 800;
       border: 1.5px solid #93c5fd !important;
       background: #f8fbff !important;
     }
-    .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 7px; }
+    .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 2px; }
     .mode-tab {
-      border: 1.5px solid var(--border-strong);
-      border-radius: 8px;
-      padding: 5px 8px;
+      border: 1.5px solid var(--rp-border-strong);
+      border-radius: 10px;
+      padding: 6px 9px;
       background: var(--surface-subtle);
       cursor: pointer;
       text-align: left;
       font-family: inherit;
+      transition: all 0.15s ease;
     }
     .mode-tab strong { display: block; font-size: 12px; color: #1e293b; }
     .mode-tab span { display: block; font-size: 10.5px; color: var(--muted); }
-    .mode-tab.active { border-color: var(--primary); background: var(--primary-soft); }
-    .mode-tab.active strong { color: var(--primary-hover); }
+    .mode-tab.active { border-color: var(--c-cyan); background: var(--c-cyan-soft); }
+    .mode-tab.active strong { color: #0e7490; }
     .hidden { display: none !important; }
-    .hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .row-3 { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; }
+    .row-3 { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 6px; }
 
+    /* Pure-CSS Apple-Style Silky Toggle Switches (preserves original checkbox DOM & IDs) */
     .check-item {
       display: flex;
+      flex-direction: row-reverse;
       align-items: center;
-      gap: 6px;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      padding: 3px 2px;
       font-size: 12px;
+      font-weight: 600;
       color: var(--text-secondary);
       cursor: pointer;
       user-select: none;
     }
     .check-item input[type="checkbox"] {
-      width: 14px;
-      height: 14px;
-      accent-color: var(--primary);
+      -webkit-appearance: none;
+      appearance: none;
+      position: relative;
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      border: none;
       cursor: pointer;
       flex-shrink: 0;
+      padding: 0;
+      transition: background 0.18s ease;
+    }
+    .check-item input[type="checkbox"]::after {
+      content: "";
+      position: absolute;
+      top: 2.5px;
+      left: 2.5px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+      transition: transform 0.18s cubic-bezier(0.34, 1.4, 0.64, 1);
+    }
+    .check-item input[type="checkbox"]:checked {
+      background: var(--nc, var(--c-indigo));
+    }
+    .check-item input[type="checkbox"]:checked::after {
+      transform: translateX(15px);
+    }
+    .check-item input[type="checkbox"]:focus-visible {
+      outline: 2px solid var(--c-indigo);
+      outline-offset: 2px;
+    }
+    .avatar-top-row .check-item,
+    .amount-tiers-head .check-item {
+      flex: 1;
+      min-width: 0;
+      width: auto;
     }
 
     /* Buttons */
@@ -979,13 +1301,15 @@
     }
     details.adv-card[open] summary { margin-bottom: 8px; }
 
-    /* Tier 3: Permanent Sticky Bottom Action Dock */
+    /* Tier 3: Floating Rounded Bottom Action Dock */
     .action-dock {
       flex-shrink: 0;
-      background: var(--surface);
-      border-top: 1px solid var(--border-strong);
-      padding: 8px 10px 9px;
-      box-shadow: 0 -3px 12px rgba(15, 23, 42, 0.06);
+      margin: 4px 10px 10px;
+      background: #ffffff;
+      border: 1.5px solid rgba(15, 23, 42, 0.09);
+      border-radius: 15px;
+      padding: 9px 11px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 12px 26px -10px rgba(15, 23, 42, 0.12);
       display: flex;
       flex-direction: column;
       gap: 7px;
@@ -993,10 +1317,10 @@
     }
     .dock-countdown {
       display: none;
-      background: #f0f7ff;
-      border: 1px solid #bfdbfe;
-      border-radius: 8px;
-      padding: 6px 8px;
+      background: #f8fafc;
+      border: 1px solid rgba(15, 23, 42, 0.09);
+      border-radius: 10px;
+      padding: 6px 9px;
       flex-direction: column;
       gap: 5px;
     }
@@ -1006,9 +1330,9 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      font-size: 11.5px;
-      color: #1e3a8a;
-      font-weight: 600;
+      font-size: 11px;
+      color: #334155;
+      font-weight: 700;
     }
     .dock-cd-label {
       overflow: hidden;
@@ -1017,15 +1341,15 @@
       font-variant-numeric: tabular-nums;
     }
     .dock-cd-track {
-      height: 5px;
-      background: #dbeafe;
+      height: 4px;
+      background: rgba(15, 23, 42, 0.09);
       border-radius: 999px;
       overflow: hidden;
     }
     .dock-cd-bar {
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, #2563eb, #3b82f6);
+      background: linear-gradient(90deg, var(--c-indigo), var(--c-cyan));
       border-radius: 999px;
       transition: width 0.35s linear;
     }
@@ -1034,25 +1358,66 @@
       align-items: center;
       gap: 6px;
     }
-    .dock-actions .btn-start { flex: 1; }
+    .dock-actions .btn {
+      height: 36px;
+      border-radius: 10px;
+      font-weight: 700;
+    }
+    .dock-actions .btn-start {
+      flex: 1;
+      background: linear-gradient(135deg, #4f46e5, #2563eb);
+      color: #ffffff;
+      border: none;
+      box-shadow: 0 6px 14px -4px rgba(37, 99, 235, 0.50);
+    }
+    .dock-actions .btn-start:hover:not(:disabled) {
+      filter: brightness(1.06);
+      background: linear-gradient(135deg, #4338ca, #1d4ed8);
+    }
+    .dock-actions .btn-warning {
+      background: var(--c-amber-soft);
+      color: var(--c-amber);
+      border: 1px solid color-mix(in srgb, var(--c-amber) 34%, transparent);
+    }
+    .dock-actions .btn-warning:hover:not(:disabled) { background: #fef3c7; }
+    .dock-actions .btn-danger {
+      background: var(--c-rose-soft);
+      color: var(--c-rose);
+      border: 1px solid color-mix(in srgb, var(--c-rose) 34%, transparent);
+    }
+    .dock-actions .btn-danger:hover:not(:disabled) { background: #ffe4e6; }
+    .dock-actions .btn-outline {
+      background: #f8fafc;
+      border-color: rgba(15, 23, 42, 0.14);
+    }
     .dock-save-wrap {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--muted);
     }
     .save-dot {
       display: inline-block;
-      width: 6px;
-      height: 6px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: var(--success);
+      background: var(--c-emerald);
       margin-right: 4px;
       vertical-align: middle;
     }
     .save-dot.dirty { background: var(--warning); }
     .save-dot.saving { background: var(--primary); animation: pulse 0.9s infinite; }
+
+    /* Dining Hero Send Button Accent */
+    .btn-dining-send {
+      background: linear-gradient(135deg, #f59e0b, #d97706) !important;
+      border: none !important;
+      color: #ffffff !important;
+      border-radius: 10px !important;
+      box-shadow: 0 5px 14px -4px rgba(217, 119, 6, 0.50);
+    }
+    .btn-dining-send:hover:not(:disabled) { filter: brightness(1.05); }
 
     /* Modals */
     .modal-backdrop {
@@ -1382,7 +1747,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.3.0</span>
+      <span id="headerVersion" class="version-tag">v1.4.0</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -1410,7 +1775,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.3.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.4.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -1454,99 +1819,128 @@
     <!-- Draggable Split Resizer -->
     <div id="splitResizer" class="split-resizer" title="左右拖动调节栏宽，双击恢复默认宽度"></div>
 
-    <!-- RIGHT: 3-Tier Control Sidebar -->
+    <!-- RIGHT: 3-Tier Light Dot-Grid Mindmap Control Sidebar -->
     <aside id="toolbarPane" class="toolbar-pane">
-      <!-- Tier 1: Fixed Segmented 5-Tab Nav -->
-      <nav class="sidebar-tabs" role="tablist">
-        <button type="button" class="nav-tab active" data-tab="script" onclick="switchSidebarTab('script')">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          <span>话术目标</span>
-        </button>
-        <button type="button" class="nav-tab" data-tab="accounts" onclick="switchSidebarTab('accounts')">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          <span>账号切号</span>
-          <span id="tabAcctPill" class="tab-pill">0</span>
-        </button>
-        <button type="button" class="nav-tab" data-tab="assets" onclick="switchSidebarTab('assets')">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-          <span>昵称头像</span>
-          <span id="tabAssetDot" class="tab-alert-dot"></span>
-        </button>
-        <button type="button" class="nav-tab" data-tab="dining" onclick="switchSidebarTab('dining')">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
-          <span>聚餐发图</span>
-          <span id="tabDiningPill" class="tab-pill">0</span>
-          <span id="tabDiningDot" class="tab-alert-dot"></span>
-        </button>
-        <button type="button" class="nav-tab" data-tab="logs" onclick="switchSidebarTab('logs')">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
-          <span>日志设置</span>
-          <span id="tabLogDot" class="tab-alert-dot"></span>
-        </button>
-      </nav>
+      <!-- Tier 1: Connected 5-Node Mindmap Branch Rail + Flow Breadcrumb Strip -->
+      <div class="rp-nav-wrap">
+        <nav class="sidebar-tabs" role="tablist" aria-label="功能分区导轨">
+          <button type="button" class="nav-tab active" data-tab="script" style="--node-c:var(--c-cyan);" onclick="switchSidebarTab('script')">
+            <span class="rail-ico"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+            <span>话术目标</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="accounts" style="--node-c:var(--c-blue);" onclick="switchSidebarTab('accounts')">
+            <span id="tabAcctPill" class="tab-pill">0</span>
+            <span class="rail-ico"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+            <span>账号切号</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="assets" style="--node-c:var(--c-violet);" onclick="switchSidebarTab('assets')">
+            <span id="tabAssetDot" class="tab-alert-dot"></span>
+            <span class="rail-ico"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></span>
+            <span>昵称头像</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="dining" style="--node-c:var(--c-amber);" onclick="switchSidebarTab('dining')">
+            <span id="tabDiningPill" class="tab-pill">0</span>
+            <span id="tabDiningDot" class="tab-alert-dot"></span>
+            <span class="rail-ico"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg></span>
+            <span>聚餐发图</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="logs" style="--node-c:var(--c-emerald);" onclick="switchSidebarTab('logs')">
+            <span id="tabLogDot" class="tab-alert-dot"></span>
+            <span class="rail-ico"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></span>
+            <span>日志设置</span>
+          </button>
+        </nav>
 
-      <!-- Tier 2: Tab Panels -->
+        <div id="rpFlowStrip" class="rp-flow-strip" style="--active-branch-c:var(--c-cyan);">
+          <div id="rpFlowCrumbs" class="rp-flow-crumbs"></div>
+          <button type="button" id="btnFoldAllNodes" class="rp-mini-btn" onclick="toggleAllNodesFold()" title="一键折叠或展开当前页签全部节点">折叠</button>
+        </div>
+      </div>
+
+      <!-- Tier 2: Vertical Connected Mindmap Node Trees -->
       <div class="tab-viewport" id="tabViewport">
         <!-- TAB 1: Script & Target -->
-        <div id="pane-script" class="tab-panel active">
-          <!-- Target Group / Favorites -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
-                发言目标
-              </span>
-              <span id="activeChatBadge" class="mini-badge" style="background:#f1f5f9;color:#475569;">当前：-</span>
+        <div id="pane-script" class="tab-panel active" style="--tree-c:var(--c-cyan);">
+          <!-- Node 1: Target Group / Favorites -->
+          <div id="node-script-target" class="m-node" data-node-id="node-script-target" style="--nc:var(--c-cyan);">
+            <div class="m-node-head" onclick="toggleMindNode('node-script-target')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">①</span>
+                <span class="m-node-title">发言目标路由</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="activeChatBadge" class="mini-badge">当前：-</span>
+                <span class="m-chev">▾</span>
+              </div>
             </div>
-            <div class="mode-tabs">
-              <button type="button" id="tabGroupId" class="mode-tab active" onclick="setTargetMode('group_id')">
-                <strong>① 指定群号</strong>
-                <span>+ → 查找 → 查看/自动加群</span>
-              </button>
-              <button type="button" id="tabChatName" class="mode-tab" onclick="setTargetMode('chat_name')">
-                <strong>② 收藏夹 / 会话名</strong>
-                <span>默认“我的收藏”</span>
-              </button>
-            </div>
-            <div id="groupIdBox" class="field">
-              <input type="text" id="group_id" class="group-id-input" placeholder="输入目标群号，例如：1231231"
-                onkeydown="if(event.key==='Enter'){startBot();}" />
-            </div>
-            <div id="chatNameBox" class="field hidden">
-              <input type="text" id="target_chat" placeholder="我的收藏" />
+            <div class="m-node-body">
+              <div class="mode-tabs">
+                <button type="button" id="tabGroupId" class="mode-tab active" onclick="setTargetMode('group_id')">
+                  <strong>① 指定群号</strong>
+                  <span>+ → 查找 → 查看/自动加群</span>
+                </button>
+                <button type="button" id="tabChatName" class="mode-tab" onclick="setTargetMode('chat_name')">
+                  <strong>② 收藏夹 / 会话名</strong>
+                  <span>默认“我的收藏”</span>
+                </button>
+              </div>
+              <div id="groupIdBox" class="field">
+                <input type="text" id="group_id" class="group-id-input" placeholder="输入目标群号，例如：1231231"
+                  onkeydown="if(event.key==='Enter'){startBot();}" />
+              </div>
+              <div id="chatNameBox" class="field hidden">
+                <input type="text" id="target_chat" placeholder="我的收藏" />
+              </div>
             </div>
           </div>
 
-          <!-- Custom Built-in Text & 3-Tier Random Amounts -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                自定义内置文本
-              </span>
-              <span class="mini-badge">自动采集昵称并粘贴发送</span>
-            </div>
-            <div class="field">
-              <textarea id="message_text" placeholder="推荐人：鱼&#10;新伙伴：杜&#10;充值金额：20000&#10;人民币：3300&#10;人民币：200"></textarea>
-            </div>
-            <div style="display:flex;flex-direction:column;gap:4px;">
-              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-                <input type="checkbox" id="auto_replace_referrer" checked />
-                自动把「推荐人：...」替换为当前账号昵称
-              </label>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-                <label class="check-item">
-                  <input type="checkbox" id="split_by_line" />
-                  按每行拆成多条发送
-                </label>
-                <span class="hint" style="margin:0;">变量：<code>{nick}</code> <code>{新人}</code> <code>{time}</code></span>
+          <!-- Node 2: Custom Dynamic Message Text -->
+          <div id="node-script-msg" class="m-node" data-node-id="node-script-msg" style="--nc:var(--c-indigo);">
+            <div class="m-node-head" onclick="toggleMindNode('node-script-msg')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">②</span>
+                <span class="m-node-title">自定义动态话术</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumScriptMsg" class="mini-badge">替换推荐人 · 整段</span>
+                <span class="m-chev">▾</span>
               </div>
             </div>
-            <div class="amount-tiers-box">
-              <div class="amount-tiers-head">
-                <label class="check-item" style="color:#b45309;font-weight:600;">
+            <div class="m-node-body">
+              <div class="field">
+                <textarea id="message_text" placeholder="推荐人：鱼&#10;新伙伴：杜&#10;充值金额：20000&#10;人民币：3300&#10;人民币：200"></textarea>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <label class="check-item" style="color:#1e40af;">
+                  <input type="checkbox" id="auto_replace_referrer" checked />
+                  <span>自动把「推荐人：...」替换为当前账号昵称</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="split_by_line" />
+                  <span>按每行拆成多条发送</span>
+                </label>
+                <div class="hint" style="margin:1px 0 0;">支持动态变量：<code>{nick}</code> <code>{新人}</code> <code>{time}</code></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Node 3: 3-Tier Random Amounts -->
+          <div id="node-script-tiers" class="m-node" data-node-id="node-script-tiers" style="--nc:var(--c-violet);">
+            <div class="m-node-head" onclick="toggleMindNode('node-script-tiers')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">③</span>
+                <span class="m-node-title">充值金额三档随机</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumScriptTiers" class="mini-badge">已开启 · 3 档</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div class="amount-tiers-head" style="margin-bottom:2px;">
+                <label class="check-item" style="color:#6d28d9;">
                   <input type="checkbox" id="auto_random_amount" checked />
-                  充值金额 / 人民币三档随机发
+                  <span>每次随机选 1 档整体联动替换</span>
                 </label>
                 <button class="btn btn-outline btn-xs" type="button" onclick="resetDefaultAmountTiers()">恢复默认</button>
               </div>
@@ -1573,405 +1967,484 @@
                   <input type="text" id="tier2_rmb2" value="120" />
                 </div>
               </div>
-              <div class="hint" style="margin-top:4px;">自动识别文本中的「充值金额：...」与两行「人民币：...」，每次随机选 1 档联动替换。</div>
+              <div class="hint" style="margin-top:2px;">自动识别文本中的「充值金额：...」与两行「人民币：...」，随机选 1 档联动替换。</div>
             </div>
           </div>
 
-          <!-- Per-Account Send Mode -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="11" y1="2" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                单号发送策略
-              </span>
+          <!-- Node 4: Per-Account Send Pace (Default Folded) -->
+          <div id="node-script-strategy" class="m-node collapsed" data-node-id="node-script-strategy" style="--nc:var(--c-emerald);">
+            <div class="m-node-head" onclick="toggleMindNode('node-script-strategy')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">④</span>
+                <span class="m-node-title">单号发送节奏</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumScriptStrategy" class="mini-badge">发一遍即切 · 2~4s</span>
+                <span class="m-chev">▾</span>
+              </div>
             </div>
-            <div class="row-3">
-              <div>
-                <label class="field-label">单号发送模式</label>
-                <select id="send_mode">
-                  <option value="once">发一遍即切号</option>
-                  <option value="loop">顺序循环</option>
-                  <option value="random">随机循环</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label">发消息最小(秒)</label>
-                <input type="number" id="interval_min" min="0.5" step="0.5" value="2" />
-              </div>
-              <div>
-                <label class="field-label">发消息最大(秒)</label>
-                <input type="number" id="interval_max" min="0.5" step="0.5" value="4" />
+            <div class="m-node-body">
+              <div class="row-3">
+                <div>
+                  <label class="field-label">单号发送模式</label>
+                  <select id="send_mode">
+                    <option value="once">发一遍即切号</option>
+                    <option value="loop">顺序循环</option>
+                    <option value="random">随机循环</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">发消息最小(秒)</label>
+                  <input type="number" id="interval_min" min="0.5" step="0.5" value="2" />
+                </div>
+                <div>
+                  <label class="field-label">发消息最大(秒)</label>
+                  <input type="number" id="interval_max" min="0.5" step="0.5" value="4" />
+                </div>
               </div>
             </div>
           </div>
         </div>
 
         <!-- TAB 2: Batch Accounts, Resume & Switch Delay -->
-        <div id="pane-accounts" class="tab-panel">
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                批量账号密码库
-              </span>
-              <span id="acctCountBadge" class="mini-badge">已识别 0 个账号</span>
-            </div>
-            <div class="field" style="margin-bottom:0;">
-              <textarea id="accounts_text" oninput="updateAccountCount()"
-                placeholder="每行粘贴一个账号和密码，支持空格 / Tab / ---- / : / , 分隔&#10;例如：&#10;user001 123456&#10;user002----abcdef"></textarea>
-              <div class="acct-tools-row">
-                <button type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('accountTxtInput').click()" title="从本地 .txt 文件导入账号密码">导入 txt</button>
-                <button type="button" class="btn btn-outline btn-xs" onclick="dedupeAccountsText()" title="统一整理为空格分隔并去除重复账号">整理去重</button>
-                <button type="button" class="btn btn-outline btn-xs" onclick="exportFailedAccounts()" title="将本次运行失败的账号密码导出为 txt 并复制">导出失败号</button>
-                <button type="button" class="btn btn-outline btn-xs" style="color:#b91c1c;" onclick="removeFailedAccounts()" title="从账号库中一键移除本次运行失败的账号">剔除失败号</button>
-                <input id="accountTxtInput" type="file" accept=".txt,.csv,text/plain" class="hidden" onchange="importAccountsTxtFile(this.files)" />
+        <div id="pane-accounts" class="tab-panel" style="--tree-c:var(--c-blue);">
+          <!-- Node 1: Batch Accounts Pool -->
+          <div id="node-acct-pool" class="m-node" data-node-id="node-acct-pool" style="--nc:var(--c-blue);">
+            <div class="m-node-head" onclick="toggleMindNode('node-acct-pool')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">①</span>
+                <span class="m-node-title">批量账号密码库</span>
               </div>
-              <div class="hint">仅保存在本机 config.json，绝不上传网络。</div>
+              <div class="m-node-head-r">
+                <span id="acctCountBadge" class="mini-badge">已识别 0 个账号</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div class="field" style="margin-bottom:0;">
+                <textarea id="accounts_text" oninput="updateAccountCount()"
+                  placeholder="每行粘贴一个账号和密码，支持空格 / Tab / ---- / : / , 分隔&#10;例如：&#10;user001 123456&#10;user002----abcdef"></textarea>
+                <div class="acct-tools-row">
+                  <button type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('accountTxtInput').click()" title="从本地 .txt 文件导入账号密码">导入 txt</button>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="dedupeAccountsText()" title="统一整理为空格分隔并去除重复账号">整理去重</button>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="exportFailedAccounts()" title="将本次运行失败的账号密码导出为 txt 并复制">导出失败号</button>
+                  <button type="button" class="btn btn-outline btn-xs" style="color:#b91c1c;" onclick="removeFailedAccounts()" title="从账号库中一键移除本次运行失败的账号">剔除失败号</button>
+                  <input id="accountTxtInput" type="file" accept=".txt,.csv,text/plain" class="hidden" onchange="importAccountsTxtFile(this.files)" />
+                </div>
+                <div class="hint">仅保存在本地 / 云端私有数据目录，绝不上传第三方。</div>
+              </div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                断点续跑与切号间隔
-              </span>
-            </div>
-            <div class="resume-row">
-              <div class="resume-row-left">
-                <span>起始账号序号 #</span>
-                <input type="number" id="start_account_index" min="1" step="1" value="1" onchange="applyManualStartIndex()" title="下次点击开始时从第几个账号续跑（停止或崩溃后自动记住下一号）" />
+          <!-- Node 2: Resume & Switch Interval -->
+          <div id="node-acct-resume" class="m-node" data-node-id="node-acct-resume" style="--nc:var(--c-indigo);">
+            <div class="m-node-head" onclick="toggleMindNode('node-acct-resume')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">②</span>
+                <span class="m-node-title">断点续跑与切号间隔</span>
               </div>
-              <button type="button" class="btn btn-outline btn-xs" onclick="resetStartIndexToFirst()" title="把断点进度重置为第 1 个账号">回第 1 个</button>
-            </div>
-            <div class="row-2" style="align-items:end;margin-bottom:5px;">
-              <div>
-                <label class="field-label">切号随机间隔最小 (秒)</label>
-                <input type="number" id="account_switch_delay_min" min="0.5" step="1" value="180" />
-              </div>
-              <div>
-                <label class="field-label">切号随机间隔最大 (秒)</label>
-                <input type="number" id="account_switch_delay_max" min="0.5" step="1" value="600" />
+              <div class="m-node-head-r">
+                <span id="sumAcctResume" class="mini-badge">断点 #1 · 180~600s</span>
+                <span class="m-chev">▾</span>
               </div>
             </div>
-            <div class="hint" style="margin:0 0 6px;">默认 180~600 秒随机切号，等待时左屏自动降频节能防卡死。</div>
-            <div style="display:flex;flex-direction:column;gap:4px;">
-              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-                <input type="checkbox" id="loop_accounts" checked />
-                账号用完后自动循环重新开始（手动点击停止才停）
-              </label>
-              <label class="check-item">
-                <input type="checkbox" id="skip_on_error" checked />
-                单号出错跳过继续下个号
-              </label>
-              <label class="check-item">
-                <input type="checkbox" id="skip_failed_in_next_rounds" />
-                失败号不参与后续轮次循环
-              </label>
+            <div class="m-node-body">
+              <div class="resume-row" style="margin-bottom:0;">
+                <div class="resume-row-left">
+                  <span>起始账号序号 #</span>
+                  <input type="number" id="start_account_index" min="1" step="1" value="1" onchange="applyManualStartIndex()" title="下次点击开始时从第几个账号续跑（停止或崩溃后自动记住下一号）" />
+                </div>
+                <button type="button" class="btn btn-outline btn-xs" onclick="resetStartIndexToFirst()" title="把断点进度重置为第 1 个账号">回第 1 个</button>
+              </div>
+              <div class="row-2" style="align-items:end;">
+                <div>
+                  <label class="field-label">切号随机间隔最小 (秒)</label>
+                  <input type="number" id="account_switch_delay_min" min="0.5" step="1" value="180" />
+                </div>
+                <div>
+                  <label class="field-label">切号随机间隔最大 (秒)</label>
+                  <input type="number" id="account_switch_delay_max" min="0.5" step="1" value="600" />
+                </div>
+              </div>
+              <div class="hint" style="margin:0;">默认 180~600 秒随机切号，等待时左屏自动降频节能防卡死。</div>
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <label class="check-item" style="color:#1e40af;">
+                  <input type="checkbox" id="loop_accounts" checked />
+                  <span>账号用完后自动循环重新开始（手动点击停止才停）</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="skip_on_error" checked />
+                  <span>单号出错跳过继续下个号</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="skip_failed_in_next_rounds" />
+                  <span>失败号不参与后续轮次循环</span>
+                </label>
+              </div>
             </div>
           </div>
 
-          <div class="card card-grow">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
-                账号队列状态（千号窗口化渲染）
-              </span>
-              <button type="button" class="btn btn-outline btn-xs" onclick="focusCurrentQueueAccount()">定位当前</button>
-            </div>
-            <div class="queue-toolbar">
-              <div class="queue-filters">
-                <button type="button" class="qfilter-btn active" data-qf="all" onclick="setQueueFilter('all')">全部 <span id="qfAll">0</span></button>
-                <button type="button" class="qfilter-btn" data-qf="done" onclick="setQueueFilter('done')">成功 <span id="qfDone">0</span></button>
-                <button type="button" class="qfilter-btn" data-qf="error" onclick="setQueueFilter('error')">失败 <span id="qfError">0</span></button>
-                <button type="button" class="qfilter-btn" data-qf="pending" onclick="setQueueFilter('pending')">等待 <span id="qfPending">0</span></button>
+          <!-- Node 3: Live Windowed Account Queue -->
+          <div id="node-acct-queue" class="m-node card-grow" data-node-id="node-acct-queue" style="--nc:var(--c-emerald);">
+            <div class="m-node-head" onclick="toggleMindNode('node-acct-queue')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">③</span>
+                <span class="m-node-title">千号实时队列监控</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumAcctQueue" class="mini-badge">成 0 / 败 0</span>
+                <span class="m-chev">▾</span>
               </div>
             </div>
-            <div id="acctQueue" class="acct-queue">
-              <span class="avatar-empty" style="padding:10px;text-align:center;">启动运行后在此实时查看账号进度（支持千号零卡顿翻页）</span>
-            </div>
-            <div class="queue-pager">
-              <span id="queueRangeText">共 0 个账号</span>
-              <div style="display:flex;gap:4px;">
-                <button type="button" id="btnQueuePrev" class="btn btn-outline btn-xs" onclick="stepQueuePage(-1)" disabled>上一页</button>
-                <button type="button" id="btnQueueNext" class="btn btn-outline btn-xs" onclick="stepQueuePage(1)" disabled>下一页</button>
+            <div class="m-node-body">
+              <div class="queue-toolbar" style="margin-bottom:0;">
+                <div class="queue-filters">
+                  <button type="button" class="qfilter-btn active" data-qf="all" onclick="setQueueFilter('all')">全部 <span id="qfAll">0</span></button>
+                  <button type="button" class="qfilter-btn" data-qf="done" onclick="setQueueFilter('done')">成功 <span id="qfDone">0</span></button>
+                  <button type="button" class="qfilter-btn" data-qf="error" onclick="setQueueFilter('error')">失败 <span id="qfError">0</span></button>
+                  <button type="button" class="qfilter-btn" data-qf="pending" onclick="setQueueFilter('pending')">等待 <span id="qfPending">0</span></button>
+                </div>
+                <button type="button" class="btn btn-outline btn-xs" onclick="focusCurrentQueueAccount()">定位当前</button>
+              </div>
+              <div id="acctQueue" class="acct-queue">
+                <span class="avatar-empty" style="padding:10px;text-align:center;">启动运行后在此实时查看账号进度（支持千号零卡顿翻页）</span>
+              </div>
+              <div class="queue-pager" style="margin-top:0;">
+                <span id="queueRangeText">共 0 个账号</span>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" id="btnQueuePrev" class="btn btn-outline btn-xs" onclick="stepQueuePage(-1)" disabled>上一页</button>
+                  <button type="button" id="btnQueueNext" class="btn btn-outline btn-xs" onclick="stepQueuePage(1)" disabled>下一页</button>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
         <!-- TAB 3: Nickname Pools & Local Avatar Pool -->
-        <div id="pane-assets" class="tab-panel">
-          <!-- Referrer Nickname Pool -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>
-                推荐人昵称库（自动改昵称 · 循环）
-              </span>
-              <span id="nickCountBadge" class="mini-badge">共 0 个</span>
+        <div id="pane-assets" class="tab-panel" style="--tree-c:var(--c-violet);">
+          <!-- Node 1: Referrer Nickname Pool -->
+          <div id="node-assets-ref" class="m-node" data-node-id="node-assets-ref" style="--nc:var(--c-violet);">
+            <div class="m-node-head" onclick="toggleMindNode('node-assets-ref')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">①</span>
+                <span class="m-node-title">推荐人昵称库</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="nickCountBadge" class="mini-badge">共 0 个</span>
+                <span class="m-chev">▾</span>
+              </div>
             </div>
-            <div style="margin-bottom:6px;">
-              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
+            <div class="m-node-body">
+              <label class="check-item" style="color:#6d28d9;">
                 <input type="checkbox" id="auto_change_nick" checked />
-                自动从推荐人昵称库改昵称（改完一轮自动从头循环）
+                <span>自动从推荐人昵称库改昵称（改完一轮循环）</span>
               </label>
-            </div>
-            <div class="nick-collect-row">
-              <select id="ref_nick_style" title="选择自动采集的中文名称类型">
-                <option value="mixed">混合（姓名+昵称）</option>
-                <option value="realname">真实中文姓名</option>
-                <option value="nickname">自然中文昵称</option>
-              </select>
-              <input type="number" id="ref_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
-              <button id="btnCollectRefNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('referrer')">自动采集</button>
-              <button id="btnCollectBothNicks" class="btn btn-outline btn-sm" type="button" onclick="collectChineseNicks('both')" title="一键同时为推荐人库与新人库各采集指定数量，确保两库零重复">双库各采</button>
-              <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('referrer')" title="清空推荐人昵称库">清空</button>
-            </div>
-            <div class="field" style="margin-bottom:0;">
-              <textarea id="nick_pool_text" oninput="updateNickCount()"
-                placeholder="点「自动采集」生成 300 个不重复中文名字/昵称，也可手动每行粘贴"></textarea>
-              <div class="nick-footer-row">
-                <span class="hint">自动避开新人库零重复，改完一轮自动循环。</span>
-                <button class="btn btn-outline btn-xs" type="button" onclick="resetNickCycle('referrer')">从第1个开始</button>
+              <div class="nick-collect-row" style="margin:0;">
+                <select id="ref_nick_style" title="选择自动采集的中文名称类型">
+                  <option value="mixed">混合（姓名+昵称）</option>
+                  <option value="realname">真实中文姓名</option>
+                  <option value="nickname">自然中文昵称</option>
+                </select>
+                <input type="number" id="ref_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
+                <button id="btnCollectRefNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('referrer')">自动采集</button>
+                <button id="btnCollectBothNicks" class="btn btn-outline btn-sm" type="button" onclick="collectChineseNicks('both')" title="一键同时为推荐人库与新人库各采集指定数量，确保两库零重复">双库各采</button>
+                <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('referrer')" title="清空推荐人昵称库">清空</button>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <textarea id="nick_pool_text" oninput="updateNickCount()"
+                  placeholder="点「自动采集」生成 300 个不重复中文名字/昵称，也可手动每行粘贴"></textarea>
+                <div class="nick-footer-row">
+                  <span class="hint">自动避开新人库零重复，改完一轮自动循环。</span>
+                  <button class="btn btn-outline btn-xs" type="button" onclick="resetNickCycle('referrer')">从第1个开始</button>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Newbie Nickname Pool -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" style="color:#16a34a;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></svg>
-                新人昵称库（自动识别替换发言 · 循环）
-              </span>
-              <span id="newbieNickCountBadge" class="mini-badge">共 0 个</span>
+          <!-- Node 2: Newbie Nickname Pool -->
+          <div id="node-assets-newbie" class="m-node" data-node-id="node-assets-newbie" style="--nc:var(--c-emerald);">
+            <div class="m-node-head" onclick="toggleMindNode('node-assets-newbie')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">②</span>
+                <span class="m-node-title">新人昵称库</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="newbieNickCountBadge" class="mini-badge">共 0 个</span>
+                <span class="m-chev">▾</span>
+              </div>
             </div>
-            <div style="margin-bottom:6px;">
-              <label class="check-item" style="color:#15803d;font-weight:600;">
+            <div class="m-node-body">
+              <label class="check-item" style="color:#047857;">
                 <input type="checkbox" id="auto_replace_newbie" checked />
-                自动识别「新伙伴/新人：...」并调用新人库替换（用完循环）
+                <span>自动识别「新伙伴/新人：...」并顺序替换</span>
               </label>
-            </div>
-            <div class="nick-collect-row">
-              <select id="newbie_nick_style" title="选择自动采集的中文名称类型">
-                <option value="mixed">混合（姓名+昵称）</option>
-                <option value="realname">真实中文姓名</option>
-                <option value="nickname">自然中文昵称</option>
-              </select>
-              <input type="number" id="newbie_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
-              <button id="btnCollectNewbieNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('newbie')">自动采集</button>
-              <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('newbie')" title="清空新人昵称库">清空</button>
-            </div>
-            <div class="field" style="margin-bottom:0;">
-              <textarea id="newbie_nick_pool_text" oninput="updateNewbieNickCount()"
-                placeholder="点「自动采集」生成 300 个不重复中文名字/昵称（绝不与推荐人重复）"></textarea>
-              <div class="nick-footer-row">
-                <span class="hint">自动识别 新伙伴：/新人：/新成员：/{新人} 替换发言。</span>
-                <button class="btn btn-outline btn-xs" type="button" onclick="resetNickCycle('newbie')">从第1个开始</button>
+              <div class="nick-collect-row" style="margin:0;">
+                <select id="newbie_nick_style" title="选择自动采集的中文名称类型">
+                  <option value="mixed">混合（姓名+昵称）</option>
+                  <option value="realname">真实中文姓名</option>
+                  <option value="nickname">自然中文昵称</option>
+                </select>
+                <input type="number" id="newbie_nick_count" min="1" max="2000" value="300" title="默认采集 300 个不重复中文名字/昵称" />
+                <button id="btnCollectNewbieNicks" class="btn btn-primary btn-sm" type="button" onclick="collectChineseNicks('newbie')">自动采集</button>
+                <button class="btn btn-outline btn-sm" type="button" onclick="clearNickPool('newbie')" title="清空新人昵称库">清空</button>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <textarea id="newbie_nick_pool_text" oninput="updateNewbieNickCount()"
+                  placeholder="点「自动采集」生成 300 个不重复中文名字/昵称（绝不与推荐人重复）"></textarea>
+                <div class="nick-footer-row">
+                  <span class="hint">自动识别 新伙伴：/新人：/新成员：/{新人} 替换发言。</span>
+                  <button class="btn btn-outline btn-xs" type="button" onclick="resetNickCycle('newbie')">从第1个开始</button>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Local Avatar Pool -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-                本地头像库（点击查看大图 · 悬浮可单删）
-              </span>
-              <span id="avatarCountBadge" class="mini-badge">可用 0 / 共 0 张</span>
+          <!-- Node 3: Local HD Avatar Pool -->
+          <div id="node-assets-avatar" class="m-node" data-node-id="node-assets-avatar" style="--nc:var(--c-indigo);">
+            <div class="m-node-head" onclick="toggleMindNode('node-assets-avatar')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">③</span>
+                <span class="m-node-title">本地高清头像库</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="avatarCountBadge" class="mini-badge">可用 0 / 共 0 张</span>
+                <span class="m-chev">▾</span>
+              </div>
             </div>
-            <div class="avatar-top-row">
-              <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-                <input type="checkbox" id="auto_change_avatar" checked />
-                按概率自动换头像（顺序不重复）
-              </label>
-              <label class="avatar-prob-box" title="每个账号进群前触发换头像的概率（默认 30%）">
-                <span>概率</span>
-                <input type="number" id="auto_avatar_prob" min="0" max="100" step="1" value="30" />
-                <span>%</span>
-              </label>
-            </div>
-            <div id="avatarExhaustedWarn" class="avatar-warn">
-              本地头像已全部使用完毕，软件会自动避开已用头像（不重复使用）；请点「导入文件夹」整目录导入新头像，或点「采集头像」手动采集！
-            </div>
-            <div class="avatar-ctrl-row">
-              <input type="text" id="avatar_keyword" placeholder="关键词或搜索链接，默认：头像" value="头像" />
-              <input type="number" id="avatar_fetch_count" min="1" max="100" value="20" title="每次手动采集数量" />
-              <button id="btnCollectAvatars" class="btn btn-primary btn-sm" onclick="collectAvatarsNow()">采集头像</button>
-            </div>
-            <div class="avatar-tools-row">
-              <button id="btnImportAvatarFolder" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('avatarFolderInput').click()" title="选择整个文件夹，自动导入文件夹内（含子文件夹）所有图片">导入文件夹</button>
-              <button id="btnImportAvatarFiles" class="btn btn-outline btn-xs" onclick="document.getElementById('avatarFileInput').click()" title="从电脑选择单张或多张图片导入">导入图片</button>
-              <button class="btn btn-outline btn-xs" onclick="openAvatarsDir()" title="打开程序同目录 avatars 文件夹">打开目录</button>
-              <button class="btn btn-outline btn-xs" onclick="refreshAvatarsNow()" title="重新扫描 avatars 文件夹">刷新</button>
-              <button class="btn btn-outline btn-xs" onclick="pruneUsedAvatarsNow()" title="删除已使用过的图片文件，保留防重复记录">清理已用</button>
-              <button class="btn btn-outline btn-xs" onclick="clearAvatarsNow()" title="清空 avatars 文件夹并重置使用记录">清空重置</button>
-              <input id="avatarFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'folder')" />
-              <input id="avatarFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'files')" />
-            </div>
-            <div id="avatarStrip" class="avatar-strip" title="支持直接将整个头像文件夹或图片拖放到此处导入">
-              <span class="avatar-empty">点「导入文件夹」一次导入整目录图片（也支持直接把文件夹拖到这里），或点「采集头像」手动采集。</span>
+            <div class="m-node-body">
+              <div class="avatar-top-row" style="margin-bottom:0;">
+                <label class="check-item" style="color:#3730a3;">
+                  <input type="checkbox" id="auto_change_avatar" checked />
+                  <span>按概率自动换头像（顺序不重复）</span>
+                </label>
+                <label class="avatar-prob-box" title="每个账号进群前触发换头像的概率（默认 30%）">
+                  <span>概率</span>
+                  <input type="number" id="auto_avatar_prob" min="0" max="100" step="1" value="30" />
+                  <span>%</span>
+                </label>
+              </div>
+              <div id="avatarExhaustedWarn" class="avatar-warn" style="margin-bottom:0;">
+                本地头像已全部使用完毕，软件会自动避开已用头像（不重复使用）；请点「导入文件夹」整目录导入新头像，或点「采集头像」手动采集！
+              </div>
+              <div class="avatar-ctrl-row" style="margin:0;">
+                <input type="text" id="avatar_keyword" placeholder="关键词或搜索链接，默认：头像" value="头像" />
+                <input type="number" id="avatar_fetch_count" min="1" max="100" value="20" title="每次手动采集数量" />
+                <button id="btnCollectAvatars" class="btn btn-primary btn-sm" onclick="collectAvatarsNow()">采集头像</button>
+              </div>
+              <div class="avatar-tools-row" style="margin:0;">
+                <button id="btnImportAvatarFolder" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('avatarFolderInput').click()" title="选择整个文件夹，自动导入文件夹内（含子文件夹）所有图片">导入文件夹</button>
+                <button id="btnImportAvatarFiles" class="btn btn-outline btn-xs" onclick="document.getElementById('avatarFileInput').click()" title="从电脑选择单张或多张图片导入">导入图片</button>
+                <button class="btn btn-outline btn-xs" onclick="openAvatarsDir()" title="打开程序同目录 avatars 文件夹">打开目录</button>
+                <button class="btn btn-outline btn-xs" onclick="refreshAvatarsNow()" title="重新扫描 avatars 文件夹">刷新</button>
+                <button class="btn btn-outline btn-xs" onclick="pruneUsedAvatarsNow()" title="删除已使用过的图片文件，保留防重复记录">清理已用</button>
+                <button class="btn btn-outline btn-xs" onclick="clearAvatarsNow()" title="清空 avatars 文件夹并重置使用记录">清空重置</button>
+                <input id="avatarFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'folder')" />
+                <input id="avatarFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalAvatars(this.files, 'files')" />
+              </div>
+              <div id="avatarStrip" class="avatar-strip" title="支持直接将整个头像文件夹或图片拖放到此处导入">
+                <span class="avatar-empty">点「导入文件夹」一次导入整目录图片（也支持直接把文件夹拖到这里），或点「采集头像」手动采集。</span>
+              </div>
             </div>
           </div>
         </div>
 
         <!-- TAB 4: HD Watermark-Free Dining Photo Zone -->
-        <div id="pane-dining" class="tab-panel">
-          <!-- One-Click Group Send Card -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="11" y1="2" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                一键发送高清聚餐图
-              </span>
-              <span id="diningSendModeBadge" class="mini-badge">顺序取下 1 张未发</span>
-            </div>
-            <div class="dining-send-row">
-              <div>
-                <label class="field-label">目标群号（留空默认沿用「话术目标」主群号）</label>
-                <input type="text" id="dining_target_group_id" class="group-id-input" placeholder="留空自动沿用主群号"
-                  onkeydown="if(event.key==='Enter'){sendDiningPhotosNow();}" />
+        <div id="pane-dining" class="tab-panel" style="--tree-c:var(--c-amber);">
+          <!-- Node 1: One-Click Group Send -->
+          <div id="node-dining-send" class="m-node" data-node-id="node-dining-send" style="--nc:var(--c-amber);">
+            <div class="m-node-head" onclick="toggleMindNode('node-dining-send')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">①</span>
+                <span class="m-node-title">一键发送高清聚餐图</span>
               </div>
-              <div>
-                <label class="field-label">每次发几张</label>
-                <select id="dining_send_count" onchange="updateDiningSendButtonLabel()">
-                  <option value="1" selected>1 张</option>
-                  <option value="2">2 张</option>
-                  <option value="3">3 张</option>
-                  <option value="4">4 张</option>
-                  <option value="5">5 张</option>
-                  <option value="6">6 张</option>
-                  <option value="7">7 张</option>
-                  <option value="8">8 张</option>
-                  <option value="9">9 张</option>
-                </select>
+              <div class="m-node-head-r">
+                <span id="diningSendModeBadge" class="mini-badge">顺序取下 1 张未发</span>
+                <span class="m-chev">▾</span>
               </div>
             </div>
-            <div class="field" style="margin-bottom:0;">
-              <label class="field-label">可选附言（留空则纯发图片）</label>
-              <input type="text" id="dining_caption" placeholder="例如：今晚和朋友小聚一下（留空仅发图）" />
+            <div class="m-node-body">
+              <div class="dining-send-row" style="margin-bottom:0;">
+                <div>
+                  <label class="field-label">目标群号（留空默认沿用「话术目标」主群号）</label>
+                  <input type="text" id="dining_target_group_id" class="group-id-input" placeholder="留空自动沿用主群号"
+                    onkeydown="if(event.key==='Enter'){sendDiningPhotosNow();}" />
+                </div>
+                <div>
+                  <label class="field-label">每次发几张</label>
+                  <select id="dining_send_count" onchange="updateDiningSendButtonLabel()">
+                    <option value="1" selected>1 张</option>
+                    <option value="2">2 张</option>
+                    <option value="3">3 张</option>
+                    <option value="4">4 张</option>
+                    <option value="5">5 张</option>
+                    <option value="6">6 张</option>
+                    <option value="7">7 张</option>
+                    <option value="8">8 张</option>
+                    <option value="9">9 张</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label class="field-label">可选附言（留空则纯发图片）</label>
+                <input type="text" id="dining_caption" placeholder="例如：今晚和朋友小聚一下（留空仅发图）" />
+              </div>
+              <div class="dining-send-actions" style="margin-top:0;">
+                <button type="button" id="btnSendDining" class="btn btn-primary btn-dining-send" onclick="sendDiningPhotosNow()">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                  <span id="btnSendDiningLabel">一键发送聚餐图到指定群</span>
+                </button>
+                <button type="button" id="btnClearDiningSel" class="btn btn-outline btn-sm hidden" onclick="clearDiningSelection()">取消选择</button>
+              </div>
+              <div class="hint" style="margin:0;">使用左屏当前已登录账号直发（约 2~4 秒，不重登）；批量任务暂停时也可随时补发。</div>
             </div>
-            <div class="dining-send-actions">
-              <button type="button" id="btnSendDining" class="btn btn-primary btn-dining-send" onclick="sendDiningPhotosNow()">
-                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
-                <span id="btnSendDiningLabel">一键发送聚餐图到指定群</span>
-              </button>
-              <button type="button" id="btnClearDiningSel" class="btn btn-outline btn-sm hidden" onclick="clearDiningSelection()">取消选择</button>
-            </div>
-            <div class="hint">使用左屏当前已登录账号直发（约 2~4 秒，不重登）；批量任务暂停时也可随时补发。</div>
           </div>
 
-          <!-- Auto-Collect HD Watermark-Free Dining Photos Card -->
-          <div class="card">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-                自动采集高清无水印聚餐图
-              </span>
-              <span class="mini-badge">实拍风格 · 水印过滤</span>
+          <!-- Node 2: Watermark-Free Auto-Collect Source (Default Folded) -->
+          <div id="node-dining-collect" class="m-node collapsed" data-node-id="node-dining-collect" style="--nc:var(--c-cyan);">
+            <div class="m-node-head" onclick="toggleMindNode('node-dining-collect')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">②</span>
+                <span class="m-node-title">无水印自动采集源</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumDiningCollect" class="mini-badge">采 20 张 · 裁底6%</span>
+                <span class="m-chev">▾</span>
+              </div>
             </div>
-            <div class="dining-preset-row">
-              <button type="button" class="dining-preset-chip active" data-kw="朋友聚餐 一大桌菜 饭桌 实拍" onclick="applyDiningPreset(this)">朋友聚餐实拍</button>
-              <button type="button" class="dining-preset-chip" data-kw="家人朋友 饭店包间 圆桌聚餐 实拍" onclick="applyDiningPreset(this)">包间圆桌聚会</button>
-              <button type="button" class="dining-preset-chip" data-kw="朋友火锅烧烤 聚餐 一桌菜 实拍" onclick="applyDiningPreset(this)">火锅烧烤一桌</button>
-              <button type="button" class="dining-preset-chip" data-kw="同事同学聚餐 举杯吃饭 一大桌菜" onclick="applyDiningPreset(this)">同事同学举杯</button>
+            <div class="m-node-body">
+              <div class="dining-preset-row" style="margin-bottom:0;">
+                <button type="button" class="dining-preset-chip active" data-kw="朋友聚餐 一大桌菜 饭桌 实拍" onclick="applyDiningPreset(this)">朋友聚餐实拍</button>
+                <button type="button" class="dining-preset-chip" data-kw="家人朋友 饭店包间 圆桌聚餐 实拍" onclick="applyDiningPreset(this)">包间圆桌聚会</button>
+                <button type="button" class="dining-preset-chip" data-kw="朋友火锅烧烤 聚餐 一桌菜 实拍" onclick="applyDiningPreset(this)">火锅烧烤一桌</button>
+                <button type="button" class="dining-preset-chip" data-kw="同事同学聚餐 举杯吃饭 一大桌菜" onclick="applyDiningPreset(this)">同事同学举杯</button>
+              </div>
+              <div class="avatar-ctrl-row" style="margin:0;">
+                <input type="text" id="dining_keyword" placeholder="输入聚餐关键词，默认：朋友聚餐 一大桌菜 饭桌 实拍" value="朋友聚餐 一大桌菜 饭桌 实拍" oninput="syncDiningPresetActive()" />
+                <input type="number" id="dining_fetch_count" min="1" max="100" value="20" title="每次采集目标张数" />
+                <button id="btnCollectDining" type="button" class="btn btn-primary btn-sm" onclick="collectDiningNow()">自动采集</button>
+              </div>
+              <label class="check-item" style="color:#0e7490;">
+                <input type="checkbox" id="dining_trim_bottom" checked />
+                <span>自动采集轻裁底边 6% 去除角落水印（人工导入绝不裁剪）</span>
+              </label>
             </div>
-            <div class="avatar-ctrl-row">
-              <input type="text" id="dining_keyword" placeholder="输入聚餐关键词，默认：朋友聚餐 一大桌菜 饭桌 实拍" value="朋友聚餐 一大桌菜 饭桌 实拍" oninput="syncDiningPresetActive()" />
-              <input type="number" id="dining_fetch_count" min="1" max="100" value="20" title="每次采集目标张数" />
-              <button id="btnCollectDining" type="button" class="btn btn-primary btn-sm" onclick="collectDiningNow()">自动采集</button>
-            </div>
-            <label class="check-item" style="color:#1d4ed8;font-weight:600;">
-              <input type="checkbox" id="dining_trim_bottom" checked />
-              自动采集轻裁底边 6% 去除角落水印（人工导入原图绝不裁剪）
-            </label>
           </div>
 
-          <!-- Local HD Dining Photo Gallery & Manual Import Card -->
-          <div class="card card-grow">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-                聚餐高清图库（点击选图 · 悬浮放大/单删）
-              </span>
-              <span id="diningCountBadge" class="mini-badge">未发 0 / 共 0 张</span>
+          <!-- Node 3: Local HD Dining Photo Gallery -->
+          <div id="node-dining-gallery" class="m-node card-grow" data-node-id="node-dining-gallery" style="--nc:var(--c-indigo);">
+            <div class="m-node-head" onclick="toggleMindNode('node-dining-gallery')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">③</span>
+                <span class="m-node-title">聚餐高清图库</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="diningCountBadge" class="mini-badge">未发 0 / 共 0 张</span>
+                <span class="m-chev">▾</span>
+              </div>
             </div>
-            <div id="diningExhaustedWarn" class="avatar-warn">
-              聚餐图库已全部发送完毕（已自动停发避免群内重复）；请点「自动采集」或「导入文件夹」补充新图，也可直接点选下方图片指定发送。
-            </div>
-            <div class="avatar-tools-row">
-              <button id="btnImportDiningFolder" type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('diningFolderInput').click()" title="选择整个文件夹递归导入高清聚餐图（原图不裁剪）">导入文件夹</button>
-              <button id="btnImportDiningFiles" type="button" class="btn btn-outline btn-xs" onclick="document.getElementById('diningFileInput').click()" title="从电脑选择单张或多张聚餐图导入（原图不裁剪）">导入图片</button>
-              <button type="button" class="btn btn-outline btn-xs" onclick="openDiningDir()" title="打开程序同目录 dining_photos 文件夹">打开目录</button>
-              <button type="button" class="btn btn-outline btn-xs" onclick="refreshDiningNow(false)" title="重新扫描 dining_photos 文件夹">刷新</button>
-              <button type="button" class="btn btn-outline btn-xs" onclick="pruneUsedDiningNow()" title="删除已发送过的图片文件（保留防重复记录）">清理已发</button>
-              <button type="button" class="btn btn-outline btn-xs" onclick="clearDiningNow()" title="清空 dining_photos 文件夹并重置已发记录">清空重置</button>
-              <input id="diningFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalDiningPhotos(this.files, 'folder')" />
-              <input id="diningFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalDiningPhotos(this.files, 'files')" />
-            </div>
-            <div id="diningGallery" class="dining-gallery" title="支持直接将整个聚餐图片文件夹或图片拖放到此处导入">
-              <div class="dining-gallery-empty">暂无聚餐图片<br />点击上方「自动采集」获取高清无水印聚餐实拍，或点「导入文件夹 / 导入图片」（支持直接把文件夹拖到这里，人工导入原图绝不裁剪）。</div>
+            <div class="m-node-body">
+              <div id="diningExhaustedWarn" class="avatar-warn" style="margin-bottom:0;">
+                聚餐图库已全部发送完毕（已自动停发避免群内重复）；请点「自动采集」或「导入文件夹」补充新图，也可直接点选下方图片指定发送。
+              </div>
+              <div class="avatar-tools-row" style="margin:0;">
+                <button id="btnImportDiningFolder" type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('diningFolderInput').click()" title="选择整个文件夹递归导入高清聚餐图（原图不裁剪）">导入文件夹</button>
+                <button id="btnImportDiningFiles" type="button" class="btn btn-outline btn-xs" onclick="document.getElementById('diningFileInput').click()" title="从电脑选择单张或多张聚餐图导入（原图不裁剪）">导入图片</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="openDiningDir()" title="打开程序同目录 dining_photos 文件夹">打开目录</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="refreshDiningNow(false)" title="重新扫描 dining_photos 文件夹">刷新</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="pruneUsedDiningNow()" title="删除已发送过的图片文件（保留防重复记录）">清理已发</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="clearDiningNow()" title="清空 dining_photos 文件夹并重置已发记录">清空重置</button>
+                <input id="diningFolderInput" type="file" webkitdirectory directory multiple class="hidden" onchange="uploadLocalDiningPhotos(this.files, 'folder')" />
+                <input id="diningFileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple class="hidden" onchange="uploadLocalDiningPhotos(this.files, 'files')" />
+              </div>
+              <div id="diningGallery" class="dining-gallery" title="支持直接将整个聚餐图片文件夹或图片拖放到此处导入">
+                <div class="dining-gallery-empty">暂无聚餐图片<br />展开上方「② 无水印自动采集源」一键采集高清实拍，或点「导入文件夹 / 导入图片」（支持直接拖放，人工导入原图绝不裁剪）。</div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- TAB 5: Live Logs & Advanced Settings -->
-        <div id="pane-logs" class="tab-panel">
-          <div class="card card-grow">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
-                实时运行日志（自动保留最新 400 条防内存泄漏）
-              </span>
-              <div style="display:flex;gap:4px;">
-                <button type="button" class="btn btn-outline btn-xs" onclick="copyAllLogs()">复制</button>
-                <button type="button" class="btn btn-outline btn-xs" onclick="clearLogs()">清空</button>
+        <!-- TAB 5: Live Logs, Sync & Advanced Settings -->
+        <div id="pane-logs" class="tab-panel" style="--tree-c:var(--c-emerald);">
+          <!-- Node 1: Live Runtime Logs -->
+          <div id="node-logs-live" class="m-node card-grow" data-node-id="node-logs-live" style="--nc:var(--c-emerald);">
+            <div class="m-node-head" onclick="toggleMindNode('node-logs-live')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">①</span>
+                <span class="m-node-title">实时运行日志</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumLogsCount" class="mini-badge">0 条</span>
+                <span class="m-chev">▾</span>
               </div>
             </div>
-            <div id="logBox" class="log-box"></div>
+            <div class="m-node-body">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span class="hint" style="margin:0;">自动保留最新 400 条防内存泄漏</span>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" class="btn btn-outline btn-xs" onclick="copyAllLogs()">复制</button>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="clearLogs()">清空</button>
+                </div>
+              </div>
+              <div id="logBox" class="log-box"></div>
+            </div>
           </div>
 
-          <div class="card" id="syncCard">
-            <div class="card-title">
-              <span class="card-title-left">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-                数据同步与迁移（账号 / 话术 / 头像库 / 聚餐图库）
-              </span>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-              <button type="button" class="btn btn-outline btn-xs" onclick="exportSyncBackup()">导出全量备份 (.zip)</button>
-              <button type="button" id="btnSyncImport" class="btn btn-soft-primary btn-xs" onclick="triggerSyncImport()">导入配置 / 备份包 (.json/.zip)</button>
-              <input type="file" id="syncImportInput" accept=".json,.zip,application/json,application/zip" class="hidden" onchange="importSyncBackupFile(this.files)" />
-            </div>
-            <div id="serverSyncInfo" class="hint hidden" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;padding:7px 9px;color:#166534;line-height:1.55;">
-              当前运行在<strong>云端 24×7 守护模式</strong>：任意电脑或手机浏览器打开本控制台均实时共享并自动同步最新配置、头像库、聚餐图库与断点进度。<br />
-              数据目录：<code id="serverDataDirText" style="background:#dcfce7;padding:1px 5px;border-radius:4px;">/opt/autochat/data</code>
-            </div>
-            <div id="remoteSyncBox">
-              <div class="hint" style="margin-bottom:6px;">
-                可将本机配置、头像库、聚餐图库与断点进度一键增量同步到云服务器，或从服务器拉取最新状态：
+          <!-- Node 2: Data Sync & Migration -->
+          <div id="node-logs-sync" class="m-node" data-node-id="node-logs-sync" style="--nc:var(--c-blue);">
+            <div class="m-node-head" onclick="toggleMindNode('node-logs-sync')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">②</span>
+                <span class="m-node-title">数据同步与迁移</span>
               </div>
-              <div class="field" style="margin-bottom:6px;">
-                <label class="field-label">云服务器控制台地址</label>
-                <input type="text" id="sync_server_url" placeholder="例如 http://服务器IP:18080" />
+              <div class="m-node-head-r">
+                <span id="sumLogsSync" class="mini-badge">备份 / 同步</span>
+                <span class="m-chev">▾</span>
               </div>
-              <div class="field" style="margin-bottom:8px;">
-                <label class="field-label">云服务器访问密码（同步口令）</label>
-                <input type="password" id="sync_token" placeholder="填写云服务器控制台登录密码" autocomplete="off" />
-              </div>
+            </div>
+            <div class="m-node-body" id="syncCard">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" id="btnRemotePush" class="btn btn-primary btn-xs" onclick="remotePushSync()">一键推送到服务器</button>
-                <button type="button" id="btnRemotePull" class="btn btn-outline btn-xs" onclick="remotePullSync()">从服务器拉取最新</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="exportSyncBackup()">导出全量备份 (.zip)</button>
+                <button type="button" id="btnSyncImport" class="btn btn-soft-primary btn-xs" onclick="triggerSyncImport()">导入配置 / 备份包 (.json/.zip)</button>
+                <input type="file" id="syncImportInput" accept=".json,.zip,application/json,application/zip" class="hidden" onchange="importSyncBackupFile(this.files)" />
+              </div>
+              <div id="serverSyncInfo" class="hint hidden" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:7px 9px;color:#166534;line-height:1.55;margin:0;">
+                当前运行在<strong>云端 24×7 守护模式</strong>：任意电脑或手机浏览器打开本控制台均实时共享并自动同步最新配置、头像库、聚餐图库与断点进度。<br />
+                数据目录：<code id="serverDataDirText" style="background:#dcfce7;padding:1px 5px;border-radius:4px;">/opt/autochat/data</code>
+              </div>
+              <div id="remoteSyncBox">
+                <div class="hint" style="margin:0 0 6px;">
+                  可将本机配置、头像库、聚餐图库与断点进度一键增量同步到云服务器，或从服务器拉取最新状态：
+                </div>
+                <div class="field" style="margin-bottom:6px;">
+                  <label class="field-label">云服务器控制台地址</label>
+                  <input type="text" id="sync_server_url" placeholder="例如 http://服务器IP:18080" />
+                </div>
+                <div class="field" style="margin-bottom:8px;">
+                  <label class="field-label">云服务器访问密码（同步口令）</label>
+                  <input type="password" id="sync_token" placeholder="填写云服务器控制台登录密码" autocomplete="off" />
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" id="btnRemotePush" class="btn btn-primary btn-xs" onclick="remotePushSync()">一键推送到服务器</button>
+                  <button type="button" id="btnRemotePull" class="btn btn-outline btn-xs" onclick="remotePullSync()">从服务器拉取最新</button>
+                </div>
               </div>
             </div>
           </div>
 
-          <div class="card">
-            <details class="adv-card" open>
-              <summary>高级与防卡死稳定设置</summary>
-              <div class="row-2" style="margin-bottom:6px;">
+          <!-- Node 3: Advanced & Anti-Freeze Stability Settings (Default Folded) -->
+          <div id="node-logs-adv" class="m-node collapsed" data-node-id="node-logs-adv" style="--nc:var(--c-violet);">
+            <div class="m-node-head" onclick="toggleMindNode('node-logs-adv')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">③</span>
+                <span class="m-node-title">高级与防卡死设置</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumLogsAdv" class="mini-badge">每 15 号回收 · 自动保存</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div class="row-2">
                 <div>
                   <label class="field-label">每 N 号自动回收 Chrome（0=关闭）</label>
                   <input type="number" id="browser_recycle_every" min="0" max="500" step="1" value="15" />
@@ -1989,14 +2462,29 @@
                 <label class="field-label">自定义 Chrome / Edge 路径（留空自动检测）</label>
                 <input type="text" id="browser_path" placeholder="留空自动检测本机 Chrome / Edge" />
               </div>
-              <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
-                <label class="check-item" style="color:#1d4ed8;font-weight:600;"><input type="checkbox" id="auto_save_config" checked /> 修改配置 1.5 秒自动保存并热生效（运行中实时对下个号生效）</label>
-                <label class="check-item"><input type="checkbox" id="remember_login" /> 登录时勾选“记住登录状态”</label>
-                <label class="check-item"><input type="checkbox" id="force_relogin" /> 单账号模式下也强制重新登录</label>
-                <label class="check-item"><input type="checkbox" id="auto_start" /> 打开软件时自动开始批量运行</label>
-                <label class="check-item"><input type="checkbox" id="auto_check_update" /> 启动软件时自动检查在线更新</label>
+              <div style="display:flex;flex-direction:column;gap:3px;margin-top:2px;">
+                <label class="check-item" style="color:#6d28d9;">
+                  <input type="checkbox" id="auto_save_config" checked />
+                  <span>修改配置 1.5 秒自动保存并热生效（对下个号生效）</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="remember_login" />
+                  <span>登录时勾选“记住登录状态”</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="force_relogin" />
+                  <span>单账号模式下也强制重新登录</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="auto_start" />
+                  <span>打开软件时自动开始批量运行</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="auto_check_update" />
+                  <span>启动软件时自动检查在线更新</span>
+                </label>
               </div>
-            </details>
+            </div>
           </div>
         </div>
       </div>
@@ -2102,7 +2590,7 @@
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.3.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.4.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -2182,12 +2670,13 @@
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.3.0';
+    let currentVersion = '1.4.0';
     let latestUpdateInfo = null;
     let isUpdating = false;
     let isApplyingConfig = false;
     let isBotPaused = false;
     let isBotRunning = false;
+    let lastLiveActiveChat = '';
     let toastTimer = null;
 
     // In-memory account queue & windowed pagination (supports 1,000+ accounts with zero DOM lag)
@@ -2200,6 +2689,268 @@
     // Local avatar pool cache for lightbox preview & single deletion
     let currentAvatarList = [];
     let lightboxIdx = -1;
+
+    // ---- Mindmap Node-Tree Navigation, Folding & Live Runtime Pulse ----
+    const MINDMAP_FOLD_STORAGE_KEY = 'autochat_folded_nodes';
+    const DEFAULT_FOLDED_NODES = ['node-script-strategy', 'node-dining-collect', 'node-logs-adv'];
+    const MINDMAP_BRANCHES = {
+      script: {
+        color: 'var(--c-cyan)',
+        nodes: [
+          { id: 'node-script-target', label: '① 目标' },
+          { id: 'node-script-msg', label: '② 话术' },
+          { id: 'node-script-tiers', label: '③ 三档' },
+          { id: 'node-script-strategy', label: '④ 节奏' }
+        ]
+      },
+      accounts: {
+        color: 'var(--c-blue)',
+        nodes: [
+          { id: 'node-acct-pool', label: '① 账号库' },
+          { id: 'node-acct-resume', label: '② 断点间隔' },
+          { id: 'node-acct-queue', label: '③ 千号队列' }
+        ]
+      },
+      assets: {
+        color: 'var(--c-violet)',
+        nodes: [
+          { id: 'node-assets-ref', label: '① 推荐人库' },
+          { id: 'node-assets-newbie', label: '② 新人库' },
+          { id: 'node-assets-avatar', label: '③ 头像库' }
+        ]
+      },
+      dining: {
+        color: 'var(--c-amber)',
+        nodes: [
+          { id: 'node-dining-send', label: '① 一键发图' },
+          { id: 'node-dining-collect', label: '② 采集源' },
+          { id: 'node-dining-gallery', label: '③ 高清图库' }
+        ]
+      },
+      logs: {
+        color: 'var(--c-emerald)',
+        nodes: [
+          { id: 'node-logs-live', label: '① 运行日志' },
+          { id: 'node-logs-sync', label: '② 数据同步' },
+          { id: 'node-logs-adv', label: '③ 高级防卡' }
+        ]
+      }
+    };
+    let livePulseNodeId = '';
+
+    function readFoldedNodesSet() {
+      try {
+        const raw = localStorage.getItem(MINDMAP_FOLD_STORAGE_KEY);
+        if (raw === null) return new Set(DEFAULT_FOLDED_NODES);
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.filter(x => typeof x === 'string'));
+      } catch (e) {}
+      return new Set(DEFAULT_FOLDED_NODES);
+    }
+
+    function persistFoldedNodes() {
+      const folded = [];
+      document.querySelectorAll('.m-node[data-node-id]').forEach(el => {
+        if (el.classList.contains('collapsed')) folded.push(el.dataset.nodeId);
+      });
+      try { localStorage.setItem(MINDMAP_FOLD_STORAGE_KEY, JSON.stringify(folded)); } catch (e) {}
+    }
+
+    function initMindmapFolding() {
+      const foldedSet = readFoldedNodesSet();
+      document.querySelectorAll('.m-node[data-node-id]').forEach(el => {
+        el.classList.toggle('collapsed', foldedSet.has(el.dataset.nodeId));
+      });
+      renderFlowBreadcrumbs(currentSidebarTab);
+    }
+
+    function toggleMindNode(nodeId) {
+      const el = document.getElementById(nodeId);
+      if (!el) return;
+      el.classList.toggle('collapsed');
+      persistFoldedNodes();
+      renderFlowBreadcrumbs(currentSidebarTab);
+    }
+
+    function toggleAllNodesFold() {
+      const panel = document.getElementById('pane-' + currentSidebarTab);
+      if (!panel) return;
+      const nodes = Array.from(panel.querySelectorAll('.m-node[data-node-id]'));
+      if (!nodes.length) return;
+      const hasExpanded = nodes.some(n => !n.classList.contains('collapsed'));
+      nodes.forEach(n => n.classList.toggle('collapsed', hasExpanded));
+      persistFoldedNodes();
+      renderFlowBreadcrumbs(currentSidebarTab);
+    }
+
+    function jumpToMindNode(nodeId) {
+      const el = document.getElementById(nodeId);
+      if (!el) return;
+      if (el.classList.contains('collapsed')) {
+        el.classList.remove('collapsed');
+        persistFoldedNodes();
+      }
+      renderFlowBreadcrumbs(currentSidebarTab);
+      try {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch (e) {
+        el.scrollIntoView();
+      }
+    }
+
+    function renderFlowBreadcrumbs(tab) {
+      const strip = document.getElementById('rpFlowStrip');
+      const crumbsEl = document.getElementById('rpFlowCrumbs');
+      const foldBtn = document.getElementById('btnFoldAllNodes');
+      const meta = MINDMAP_BRANCHES[tab] || MINDMAP_BRANCHES.script;
+      if (strip) strip.style.setProperty('--active-branch-c', meta.color);
+      if (crumbsEl) {
+        crumbsEl.innerHTML = '';
+        meta.nodes.forEach((n, idx) => {
+          if (idx > 0) {
+            const arr = document.createElement('span');
+            arr.className = 'crumb-arrow';
+            arr.textContent = '→';
+            crumbsEl.appendChild(arr);
+          }
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'crumb-pill';
+          const nodeEl = document.getElementById(n.id);
+          const isExpanded = nodeEl && !nodeEl.classList.contains('collapsed');
+          if (livePulseNodeId === n.id || (idx === 0 && isExpanded && !livePulseNodeId)) {
+            btn.classList.add('lit');
+          } else if (isExpanded) {
+            btn.style.opacity = '1';
+          } else {
+            btn.style.opacity = '0.68';
+          }
+          let label = n.label;
+          if (n.id === 'node-script-target') {
+            const gid = (document.getElementById('group_id') && document.getElementById('group_id').value || '').trim();
+            const tc = (document.getElementById('target_chat') && document.getElementById('target_chat').value || '').trim();
+            if (currentTargetMode === 'group_id' && gid) label = '① 群 ' + gid.slice(0, 10);
+            else if (currentTargetMode === 'chat_name' && tc) label = '① ' + tc.slice(0, 6);
+          }
+          btn.textContent = label;
+          btn.title = '点击展开并定位到该节点';
+          btn.onclick = () => jumpToMindNode(n.id);
+          crumbsEl.appendChild(btn);
+        });
+      }
+      if (foldBtn) {
+        const panel = document.getElementById('pane-' + tab);
+        const nodes = panel ? Array.from(panel.querySelectorAll('.m-node[data-node-id]')) : [];
+        const hasExpanded = nodes.some(n => !n.classList.contains('collapsed'));
+        foldBtn.textContent = hasExpanded ? '折叠' : '展开';
+      }
+    }
+
+    function updateRightNodeSummaries() {
+      const setBadge = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      };
+
+      // Tab 1 Node 1: Target route summary (if bot isn't actively locked onto a chat)
+      if (!lastLiveActiveChat) {
+        const gid = (document.getElementById('group_id') && document.getElementById('group_id').value || '').trim();
+        const tc = (document.getElementById('target_chat') && document.getElementById('target_chat').value || '').trim();
+        if (currentTargetMode === 'group_id') {
+          setBadge('activeChatBadge', gid ? ('群 ' + gid) : '未填群号');
+        } else {
+          setBadge('activeChatBadge', '会话：' + (tc || '我的收藏'));
+        }
+      }
+
+      // Tab 1 Node 2: Dynamic message summary
+      const repRef = !!(document.getElementById('auto_replace_referrer') && document.getElementById('auto_replace_referrer').checked);
+      const splitLine = !!(document.getElementById('split_by_line') && document.getElementById('split_by_line').checked);
+      setBadge('sumScriptMsg', (repRef ? '替换推荐人' : '原样话术') + ' · ' + (splitLine ? '逐行发' : '整段发'));
+
+      // Tab 1 Node 3: 3-tier random amount summary
+      const randAmt = !!(document.getElementById('auto_random_amount') && document.getElementById('auto_random_amount').checked);
+      setBadge('sumScriptTiers', randAmt ? '已开启 · 3 档' : '已关闭');
+
+      // Tab 1 Node 4: Per-account send pace summary (default folded)
+      const modeVal = (document.getElementById('send_mode') && document.getElementById('send_mode').value) || 'once';
+      const modeMap = { once: '发一遍即切', loop: '顺序循环', random: '随机循环' };
+      const imin = (document.getElementById('interval_min') && document.getElementById('interval_min').value) || '2';
+      const imax = (document.getElementById('interval_max') && document.getElementById('interval_max').value) || '4';
+      setBadge('sumScriptStrategy', (modeMap[modeVal] || '发一遍即切') + ' · ' + imin + '~' + imax + 's');
+
+      // Tab 2 Node 2: Resume & switch interval summary
+      const startIdx = (document.getElementById('start_account_index') && document.getElementById('start_account_index').value) || '1';
+      const swMin = (document.getElementById('account_switch_delay_min') && document.getElementById('account_switch_delay_min').value) || '180';
+      const swMax = (document.getElementById('account_switch_delay_max') && document.getElementById('account_switch_delay_max').value) || '600';
+      setBadge('sumAcctResume', '断点 #' + startIdx + ' · ' + swMin + '~' + swMax + 's');
+
+      // Tab 4 Node 2: Dining auto-collect summary (default folded)
+      const dCnt = (document.getElementById('dining_fetch_count') && document.getElementById('dining_fetch_count').value) || '20';
+      const dTrim = !!(document.getElementById('dining_trim_bottom') && document.getElementById('dining_trim_bottom').checked);
+      setBadge('sumDiningCollect', '采 ' + dCnt + ' 张 · ' + (dTrim ? '裁底6%' : '不裁剪'));
+
+      // Tab 5 Node 1: Live logs count
+      const logBox = document.getElementById('logBox');
+      setBadge('sumLogsCount', (logBox ? logBox.childElementCount : 0) + ' 条');
+
+      // Tab 5 Node 2: Sync summary
+      const syncUrl = (document.getElementById('sync_server_url') && document.getElementById('sync_server_url').value || '').trim();
+      setBadge('sumLogsSync', isServerMode ? '云端 24×7 实时' : (syncUrl ? '已配置服务器' : '备份 / 同步'));
+
+      // Tab 5 Node 3: Advanced stability summary (default folded)
+      const rec = parseInt((document.getElementById('browser_recycle_every') && document.getElementById('browser_recycle_every').value) || '15', 10) || 0;
+      const autoSave = !!(document.getElementById('auto_save_config') && document.getElementById('auto_save_config').checked);
+      setBadge('sumLogsAdv', (rec > 0 ? ('每 ' + rec + ' 号回收') : '不定时回收') + ' · ' + (autoSave ? '自动保存' : '手动保存'));
+
+      if (currentSidebarTab === 'script') renderFlowBreadcrumbs('script');
+    }
+
+    function updateMindmapRuntimePulse(st) {
+      document.querySelectorAll('.nav-tab.is-live-pulse, .m-node.is-live-pulse').forEach(el => {
+        el.classList.remove('is-live-pulse');
+      });
+      livePulseNodeId = '';
+      if (!st || (st.state !== 'running' && st.state !== 'waiting_verify') || st.paused) {
+        renderFlowBreadcrumbs(currentSidebarTab);
+        return;
+      }
+      const txt = String(st.state_text || '');
+      let pulseTab = 'script';
+      let pulseNode = 'node-script-msg';
+      if (st.waiting_switch || /切号|等待|倒计时|轮次|休息/.test(txt)) {
+        pulseTab = 'accounts';
+        pulseNode = 'node-acct-resume';
+      } else if (/聚餐|发图|传图/.test(txt)) {
+        pulseTab = 'dining';
+        pulseNode = 'node-dining-send';
+      } else if (/头像/.test(txt)) {
+        pulseTab = 'assets';
+        pulseNode = 'node-assets-avatar';
+      } else if (/昵称|改名/.test(txt)) {
+        pulseTab = 'assets';
+        pulseNode = 'node-assets-ref';
+      } else if (/登录|验证码|账号|退出|切换|重登/.test(txt)) {
+        pulseTab = 'accounts';
+        pulseNode = 'node-acct-queue';
+      } else if (/找群|进群|加群|查找|目标/.test(txt)) {
+        pulseTab = 'script';
+        pulseNode = 'node-script-target';
+      } else if (/发送|消息|话术|粘贴|群|收藏/.test(txt)) {
+        pulseTab = 'script';
+        pulseNode = 'node-script-msg';
+      } else {
+        pulseTab = 'logs';
+        pulseNode = 'node-logs-live';
+      }
+      // Highlight matching rail tab & node port dot WITHOUT ever forcing a tab switch
+      const tabBtn = document.querySelector('.nav-tab[data-tab="' + pulseTab + '"]');
+      if (tabBtn) tabBtn.classList.add('is-live-pulse');
+      const nodeEl = document.getElementById(pulseNode);
+      if (nodeEl) nodeEl.classList.add('is-live-pulse');
+      livePulseNodeId = pulseNode;
+      renderFlowBreadcrumbs(currentSidebarTab);
+    }
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -2222,6 +2973,7 @@
         const box = document.getElementById('logBox');
         if (box) box.scrollTop = box.scrollHeight;
       }
+      renderFlowBreadcrumbs(tab);
       try { localStorage.setItem('autochat_active_tab', tab); } catch (e) {}
     }
 
@@ -2271,6 +3023,7 @@
       document.getElementById('tabChatName').classList.toggle('active', currentTargetMode === 'chat_name');
       document.getElementById('groupIdBox').classList.toggle('hidden', currentTargetMode !== 'group_id');
       document.getElementById('chatNameBox').classList.toggle('hidden', currentTargetMode !== 'chat_name');
+      updateRightNodeSummaries();
       if (!isApplyingConfig) scheduleAutoSave();
     }
 
@@ -2404,6 +3157,7 @@
       let v = parseInt(inp.value, 10);
       if (!Number.isFinite(v) || v < 1) v = 1;
       inp.value = v;
+      updateRightNodeSummaries();
       try {
         const res = await fetch('/api/accounts/reset-progress', {
           method: 'POST',
@@ -2440,6 +3194,12 @@
       document.getElementById('qfDone').textContent = String(done);
       document.getElementById('qfError').textContent = String(err);
       document.getElementById('qfPending').textContent = String(pend);
+      const sumEl = document.getElementById('sumAcctQueue');
+      if (sumEl) {
+        sumEl.textContent = accountStatuses.length > 0
+          ? ('成 ' + done + ' / 败 ' + err + ' / 待 ' + pend)
+          : '成 0 / 败 0';
+      }
     }
 
     function setQueueFilter(f) {
@@ -3875,6 +4635,7 @@
         syncDiningGroupPlaceholder();
         syncDiningPresetActive();
         updateDiningSendButtonLabel();
+        updateRightNodeSummaries();
       } finally {
         isApplyingConfig = false;
       }
@@ -3941,6 +4702,7 @@
         const t = e.target;
         if (!t || !t.id || ignoreIds.has(t.id)) return;
         if (t.id === 'group_id') syncDiningGroupPlaceholder();
+        updateRightNodeSummaries();
         scheduleAutoSave(false);
       };
       vp.addEventListener('input', handler);
@@ -3969,7 +4731,10 @@
       document.getElementById('failCount').textContent = st.fail_count || 0;
       const acctRatio = (st.account_index || 0) + '/' + (st.account_total || 0);
       document.getElementById('acctProgress').textContent = (st.round && st.round > 1) ? ('R' + st.round + ' ' + acctRatio) : acctRatio;
-      document.getElementById('activeChatBadge').textContent = '当前：' + (st.active_chat || '-');
+      lastLiveActiveChat = (st.active_chat && st.active_chat !== '-') ? String(st.active_chat) : '';
+      if (lastLiveActiveChat) {
+        document.getElementById('activeChatBadge').textContent = '当前：' + lastLiveActiveChat;
+      }
       currentActiveAccountIndex = st.account_index || 0;
 
       if (typeof st.start_account_index === 'number' && st.start_account_index >= 1) {
@@ -4009,6 +4774,9 @@
       } else {
         cdBox.classList.remove('show');
       }
+
+      updateRightNodeSummaries();
+      updateMindmapRuntimePulse(st);
     }
 
     function applyStatus(st) {
@@ -4041,6 +4809,8 @@
       while (box.childElementCount > MAX_LOG_DOM_ROWS) {
         box.removeChild(box.firstChild);
       }
+      const cntEl = document.getElementById('sumLogsCount');
+      if (cntEl) cntEl.textContent = box.childElementCount + ' 条';
       if (currentSidebarTab === 'logs') {
         box.scrollTop = box.scrollHeight;
       } else if (entry.level === 'error') {
@@ -4748,6 +5518,7 @@
           quitBtn.title = '关闭软件';
         }
       }
+      updateRightNodeSummaries();
     }
 
     // ---- Main State, Save & Bot Controls ----
@@ -4760,7 +5531,7 @@
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.3.0';
+        currentVersion = data.version || '1.4.0';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
@@ -4779,6 +5550,7 @@
         const box = document.getElementById('logBox');
         box.innerHTML = '';
         (data.logs || []).forEach(appendLog);
+        updateRightNodeSummaries();
         if (data.update_info && data.update_info.has_update) renderUpdateInfo(data.update_info, true);
         if (data.update_progress && data.update_progress.stage && data.update_progress.stage !== 'idle') handleUpdateProgress(data.update_progress);
         if (data.just_updated) showToast('软件已自动更新并重启至 v' + currentVersion + '！');
@@ -4936,8 +5708,12 @@
           else if (msg.type === 'progress_update' && msg.data && typeof msg.data.start_account_index === 'number') {
             const startInp = document.getElementById('start_account_index');
             if (startInp && document.activeElement !== startInp) startInp.value = msg.data.start_account_index;
+            updateRightNodeSummaries();
           }
-          else if (msg.type === 'clear_logs') document.getElementById('logBox').innerHTML = '';
+          else if (msg.type === 'clear_logs') {
+            document.getElementById('logBox').innerHTML = '';
+            updateRightNodeSummaries();
+          }
           else if (msg.type === 'avatars_update') renderAvatarPool(msg.data);
           else if (msg.type === 'dining_update') renderDiningPool(msg.data);
           else if (msg.type === 'cursors_update' && msg.data) {
@@ -4974,7 +5750,7 @@
       if (!isClosing) fetch('/api/ping', { method: 'POST' }).catch(() => {});
     }, 2500);
 
-    // Restore last visited sidebar tab if available
+    // Restore last visited sidebar tab & Mindmap node folding states
     try {
       const lastTab = localStorage.getItem('autochat_active_tab');
       if (lastTab && ['script', 'accounts', 'assets', 'dining', 'logs'].includes(lastTab)) {
@@ -4983,6 +5759,8 @@
     } catch (e) {}
 
     // Launch everything in parallel so none blocks another.
+    initMindmapFolding();
+    updateRightNodeSummaries();
     initSplitResizer();
     initAvatarDropZone();
     initDiningDropZone();

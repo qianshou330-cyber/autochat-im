@@ -166,8 +166,8 @@ func (a *ServerAuth) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 
-		// Public auth routes and brand icon
-		if path == "/avatar.png" {
+		// Public auth routes, brand icon, and embedded UI font
+		if path == "/avatar.png" || path == "/fonts/nunito-latin.woff2" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -274,9 +274,20 @@ func (a *ServerAuth) serveLoginPage(w http.ResponseWriter, r *http.Request) {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
   <title>算力IM 助手 · 云端控制台登录</title>
   <link rel="icon" type="image/png" href="/avatar.png" />
+  <link rel="preconnect" href="https://fontsapi.zeoseven.com" crossorigin />
+  <link rel="stylesheet" referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css" />
   <style>
+    @font-face {
+      font-family: "Nunito Variable";
+      font-style: normal;
+      font-weight: 200 1000;
+      font-display: swap;
+      src: url("/fonts/nunito-latin.woff2") format("woff2-variations");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       min-height: 100vh;
@@ -284,15 +295,23 @@ func (a *ServerAuth) serveLoginPage(w http.ResponseWriter, r *http.Request) {
       align-items: center;
       justify-content: center;
       padding: 20px;
-      background: linear-gradient(135deg, #0f172a 0%%, #1e293b 55%%, #1d4ed8 100%%);
-      font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background-color: #0f172a;
+      background-image:
+        radial-gradient(rgba(148, 163, 184, 0.20) 1.15px, transparent 1.15px),
+        linear-gradient(135deg, #0f172a 0%%, #1e293b 55%%, #1d4ed8 100%%);
+      background-size: 22px 22px, 100%% 100%%;
+      font-family: "Nunito Variable", "LXGW 975 Yuan SC 400W", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-synthesis-weight: auto;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.01em;
       color: #0f172a;
+      -webkit-font-smoothing: antialiased;
     }
     .card {
       width: 100%%;
-      max-width: 380px;
+      max-width: 384px;
       background: #ffffff;
-      border-radius: 16px;
+      border-radius: 18px;
       padding: 28px 26px 24px;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
     }

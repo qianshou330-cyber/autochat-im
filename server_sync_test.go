@@ -388,3 +388,51 @@ func TestUpdaterLinuxManifestAndVerify(t *testing.T) {
 		t.Fatal("expected mismatched SHA-256 to fail verification")
 	}
 }
+
+func TestEmbeddedNunitoFontAndAuthBypass(t *testing.T) {
+	if len(nunitoLatinWOFF2) < 10000 {
+		t.Fatalf("expected embedded nunito-latin.woff2 >= 10KB, got %d bytes", len(nunitoLatinWOFF2))
+	}
+	if string(nunitoLatinWOFF2[:4]) != "wOF2" {
+		t.Fatalf("expected valid wOF2 magic header, got %q", string(nunitoLatinWOFF2[:4]))
+	}
+
+	auth := NewServerAuth("FontGatePass99!")
+	inner := http.NewServeMux()
+	inner.HandleFunc("/fonts/nunito-latin.woff2", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "font/woff2")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = w.Write(nunitoLatinWOFF2)
+	})
+	handler := auth.Wrap(inner)
+
+	// Font must be served publicly without auth so /login can render rounded digits offline
+	req := httptest.NewRequest(http.MethodGet, "/fonts/nunito-latin.woff2", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /fonts/nunito-latin.woff2 without auth, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "font/woff2" {
+		t.Fatalf("expected Content-Type font/woff2, got %q", got)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), nunitoLatinWOFF2) {
+		t.Fatalf("font response body mismatch (got %d bytes, want %d)", rec.Body.Len(), len(nunitoLatinWOFF2))
+	}
+
+	// /login page should declare both local Nunito Variable and ZeoSeven LXGW 975 Yuan SC
+	req = httptest.NewRequest(http.MethodGet, "/login", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /login, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "/fonts/nunito-latin.woff2") || !strings.Contains(body, `referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css"`) {
+		t.Fatalf("expected /login page to include embedded Nunito and no-referrer LXGW 975 Yuan SC font declarations")
+	}
+	if !strings.Contains(string(indexHTML), `referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css"`) {
+		t.Fatalf("expected ui/index.html to include no-referrer LXGW 975 Yuan SC font declaration")
+	}
+}
+
