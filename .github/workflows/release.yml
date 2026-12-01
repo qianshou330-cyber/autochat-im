@@ -39,15 +39,17 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Build Windows AutoChat.exe
+      - name: Build Windows AutoChat.exe & Linux autochat-linux-amd64
         id: build
-        env:
-          GOOS: windows
-          GOARCH: amd64
         run: |
-          go build -ldflags="-s -w -H=windowsgui -X main.AppVersion=${{ steps.ver.outputs.ver }}" -o AutoChat.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui -X main.AppVersion=${{ steps.ver.outputs.ver }}" -o AutoChat.exe .
           SHA=$(sha256sum AutoChat.exe | awk '{print $1}')
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.AppVersion=${{ steps.ver.outputs.ver }}" -o autochat-linux-amd64 .
+          LINUX_SHA=$(sha256sum autochat-linux-amd64 | awk '{print $1}')
+          echo "linux_sha256=$LINUX_SHA" >> "$GITHUB_OUTPUT"
+
           python3 -c '
           import zipfile
           with zipfile.ZipFile("AutoChat-Windows.zip", "w", zipfile.ZIP_DEFLATED) as zf:
@@ -56,8 +58,9 @@ jobs:
               zf.write("avatars/头像存放说明.txt", "avatars/头像存放说明.txt")
               zf.write("dining_photos/聚餐图片存放说明.txt", "dining_photos/聚餐图片存放说明.txt")
           '
-          ls -lh AutoChat.exe AutoChat-Windows.zip
+          ls -lh AutoChat.exe AutoChat-Windows.zip autochat-linux-amd64
           echo "SHA256=$SHA"
+          echo "LINUX_SHA256=$LINUX_SHA"
 
       - name: Publish GitHub Release
         env:
@@ -66,6 +69,7 @@ jobs:
           TAG="${{ steps.ver.outputs.tag }}"
           VER="${{ steps.ver.outputs.ver }}"
           SHA="${{ steps.build.outputs.sha256 }}"
+          LINUX_SHA="${{ steps.build.outputs.linux_sha256 }}"
           PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
           if [ -n "$PREV_TAG" ]; then
             CHANGES=$(git log "${PREV_TAG}..${TAG}" --pretty=format:"- %s")
@@ -78,28 +82,31 @@ jobs:
           #### 本次更新内容
           ${CHANGES}
 
-          > 隐私说明：本仓库与 Release 仅托管客户端程序，不含任何个人账号或密码。
+          > 隐私说明：本仓库与 Release 仅托管客户端与服务器通用程序，不含任何个人账号、密码或服务器配置。
 
-          SHA256: ${SHA}
+          Windows SHA256: ${SHA}
+          Linux SHA256: ${LINUX_SHA}
           EOF
-          python3 - "$VER" "$TAG" "$SHA" "$CHANGES" "${{ github.repository }}" <<'PYEOF'
+          python3 - "$VER" "$TAG" "$SHA" "$LINUX_SHA" "$CHANGES" "${{ github.repository }}" <<'PYEOF'
           import json, sys, datetime
-          ver, tag, sha, changes, repo = sys.argv[1:6]
+          ver, tag, sha, linux_sha, changes, repo = sys.argv[1:7]
           manifest = {
               "version": ver,
               "notes": changes,
               "download_url": f"https://github.com/{repo}/releases/download/{tag}/AutoChat.exe",
               "sha256": sha,
+              "linux_download_url": f"https://github.com/{repo}/releases/download/{tag}/autochat-linux-amd64",
+              "linux_sha256": linux_sha,
               "published_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
           }
           with open("latest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
           PYEOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" AutoChat.exe AutoChat-Windows.zip latest.json --clobber
+            gh release upload "$TAG" AutoChat.exe AutoChat-Windows.zip autochat-linux-amd64 latest.json --clobber
             gh release edit "$TAG" --notes-file release_notes.md
           else
-            gh release create "$TAG" AutoChat.exe AutoChat-Windows.zip latest.json \
+            gh release create "$TAG" AutoChat.exe AutoChat-Windows.zip autochat-linux-amd64 latest.json \
               --title "${TAG}（作者：新一）" \
               --notes-file release_notes.md
           fi

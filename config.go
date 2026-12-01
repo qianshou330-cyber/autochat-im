@@ -91,6 +91,8 @@ type Config struct {
 	KeepBrowser            bool         `json:"keep_browser"`
 	UpdateURL              string       `json:"update_url"`
 	AutoCheckUpdate        bool         `json:"auto_check_update"`
+	SyncServerURL          string       `json:"sync_server_url,omitempty"`
+	SyncToken              string       `json:"sync_token,omitempty"`
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
@@ -151,6 +153,8 @@ func DefaultConfig() Config {
 		KeepBrowser:            true,
 		UpdateURL:              DefaultUpdateURL,
 		AutoCheckUpdate:        true,
+		SyncServerURL:          "",
+		SyncToken:              "",
 	}
 }
 
@@ -163,6 +167,8 @@ func (c *Config) Normalize() {
 	if c.UpdateURL == "" {
 		c.UpdateURL = DefaultUpdateURL
 	}
+	c.SyncServerURL = strings.TrimSpace(c.SyncServerURL)
+	c.SyncToken = strings.TrimSpace(c.SyncToken)
 	// Migrate legacy single account/password into AccountsText if AccountsText is empty
 	if strings.TrimSpace(c.AccountsText) == "" && strings.TrimSpace(c.Account) != "" && c.Password != "" {
 		c.AccountsText = strings.TrimSpace(c.Account) + " " + c.Password
@@ -604,10 +610,17 @@ func GetAppDir() string {
 }
 
 func ConfigPath(customPath string) string {
+	return ConfigPathInDir(GetAppDir(), customPath)
+}
+
+func ConfigPathInDir(dataDir, customPath string) string {
 	if customPath != "" {
 		return customPath
 	}
-	return filepath.Join(GetAppDir(), "config.json")
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = GetAppDir()
+	}
+	return filepath.Join(dataDir, "config.json")
 }
 
 func LoadConfig(path string) (Config, error) {

@@ -46,11 +46,12 @@ type UpdateProgress struct {
 }
 
 type Updater struct {
-	mu       sync.Mutex
-	bot      *Bot
-	updating bool
-	lastInfo *UpdateInfo
-	progress UpdateProgress
+	mu             sync.Mutex
+	bot            *Bot
+	updating       bool
+	managedRestart bool
+	lastInfo       *UpdateInfo
+	progress       UpdateProgress
 }
 
 func NewUpdater(bot *Bot) *Updater {
@@ -61,6 +62,14 @@ func NewUpdater(bot *Bot) *Updater {
 			Message: "",
 		},
 	}
+}
+
+// SetManagedRestart switches self-update restarts to exit cleanly after swapping the binary,
+// letting systemd (Restart=always) cleanly relaunch the updated server daemon without port races.
+func (u *Updater) SetManagedRestart(managed bool) {
+	u.mu.Lock()
+	u.managedRestart = managed
+	u.mu.Unlock()
 }
 
 func (u *Updater) Snapshot() (*UpdateInfo, UpdateProgress) {
@@ -222,14 +231,16 @@ func (u *Updater) CheckUpdate(ctx context.Context, updateURL string) UpdateInfo 
 		return info
 	}
 
-	// Parse unified JSON supporting both custom latest.json and GitHub Releases API.
+	// Parse unified JSON supporting both custom latest.json (Windows + Linux) and GitHub Releases API.
 	var payload struct {
 		// Custom manifest fields
-		Version     string `json:"version"`
-		Notes       string `json:"notes"`
-		DownloadURL string `json:"download_url"`
-		SHA256      string `json:"sha256"`
-		PublishedAt string `json:"published_at"`
+		Version          string `json:"version"`
+		Notes            string `json:"notes"`
+		DownloadURL      string `json:"download_url"`
+		SHA256           string `json:"sha256"`
+		LinuxDownloadURL string `json:"linux_download_url"`
+		LinuxSHA256      string `json:"linux_sha256"`
+		PublishedAt      string `json:"published_at"`
 
 		// GitHub Releases API fields
 		TagName string `json:"tag_name"`
@@ -248,6 +259,17 @@ func (u *Updater) CheckUpdate(ctx context.Context, updateURL string) UpdateInfo 
 	notes := strings.TrimSpace(payload.Notes)
 	dlURL := strings.TrimSpace(payload.DownloadURL)
 	expectedSHA := strings.TrimSpace(payload.SHA256)
+
+	if runtime.GOOS == "linux" {
+		if lurl := strings.TrimSpace(payload.LinuxDownloadURL); lurl != "" {
+			dlURL = lurl
+			expectedSHA = strings.TrimSpace(payload.LinuxSHA256)
+		} else if strings.HasSuffix(strings.ToLower(dlURL), ".exe") {
+			// Never download a Windows .exe onto a Linux server
+			dlURL = ""
+			expectedSHA = ""
+		}
+	}
 
 	if latestVer == "" && payload.TagName != "" {
 		latestVer = strings.TrimSpace(payload.TagName)
@@ -274,7 +296,7 @@ func (u *Updater) CheckUpdate(ctx context.Context, updateURL string) UpdateInfo 
 		if dlURL == "" && runtime.GOOS != "windows" {
 			for _, a := range payload.Assets {
 				lower := strings.ToLower(a.Name)
-				if !strings.HasSuffix(lower, ".exe") && !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".txt") {
+				if !strings.HasSuffix(lower, ".exe") && !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".txt") && !strings.HasSuffix(lower, ".json") {
 					dlURL = a.BrowserDownloadURL
 					break
 				}
@@ -439,11 +461,17 @@ func (u *Updater) applyUpdateSync(info UpdateInfo, extraArgs []string, onBeforeR
 	// Brief pause so the SSE "restarting" event flushes cleanly to the UI
 	time.Sleep(450 * time.Millisecond)
 
-	restartArgs := append([]string{"--just-updated"}, extraArgs...)
-	cmd := exec.Command(exePath, restartArgs...)
-	detachRestart(cmd)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("新版本已安装完成，但自动拉起重启失败（请手动重新双击打开）: %w", err)
+	u.mu.Lock()
+	managed := u.managedRestart
+	u.mu.Unlock()
+
+	if !managed {
+		restartArgs := append([]string{"--just-updated"}, extraArgs...)
+		cmd := exec.Command(exePath, restartArgs...)
+		detachRestart(cmd)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("新版本已安装完成，但自动拉起重启失败（请手动重新双击打开）: %w", err)
+		}
 	}
 
 	if triggerQuit != nil {

@@ -1382,7 +1382,8 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.2.0</span>
+      <span id="headerVersion" class="version-tag">v1.3.0</span>
+      <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
 
@@ -1403,13 +1404,13 @@
         检查更新
         <span class="update-dot"></span>
       </button>
-      <button class="btn btn-outline btn-sm" onclick="quitApp()">退出</button>
+      <button id="btnQuitOrLogout" class="btn btn-outline btn-sm" onclick="handleQuitOrLogout()">退出</button>
     </div>
   </header>
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.2.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.3.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -1932,6 +1933,41 @@
             <div id="logBox" class="log-box"></div>
           </div>
 
+          <div class="card" id="syncCard">
+            <div class="card-title">
+              <span class="card-title-left">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                数据同步与迁移（账号 / 话术 / 头像库 / 聚餐图库）
+              </span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+              <button type="button" class="btn btn-outline btn-xs" onclick="exportSyncBackup()">导出全量备份 (.zip)</button>
+              <button type="button" id="btnSyncImport" class="btn btn-soft-primary btn-xs" onclick="triggerSyncImport()">导入配置 / 备份包 (.json/.zip)</button>
+              <input type="file" id="syncImportInput" accept=".json,.zip,application/json,application/zip" class="hidden" onchange="importSyncBackupFile(this.files)" />
+            </div>
+            <div id="serverSyncInfo" class="hint hidden" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;padding:7px 9px;color:#166534;line-height:1.55;">
+              当前运行在<strong>云端 24×7 守护模式</strong>：任意电脑或手机浏览器打开本控制台均实时共享并自动同步最新配置、头像库、聚餐图库与断点进度。<br />
+              数据目录：<code id="serverDataDirText" style="background:#dcfce7;padding:1px 5px;border-radius:4px;">/opt/autochat/data</code>
+            </div>
+            <div id="remoteSyncBox">
+              <div class="hint" style="margin-bottom:6px;">
+                可将本机配置、头像库、聚餐图库与断点进度一键增量同步到云服务器，或从服务器拉取最新状态：
+              </div>
+              <div class="field" style="margin-bottom:6px;">
+                <label class="field-label">云服务器控制台地址</label>
+                <input type="text" id="sync_server_url" placeholder="例如 http://服务器IP:18080" />
+              </div>
+              <div class="field" style="margin-bottom:8px;">
+                <label class="field-label">云服务器访问密码（同步口令）</label>
+                <input type="password" id="sync_token" placeholder="填写云服务器控制台登录密码" autocomplete="off" />
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" id="btnRemotePush" class="btn btn-primary btn-xs" onclick="remotePushSync()">一键推送到服务器</button>
+                <button type="button" id="btnRemotePull" class="btn btn-outline btn-xs" onclick="remotePullSync()">从服务器拉取最新</button>
+              </div>
+            </div>
+          </div>
+
           <div class="card">
             <details class="adv-card" open>
               <summary>高级与防卡死稳定设置</summary>
@@ -2066,7 +2102,7 @@
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.2.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.3.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -2140,9 +2176,13 @@
   <div id="toast" class="toast"></div>
 
   <script>
+    const MY_CLIENT_ID = 'c_' + Math.random().toString(36).slice(2) + '_' + Date.now().toString(36);
+    let isServerMode = false;
+    let isAuthEnabled = false;
+    let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.2.0';
+    let currentVersion = '1.3.0';
     let latestUpdateInfo = null;
     let isUpdating = false;
     let isApplyingConfig = false;
@@ -2572,7 +2612,7 @@
       try {
         const res = await fetch('/api/nicks/collect', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Client-ID': MY_CLIENT_ID },
           body: JSON.stringify({
             target,
             count: cnt,
@@ -3764,7 +3804,9 @@
         remember_login: document.getElementById('remember_login').checked,
         auto_start: document.getElementById('auto_start').checked,
         auto_check_update: document.getElementById('auto_check_update').checked,
-        update_url: document.getElementById('update_url').value.trim()
+        update_url: document.getElementById('update_url').value.trim(),
+        sync_server_url: (document.getElementById('sync_server_url') ? document.getElementById('sync_server_url').value.trim() : ''),
+        sync_token: (document.getElementById('sync_token') ? document.getElementById('sync_token').value.trim() : '')
       };
     }
 
@@ -3822,6 +3864,10 @@
         document.getElementById('auto_start').checked = !!cfg.auto_start;
         document.getElementById('auto_check_update').checked = cfg.auto_check_update !== false;
         document.getElementById('update_url').value = cfg.update_url || '';
+        const syncUrlEl = document.getElementById('sync_server_url');
+        if (syncUrlEl) syncUrlEl.value = cfg.sync_server_url || '';
+        const syncTokEl = document.getElementById('sync_token');
+        if (syncTokEl) syncTokEl.value = cfg.sync_token || '';
         setTargetMode(cfg.target_mode || 'group_id');
         updateAccountCount();
         updateNickCount();
@@ -3832,6 +3878,34 @@
       } finally {
         isApplyingConfig = false;
       }
+    }
+
+    function applySyncedConfigSoft(cfg) {
+      if (!cfg) return;
+      const active = document.activeElement;
+      const keepActiveText = active && active.id && (active.tagName === 'TEXTAREA' || (active.tagName === 'INPUT' && active.type !== 'checkbox' && active.type !== 'radio'));
+      const savedId = keepActiveText ? active.id : '';
+      const savedVal = keepActiveText ? active.value : '';
+      const savedSelStart = keepActiveText ? active.selectionStart : null;
+      const savedSelEnd = keepActiveText ? active.selectionEnd : null;
+      applyConfig(cfg);
+      if (savedId) {
+        const el = document.getElementById(savedId);
+        if (el) {
+          isApplyingConfig = true;
+          try {
+            el.value = savedVal;
+            if (typeof savedSelStart === 'number' && typeof savedSelEnd === 'number' && el.setSelectionRange) {
+              try { el.setSelectionRange(savedSelStart, savedSelEnd); } catch (e) {}
+            }
+          } finally {
+            isApplyingConfig = false;
+          }
+        }
+      }
+      const t = new Date().toTimeString().slice(0, 8);
+      setSaveIndicator('ok', '多端配置已同步 ' + t);
+      showToast('检测到另一端更新了配置，已自动同步');
     }
 
     let autoSaveTimer = null;
@@ -3861,7 +3935,7 @@
     function initAutoSaveListeners() {
       const vp = document.getElementById('tabViewport');
       if (!vp) return;
-      const ignoreIds = new Set(['ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count', 'start_account_index', 'avatarFolderInput', 'avatarFileInput', 'diningFolderInput', 'diningFileInput', 'accountTxtInput']);
+      const ignoreIds = new Set(['ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count', 'start_account_index', 'avatarFolderInput', 'avatarFileInput', 'diningFolderInput', 'diningFileInput', 'accountTxtInput', 'syncImportInput']);
       const handler = (e) => {
         if (isApplyingConfig) return;
         const t = e.target;
@@ -4300,15 +4374,48 @@
       } else if (prog.stage === 'restarting') {
         isUpdating = true;
         applyBtn.disabled = true;
-        applyBtn.textContent = '正在自动重启...';
-        showToast('更新完成，正在自动重启新版本...');
-        setTimeout(() => { window.close(); }, 700);
+        if (isServerMode) {
+          applyBtn.textContent = '云端服务重启中...';
+          msg.textContent = '更新完成，云服务器正在平滑重启，页面将自动刷新重连...';
+          showToast('更新完成，正在等待云服务器自动重启并重连...');
+          startServerReconnectPoll();
+        } else {
+          applyBtn.textContent = '正在自动重启...';
+          showToast('更新完成，正在自动重启新版本...');
+          setTimeout(() => { window.close(); }, 700);
+        }
       } else if (prog.stage === 'error') {
         isUpdating = false;
         applyBtn.disabled = false;
         applyBtn.textContent = '重试更新并重启';
         showToast('更新失败：' + (prog.message || '未知错误'));
       }
+    }
+
+    function startServerReconnectPoll() {
+      if (serverRestartPollTimer) return;
+      let attempts = 0;
+      const poll = async () => {
+        attempts++;
+        try {
+          const res = await fetch('/api/state', { cache: 'no-store' });
+          if (res.ok || res.status === 401) {
+            clearInterval(serverRestartPollTimer);
+            serverRestartPollTimer = null;
+            location.reload();
+            return;
+          }
+        } catch (e) {}
+        if (attempts >= 45) {
+          clearInterval(serverRestartPollTimer);
+          serverRestartPollTimer = null;
+          showToast('重启等待超时，请手动刷新浏览器');
+        }
+      };
+      setTimeout(() => {
+        poll();
+        serverRestartPollTimer = setInterval(poll, 1200);
+      }, 1800);
     }
 
     function openUpdateModal(triggerCheck) {
@@ -4506,16 +4613,158 @@
       }
     }
 
+    // ---- Data Sync, Backup & Migration ----
+    function exportSyncBackup() {
+      showToast('正在打包下载全量备份（配置 + 头像库 + 聚餐图库）...');
+      window.location.href = '/api/sync/export';
+    }
+
+    function triggerSyncImport() {
+      const inp = document.getElementById('syncImportInput');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+    }
+
+    async function importSyncBackupFile(files) {
+      if (!files || !files.length) return;
+      const file = files[0];
+      const btn = document.getElementById('btnSyncImport');
+      const origText = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '导入同步中...'; }
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/sync/import', {
+          method: 'POST',
+          headers: { 'X-Client-ID': MY_CLIENT_ID },
+          body: fd
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (!data.ok) {
+          showToast('导入失败：' + (data.error || '未知错误'));
+          return;
+        }
+        if (data.config) applyConfig(data.config);
+        if (data.avatar_pool) renderAvatarPool(data.avatar_pool);
+        if (data.dining_pool) renderDiningPool(data.dining_pool);
+        const st = data.stats || {};
+        showToast('同步导入完成：新增头像 ' + (st.avatars_added || 0) + ' 张，新增聚餐图 ' + (st.dining_added || 0) + ' 张');
+      } catch (e) {
+        showToast('导入异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+      }
+    }
+
+    async function remotePushSync() {
+      const serverUrl = (document.getElementById('sync_server_url') ? document.getElementById('sync_server_url').value.trim() : '');
+      const token = (document.getElementById('sync_token') ? document.getElementById('sync_token').value.trim() : '');
+      if (!serverUrl) {
+        showToast('请先填写云服务器控制台地址（例如 http://IP:18080）');
+        return;
+      }
+      const btn = document.getElementById('btnRemotePush');
+      const origText = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '推送同步中...'; }
+      try {
+        // Save current local edits before pushing so the latest fields go up cleanly.
+        await saveConfig(true);
+        const res = await fetch('/api/sync/remote-push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ server_url: serverUrl, token })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast('推送失败：' + (data.error || '未知错误'));
+          return;
+        }
+        const st = data.stats || {};
+        showToast('推送成功：增量上传头像 ' + (st.avatars_added || 0) + ' 张、聚餐图 ' + (st.dining_added || 0) + ' 张，配置已同步到服务器');
+      } catch (e) {
+        showToast('推送异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+      }
+    }
+
+    async function remotePullSync() {
+      const serverUrl = (document.getElementById('sync_server_url') ? document.getElementById('sync_server_url').value.trim() : '');
+      const token = (document.getElementById('sync_token') ? document.getElementById('sync_token').value.trim() : '');
+      if (!serverUrl) {
+        showToast('请先填写云服务器控制台地址（例如 http://IP:18080）');
+        return;
+      }
+      const btn = document.getElementById('btnRemotePull');
+      const origText = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '拉取同步中...'; }
+      try {
+        const res = await fetch('/api/sync/remote-pull', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ server_url: serverUrl, token })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast('拉取失败：' + (data.error || '未知错误'));
+          return;
+        }
+        if (data.config) applyConfig(data.config);
+        if (data.avatar_pool) renderAvatarPool(data.avatar_pool);
+        if (data.dining_pool) renderDiningPool(data.dining_pool);
+        const st = data.stats || {};
+        showToast('拉取成功：新增头像 ' + (st.avatars_added || 0) + ' 张、聚餐图 ' + (st.dining_added || 0) + ' 张，配置已更新');
+      } catch (e) {
+        showToast('拉取异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+      }
+    }
+
+    function applyServerModeUI(serverMode, authEnabled, dataDir) {
+      isServerMode = !!serverMode;
+      isAuthEnabled = !!authEnabled;
+      const badge = document.getElementById('serverModeBadge');
+      if (badge) badge.classList.toggle('hidden', !isServerMode);
+      const srvInfo = document.getElementById('serverSyncInfo');
+      if (srvInfo) srvInfo.classList.toggle('hidden', !isServerMode);
+      const remoteBox = document.getElementById('remoteSyncBox');
+      if (remoteBox) remoteBox.classList.toggle('hidden', isServerMode);
+      const dataDirEl = document.getElementById('serverDataDirText');
+      if (dataDirEl && dataDir) dataDirEl.textContent = dataDir;
+      const quitBtn = document.getElementById('btnQuitOrLogout');
+      if (quitBtn) {
+        if (isAuthEnabled) {
+          quitBtn.textContent = '退出登录';
+          quitBtn.title = '退出当前浏览器登录会话（不影响服务器后台 24×7 运行）';
+        } else if (isServerMode) {
+          quitBtn.textContent = '后台运行';
+          quitBtn.title = '云端服务持续运行中，直接关闭浏览器标签即可';
+        } else {
+          quitBtn.textContent = '退出';
+          quitBtn.title = '关闭软件';
+        }
+      }
+    }
+
     // ---- Main State, Save & Bot Controls ----
     async function loadState(attempt = 1) {
       try {
         const res = await fetch('/api/state', { cache: 'no-store' });
+        if (res.status === 401) {
+          location.replace('/login');
+          return;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.2.0';
+        currentVersion = data.version || '1.3.0';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
+        applyServerModeUI(data.server_mode, data.auth_enabled, data.data_dir);
         applyConfig(data.config);
         applyStatus(data.status);
         renderAvatarPool(data.avatar_pool || data.avatars || []);
@@ -4541,11 +4790,14 @@
         if (!isClosing && !isUpdating) {
           document.getElementById('statusPill').className = 'pill error';
           document.getElementById('statusText').textContent = '后台服务已断开';
-          showBrowserLoading('无法连接本地后台服务，请关闭此窗口后重新双击打开 AutoChat.exe', true);
+          const errHint = isServerMode
+            ? '无法连接云服务器后台，请稍后刷新页面或检查服务器状态'
+            : '无法连接本地后台服务，请关闭此窗口后重新双击打开 AutoChat.exe';
+          showBrowserLoading(errHint, true);
           appendLog({
             time: new Date().toTimeString().slice(0, 8),
             level: 'error',
-            message: '后台服务连接失败，请关闭当前窗口并重新双击打开 AutoChat.exe'
+            message: errHint
           });
         }
       }
@@ -4559,9 +4811,10 @@
         const url = isAuto ? '/api/config?auto=1' : '/api/config';
         const res = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Client-ID': MY_CLIENT_ID },
           body: JSON.stringify(cfg)
         });
+        if (res.status === 401) { location.replace('/login'); return; }
         const data = await res.json();
         if (data.ok) {
           if (!isAuto && data.config) {
@@ -4573,7 +4826,7 @@
             if (!isAuto) showToast('配置已保存并热生效（下一个账号立即使用新配置）');
           } else {
             setSaveIndicator('ok', (isAuto ? '已自动保存 ' : '已保存 ') + t);
-            if (!isAuto) showToast('配置已保存到本地 config.json');
+            if (!isAuto) showToast(isServerMode ? '配置已保存到云服务器并实时同步所有端' : '配置已保存到本地 config.json');
           }
         } else {
           setSaveIndicator('dirty', '保存失败');
@@ -4590,9 +4843,10 @@
       const cfg = collectConfig();
       const res = await fetch('/api/start', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Client-ID': MY_CLIENT_ID },
         body: JSON.stringify(cfg)
       });
+      if (res.status === 401) { location.replace('/login'); return; }
       const data = await res.json();
       if (!data.ok) {
         showToast(data.error || '启动失败');
@@ -4639,6 +4893,22 @@
     let sseSource = null;
     let isClosing = false;
 
+    async function handleQuitOrLogout() {
+      if (isAuthEnabled) {
+        isClosing = true;
+        try { if (sseSource) sseSource.close(); } catch (e) {}
+        try { if (browserWS) browserWS.close(); } catch (e) {}
+        try { await fetch('/api/logout', { method: 'POST' }); } catch (e) {}
+        location.replace('/login');
+        return;
+      }
+      if (isServerMode) {
+        showToast('云端 24×7 服务持续在服务器后台运行，直接关闭浏览器标签即可');
+        return;
+      }
+      await quitApp();
+    }
+
     async function quitApp() {
       isClosing = true;
       try { if (sseSource) sseSource.close(); } catch (e) {}
@@ -4658,6 +4928,11 @@
           else if (msg.type === 'status') applyStatus(msg.data);
           else if (msg.type === 'status_meta') applyStatusMeta(msg.data);
           else if (msg.type === 'account_update') applyAccountDelta(msg.data);
+          else if (msg.type === 'config_update' && msg.data && msg.data.config) {
+            if (!msg.data.source_client_id || msg.data.source_client_id !== MY_CLIENT_ID) {
+              applySyncedConfigSoft(msg.data.config);
+            }
+          }
           else if (msg.type === 'progress_update' && msg.data && typeof msg.data.start_account_index === 'number') {
             const startInp = document.getElementById('start_account_index');
             if (startInp && document.activeElement !== startInp) startInp.value = msg.data.start_account_index;
@@ -4688,7 +4963,9 @@
       isClosing = true;
       try { if (sseSource) sseSource.close(); } catch (e) {}
       try { if (browserWS) browserWS.close(); } catch (e) {}
-      try { navigator.sendBeacon('/api/closing', '1'); } catch (e) {}
+      if (!isServerMode) {
+        try { navigator.sendBeacon('/api/closing', '1'); } catch (e) {}
+      }
     }
     window.addEventListener('beforeunload', notifyWindowClosing);
     window.addEventListener('pagehide', notifyWindowClosing);

@@ -31,9 +31,12 @@ func main() {
 	cliMode := flag.Bool("cli", false, "Run directly in CLI mode without opening the control panel UI")
 	autoRun := flag.Bool("auto", false, "Automatically start batch run on launch")
 	justUpdated := flag.Bool("just-updated", false, "Internal flag set after an automatic online update restart")
+	serverMode := flag.Bool("server", false, "Run in 24x7 headless server daemon mode (disables auto-quit and local window launch)")
+	dataDirFlag := flag.String("data-dir", "", "Optional persistent data directory for config.json, avatars/, and dining_photos/")
+	authPassFlag := flag.String("auth-pass", "", "Optional web console access password (also reads AUTOCHAT_AUTH_PASS env var)")
 	noOpen := flag.Bool("no-open", false, "Do not auto-launch browser control panel window (for testing)")
 	noBootBrowser := flag.Bool("no-boot-browser", false, "Do not auto-boot embedded Chrome on startup (for update tests)")
-	listenAddr := flag.String("listen", "127.0.0.1:0", "HTTP listen address for local control panel")
+	listenAddr := flag.String("listen", "127.0.0.1:0", "HTTP listen address for control panel")
 	cfgFile := flag.String("config", "", "Optional path to config.json")
 	overrideMsg := flag.String("msg", "", "Optional single test message (CLI mode)")
 	overrideGroup := flag.String("group", "", "Optional target group ID (CLI mode)")
@@ -45,12 +48,20 @@ func main() {
 		return
 	}
 
+	if *serverMode {
+		*noOpen = true
+	}
+
 	CleanupOldBinary()
 
 	appDir := GetAppDir()
+	if strings.TrimSpace(*dataDirFlag) != "" {
+		appDir = strings.TrimSpace(*dataDirFlag)
+		_ = os.MkdirAll(appDir, 0755)
+	}
 	_ = EnsureAvatarsDir(appDir)
 	_ = EnsureDiningPhotosDir(appDir)
-	cfgPath := ConfigPath(*cfgFile)
+	cfgPath := ConfigPathInDir(appDir, *cfgFile)
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
@@ -71,8 +82,17 @@ func main() {
 		cfg.SendMode = "once"
 	}
 
+	authPassword := strings.TrimSpace(*authPassFlag)
+	if authPassword == "" {
+		authPassword = strings.TrimSpace(os.Getenv("AUTOCHAT_AUTH_PASS"))
+	}
+	serverAuth := NewServerAuth(authPassword)
+
 	bot := NewBot(appDir, !*cliMode)
 	updater := NewUpdater(bot)
+	if *serverMode {
+		updater.SetManagedRestart(true)
+	}
 	envInstaller := NewEnvInstaller(bot, appDir)
 
 	if *justUpdated {
@@ -89,6 +109,13 @@ func main() {
 	var avatarCollecting atomic.Bool
 	var diningCollecting atomic.Bool
 	lifecycle := newWindowLifecycle(time.Now().UnixMilli())
+
+	broadcastConfigSync := func(c Config, sourceClientID string) {
+		bot.broadcast("config_update", map[string]any{
+			"config":           c,
+			"source_client_id": sourceClientID,
+		})
+	}
 
 	bot.SetStatePersistCallback(func(avatarCursor, nickCursor, newbieNickCursor int, usedAvatarHashes []string) {
 		cfgMu.Lock()
@@ -137,6 +164,12 @@ func main() {
 
 	buildRestartArgs := func() []string {
 		var args []string
+		if *serverMode {
+			args = append(args, "--server")
+		}
+		if strings.TrimSpace(*dataDirFlag) != "" {
+			args = append(args, "--data-dir", strings.TrimSpace(*dataDirFlag))
+		}
 		if *cfgFile != "" {
 			args = append(args, "--config", *cfgFile)
 		}
@@ -188,6 +221,9 @@ func main() {
 			"version":         AppVersion,
 			"author":          AppAuthor,
 			"just_updated":    *justUpdated,
+			"server_mode":     *serverMode,
+			"auth_enabled":    serverAuth.Enabled(),
+			"data_dir":        appDir,
 			"config":          c,
 			"status":          st,
 			"logs":            logs,
@@ -210,6 +246,7 @@ func main() {
 			return
 		}
 		isAuto := r.URL.Query().Get("auto") == "1"
+		clientID := strings.TrimSpace(r.Header.Get("X-Client-ID"))
 		newCfg := DefaultConfig()
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
@@ -242,6 +279,7 @@ func main() {
 		if !isRunning {
 			bot.SetStartAccountIndexDisplay(newCfg.StartAccountIndex)
 		}
+		broadcastConfigSync(newCfg, clientID)
 		if !isAuto {
 			if isRunning {
 				bot.Log("info", "配置已保存并热更新（将自动对下一个账号生效）")
@@ -257,6 +295,7 @@ func main() {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		clientID := strings.TrimSpace(r.Header.Get("X-Client-ID"))
 		newCfg := DefaultConfig()
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
@@ -275,6 +314,7 @@ func main() {
 		_ = SaveConfig(cfgPath, newCfg)
 		cfg = newCfg
 		cfgMu.Unlock()
+		broadcastConfigSync(newCfg, clientID)
 
 		if err := bot.Start(newCfg); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
@@ -1302,19 +1342,248 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 
+	// ---- Full Backup / Migration & PC <-> Server Delta Sync API ----
+	mux.HandleFunc("/api/sync/export", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		ts := time.Now().Format("20060102-150405")
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="autochat-backup-%s.zip"`, ts))
+		w.Header().Set("Cache-Control", "no-store")
+		if err := ExportSyncZip(w, appDir, c); err != nil {
+			bot.Log("error", "导出全量备份包失败: %v", err)
+		}
+	})
+
+	mux.HandleFunc("/api/sync/manifest", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		manifest := BuildSyncManifest(appDir, c)
+		writeJSON(w, map[string]any{"ok": true, "manifest": manifest})
+	})
+
+	mux.HandleFunc("/api/sync/upload-asset", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		raw, err := io.ReadAll(io.LimitReader(r.Body, syncMaxSingleFile+1))
+		if err != nil || len(raw) == 0 || len(raw) > syncMaxSingleFile {
+			writeJSON(w, map[string]any{"ok": false, "error": "读取同步图片失败或体积超限"})
+			return
+		}
+		if err := SaveRawSyncAsset(appDir, kind, name, raw); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		usedAv := append([]string(nil), cfg.UsedAvatarHashes...)
+		usedDn := append([]string(nil), cfg.UsedDiningHashes...)
+		cfgMu.RUnlock()
+		if kind == "avatars" {
+			if pool, perr := ListAvatarsWithUsed(appDir, usedAv); perr == nil {
+				bot.broadcast("avatars_update", pool)
+			}
+		} else if kind == "dining_photos" {
+			if pool, perr := ListDiningPhotosWithUsed(appDir, usedDn); perr == nil {
+				bot.broadcast("dining_update", pool)
+			}
+		}
+		writeJSON(w, map[string]any{"ok": true, "kind": kind, "name": name})
+	})
+
+	mux.HandleFunc("/api/sync/import", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var raw []byte
+		ct := strings.ToLower(r.Header.Get("Content-Type"))
+		if strings.HasPrefix(ct, "multipart/form-data") {
+			if err := r.ParseMultipartForm(128 << 20); err != nil {
+				writeJSON(w, map[string]any{"ok": false, "error": "解析上传数据包失败: " + err.Error()})
+				return
+			}
+			if r.MultipartForm != nil {
+				defer func() { _ = r.MultipartForm.RemoveAll() }()
+			}
+			f, _, err := r.FormFile("file")
+			if err != nil {
+				writeJSON(w, map[string]any{"ok": false, "error": "未找到上传文件字段 (file)"})
+				return
+			}
+			raw, err = io.ReadAll(io.LimitReader(f, syncMaxArchiveBytes+1))
+			_ = f.Close()
+			if err != nil || len(raw) == 0 || int64(len(raw)) > syncMaxArchiveBytes {
+				writeJSON(w, map[string]any{"ok": false, "error": "读取上传文件失败或超过大小限制"})
+				return
+			}
+		} else {
+			var err error
+			raw, err = io.ReadAll(io.LimitReader(r.Body, syncMaxArchiveBytes+1))
+			if err != nil || len(raw) == 0 || int64(len(raw)) > syncMaxArchiveBytes {
+				writeJSON(w, map[string]any{"ok": false, "error": "读取请求体数据失败或超过大小限制"})
+				return
+			}
+		}
+
+		cfgMu.Lock()
+		mergedCfg, stats, err := ImportSyncData(appDir, raw, cfg)
+		if err != nil {
+			cfgMu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if err := SaveConfig(cfgPath, mergedCfg); err != nil {
+			cfgMu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": "保存同步配置失败: " + err.Error()})
+			return
+		}
+		cfg = mergedCfg
+		ac, nc, nnc := cfg.AvatarCursor, cfg.NickCursor, cfg.NewbieNickCursor
+		dc := cfg.DiningCursor
+		usedAv := append([]string(nil), cfg.UsedAvatarHashes...)
+		usedDn := append([]string(nil), cfg.UsedDiningHashes...)
+		startIdx := cfg.StartAccountIndex
+		cfgMu.Unlock()
+
+		bot.SyncPersistedState(ac, nc, nnc, usedAv)
+		bot.SyncDiningState(dc, usedDn)
+		bot.SetStartAccountIndexDisplay(startIdx)
+
+		avPool, _ := ListAvatarsWithUsed(appDir, usedAv)
+		dnPool, _ := ListDiningPhotosWithUsed(appDir, usedDn)
+		broadcastConfigSync(mergedCfg, "")
+		bot.broadcast("avatars_update", avPool)
+		bot.broadcast("dining_update", dnPool)
+		bot.Log("ok", "数据包导入同步完成：配置恢复=%v，新增头像 %d 张，新增聚餐图 %d 张", stats.ConfigRestored, stats.AvatarsAdded, stats.DiningAdded)
+
+		writeJSON(w, map[string]any{
+			"ok":          true,
+			"stats":       stats,
+			"config":      mergedCfg,
+			"avatar_pool": avPool,
+			"dining_pool": dnPool,
+		})
+	})
+
+	mux.HandleFunc("/api/sync/remote-push", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ServerURL string `json:"server_url"`
+			Token     string `json:"token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		cfgMu.Lock()
+		if strings.TrimSpace(req.ServerURL) != "" {
+			cfg.SyncServerURL = strings.TrimSpace(req.ServerURL)
+		}
+		if strings.TrimSpace(req.Token) != "" {
+			cfg.SyncToken = strings.TrimSpace(req.Token)
+		}
+		_ = SaveConfig(cfgPath, cfg)
+		c := cfg
+		sURL := cfg.SyncServerURL
+		tok := cfg.SyncToken
+		cfgMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer cancel()
+		stats, err := PushDataToRemoteServer(ctx, appDir, sURL, tok, c, bot.Log)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "stats": stats})
+	})
+
+	mux.HandleFunc("/api/sync/remote-pull", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ServerURL string `json:"server_url"`
+			Token     string `json:"token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		cfgMu.Lock()
+		if strings.TrimSpace(req.ServerURL) != "" {
+			cfg.SyncServerURL = strings.TrimSpace(req.ServerURL)
+		}
+		if strings.TrimSpace(req.Token) != "" {
+			cfg.SyncToken = strings.TrimSpace(req.Token)
+		}
+		cur := cfg
+		sURL := cfg.SyncServerURL
+		tok := cfg.SyncToken
+		cfgMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer cancel()
+		mergedCfg, stats, err := PullDataFromRemoteServer(ctx, appDir, sURL, tok, cur, bot.Log)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.Lock()
+		if err := SaveConfig(cfgPath, mergedCfg); err != nil {
+			cfgMu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": "保存拉取配置失败: " + err.Error()})
+			return
+		}
+		cfg = mergedCfg
+		ac, nc, nnc := cfg.AvatarCursor, cfg.NickCursor, cfg.NewbieNickCursor
+		dc := cfg.DiningCursor
+		usedAv := append([]string(nil), cfg.UsedAvatarHashes...)
+		usedDn := append([]string(nil), cfg.UsedDiningHashes...)
+		startIdx := cfg.StartAccountIndex
+		cfgMu.Unlock()
+
+		bot.SyncPersistedState(ac, nc, nnc, usedAv)
+		bot.SyncDiningState(dc, usedDn)
+		bot.SetStartAccountIndexDisplay(startIdx)
+		avPool, _ := ListAvatarsWithUsed(appDir, usedAv)
+		dnPool, _ := ListDiningPhotosWithUsed(appDir, usedDn)
+		broadcastConfigSync(mergedCfg, "")
+		bot.broadcast("avatars_update", avPool)
+		bot.broadcast("dining_update", dnPool)
+
+		writeJSON(w, map[string]any{
+			"ok":          true,
+			"stats":       stats,
+			"config":      mergedCfg,
+			"avatar_pool": avPool,
+			"dining_pool": dnPool,
+		})
+	})
+
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
 		lifecycle.MarkHTTPActivity(time.Now().UnixMilli())
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	// Fired via navigator.sendBeacon on window beforeunload / pagehide when user clicks X.
-	// A quick F5 refresh will immediately clear closingAtMs on GET /, while closing X exits cleanly in ~1s.
+	// Disabled in --server daemon mode so closing a browser tab never stops 24x7 server tasks.
 	mux.HandleFunc("/api/closing", func(w http.ResponseWriter, r *http.Request) {
-		lifecycle.MarkClosing(time.Now().UnixMilli())
+		if !*serverMode {
+			lifecycle.MarkClosing(time.Now().UnixMilli())
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
+		if *serverMode {
+			writeJSON(w, map[string]any{"ok": false, "error": "云端 24×7 守护模式不停止后台进程，请使用退出登录"})
+			return
+		}
 		writeJSON(w, map[string]any{"ok": true})
 		go func() {
 			time.Sleep(100 * time.Millisecond)
@@ -1370,7 +1639,7 @@ func main() {
 
 	var ln net.Listener
 	listenAttempts := 1
-	if *justUpdated {
+	if *justUpdated || *serverMode {
 		listenAttempts = 30
 	}
 	for i := 0; i < listenAttempts; i++ {
@@ -1381,14 +1650,18 @@ func main() {
 		time.Sleep(120 * time.Millisecond)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "启动本地界面服务失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "启动界面服务失败: %v\n", err)
 		os.Exit(1)
 	}
-	server := &http.Server{Handler: mux}
+	server := &http.Server{Handler: serverAuth.Wrap(mux)}
 	go func() { _ = server.Serve(ln) }()
 
 	uiURL := fmt.Sprintf("http://%s", ln.Addr().String())
-	bot.Log("info", "软件已启动 (v%s · 作者：%s): %s", AppVersion, AppAuthor, uiURL)
+	if *serverMode {
+		bot.Log("info", "云端 24×7 服务已启动 (v%s · 作者：%s · 数据目录：%s · 鉴权：%v): %s", AppVersion, AppAuthor, appDir, serverAuth.Enabled(), uiURL)
+	} else {
+		bot.Log("info", "软件已启动 (v%s · 作者：%s): %s", AppVersion, AppAuthor, uiURL)
+	}
 
 	var uiMu sync.Mutex
 	var uiProfile string
