@@ -1,0 +1,689 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/chromedp/chromedp"
+)
+
+func TestKeywordParsingAndMatch(t *testing.T) {
+	kws := ParseKeywordList("关键词甲, 关键词乙\nVIP客户；老朋友")
+	if len(kws) != 4 {
+		t.Fatalf("expected 4 keywords, got %d: %v", len(kws), kws)
+	}
+	if m, ok := MatchAnyKeyword("非常长的一段客户完整备注信息-关键词乙-测试编号9988", kws); !ok || m != "关键词乙" {
+		t.Fatalf("expected match 关键词乙, got ok=%v m=%q", ok, m)
+	}
+	if _, ok := MatchAnyKeyword("普通路人甲", kws); ok {
+		t.Fatalf("unexpected keyword match on unrelated contact")
+	}
+	if m, ok := MatchAnyKeyword("hello vip客户 test", kws); !ok || m != "VIP客户" {
+		t.Fatalf("expected case-insensitive match VIP客户, got ok=%v m=%q", ok, m)
+	}
+}
+
+func TestMemoryStoreGoogleDocsURLAndHTMLRejection(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. Google Docs URL normalization
+	norm := NormalizeGoogleDocsSyncURL("https://docs.google.com/document/d/1abcDEF_123456/edit?usp=sharing")
+	want := "https://docs.google.com/document/d/1abcDEF_123456/export?format=txt"
+	if norm != want {
+		t.Fatalf("NormalizeGoogleDocsSyncURL = %q, want %q", norm, want)
+	}
+
+	// 2. HTML sign-in page MUST be rejected without overwriting existing archive
+	if _, _, err := SaveMemoryArchive(tmpDir, "# 有效记忆档案 V3\n核心沟通规范：温柔、短句、真诚。", "local_edit", ""); err != nil {
+		t.Fatalf("SaveMemoryArchive failed: %v", err)
+	}
+	// Verify private file mode 0600 on Linux/Unix
+	if st, err := os.Stat(MemoryArchivePath(tmpDir)); err == nil {
+		if st.Mode().Perm()&0077 != 0 {
+			t.Fatalf("expected private file perms 0600, got %o", st.Mode().Perm())
+		}
+	}
+
+	htmlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><head><title>Sign in - Google Accounts</title></head><body>Login required</body></html>"))
+	}))
+	defer htmlSrv.Close()
+
+	if _, _, err := SyncMemoryFromURL(context.Background(), tmpDir, htmlSrv.URL); err == nil {
+		t.Fatalf("expected SyncMemoryFromURL to reject HTML sign-in page")
+	}
+	// Existing valid content must remain intact
+	content, meta := LoadMemoryArchive(tmpDir)
+	if !strings.Contains(content, "有效记忆档案 V3") || !meta.HasContent {
+		t.Fatalf("existing memory archive was unexpectedly modified: %q", content)
+	}
+
+	// 3. Valid Apps Script JSON sync succeeds
+	jsonSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":   true,
+			"text": "# 同步后的新版档案 V3.1\n新增高频异议应答话术：先共情再引导。",
+		})
+	}))
+	defer jsonSrv.Close()
+
+	meta2, changed, err := SyncMemoryFromURL(context.Background(), tmpDir, jsonSrv.URL)
+	if err != nil {
+		t.Fatalf("SyncMemoryFromURL JSON failed: %v", err)
+	}
+	if !changed || !meta2.HasContent || meta2.CharCount == 0 {
+		t.Fatalf("expected changed=true & non-empty meta, got changed=%v meta=%+v", changed, meta2)
+	}
+
+	// 4. Rolling 5-note per-contact memory + Markdown export
+	for i := 1; i <= 7; i++ {
+		AppendContactNote(tmpDir, "chat_1001", "示例客户-甲", ContactNoteEntry{
+			CustomerMsg:   "第几次提问",
+			IntentSummary: "咨询规则",
+			ReplySummary:  "已安抚说明",
+			MatchedTarget: "普通客户档案",
+		})
+	}
+	notes := GetContactNotes(tmpDir, "chat_1001")
+	if len(notes) != maxNotesPerContact {
+		t.Fatalf("expected rolling cap %d notes, got %d", maxNotesPerContact, len(notes))
+	}
+	md, count := ExportAllContactNotesMarkdown(tmpDir)
+	if count != maxNotesPerContact || !strings.Contains(md, "示例客户-甲") {
+		t.Fatalf("unexpected contact notes markdown export: count=%d md=%q", count, md)
+	}
+}
+
+func TestAIClientCascadeAndFailoverAndParse(t *testing.T) {
+	// 1. ParseAIReplyOutput formats
+	parsedJSON := ParseAIReplyOutput("```json\n{\"should_reply\":true,\"matched_profile\":\"测试档\",\"intent_summary\":\"问进度\",\"segments\":[\"收到啦\",\"我马上帮你核对一下\"],\"reason\":\"先回应再核实\"}\n```", true)
+	if !parsedJSON.ShouldReply || len(parsedJSON.Segments) != 2 || parsedJSON.MatchedProfile != "测试档" {
+		t.Fatalf("unexpected JSON parse result: %+v", parsedJSON)
+	}
+	parsedPlain := ParseAIReplyOutput("嗯嗯看到了\n等我两分钟给你发明细", true)
+	if !parsedPlain.ShouldReply || len(parsedPlain.Segments) != 2 {
+		t.Fatalf("unexpected plain parse result: %+v", parsedPlain)
+	}
+
+	// 2. Gemini same-key 503 cascade (gemini-flash-lite-latest -> 503, gemini-3.5-flash-lite -> 200)
+	var geminiHits atomic.Int32
+	geminiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := geminiHits.Add(1)
+		if strings.Contains(r.URL.Path, "gemini-flash-lite-latest") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":503,"message":"overloaded"}}`))
+			return
+		}
+		if n < 2 {
+			t.Errorf("expected cascade on 2nd request")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"should_reply\":true,\"matched_profile\":\"级联档\",\"intent_summary\":\"问候\",\"segments\":[\"你好呀\",\"刚看到消息\"],\"reason\":\"自然问候\"}"}]}}]}`))
+	}))
+	defer geminiMock.Close()
+
+	cfgCascade := DefaultConfig()
+	cfgCascade.AIReplyPrimaryProto = "gemini"
+	cfgCascade.AIReplyPrimaryURL = geminiMock.URL
+	cfgCascade.AIReplyPrimaryModel = "gemini-flash-lite-latest"
+	cfgCascade.AIReplyPrimaryKey = "dummy-gemini-key"
+	cfgCascade.AIReplyFallbackEnabled = false
+
+	res, err := GenerateAIReply(context.Background(), cfgCascade, AIReplyRequest{
+		ContactName:    "测试客户",
+		MatchedKeyword: "关键词A",
+		Messages:       []ChatMessageContext{{Role: "customer", Sender: "测试客户", Text: "在吗"}},
+		MemoryArchive:  "测试档案内容",
+		SplitSegments:  true,
+	})
+	if err != nil {
+		t.Fatalf("Gemini cascade failed: %v", err)
+	}
+	if res.UsedChannel != "primary" || res.UsedModel != "gemini-3.5-flash-lite" || len(res.Segments) != 2 {
+		t.Fatalf("unexpected Gemini cascade result: %+v", res)
+	}
+
+	// 3. Primary 429 -> Cross-channel Fallback OpenAI 200
+	primary429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded"}}`))
+	}))
+	defer primary429.Close()
+
+	fallbackOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"should_reply\":true,\"matched_profile\":\"备胎档\",\"intent_summary\":\"查状态\",\"segments\":[\"稍等一下哦\",\"我这边帮你看看\"],\"reason\":\"备胎成功\"}"}}]}`))
+	}))
+	defer fallbackOK.Close()
+
+	cfgFailover := DefaultConfig()
+	cfgFailover.AIReplyPrimaryProto = "openai"
+	cfgFailover.AIReplyPrimaryURL = primary429.URL
+	cfgFailover.AIReplyPrimaryModel = "primary-model"
+	cfgFailover.AIReplyPrimaryKey = "dummy-primary-key"
+	cfgFailover.AIReplyFallbackEnabled = true
+	cfgFailover.AIReplyFallbackProto = "openai"
+	cfgFailover.AIReplyFallbackURL = fallbackOK.URL
+	cfgFailover.AIReplyFallbackModel = "fallback-glm"
+	cfgFailover.AIReplyFallbackKey = "dummy-fallback-key"
+
+	res2, err := GenerateAIReply(context.Background(), cfgFailover, AIReplyRequest{
+		ContactName:    "测试客户2",
+		MatchedKeyword: "关键词B",
+		Messages:       []ChatMessageContext{{Role: "customer", Sender: "测试客户2", Text: "好了没"}},
+		MemoryArchive:  "测试档案内容",
+		SplitSegments:  true,
+	})
+	if err != nil {
+		t.Fatalf("Primary->Fallback failover failed: %v", err)
+	}
+	if res2.UsedChannel != "fallback" || res2.UsedModel != "fallback-glm" || len(res2.Segments) != 2 {
+		t.Fatalf("unexpected failover result: %+v", res2)
+	}
+}
+
+func TestAutoReplyAndBatchBotMutualExclusion(t *testing.T) {
+	tmpDir := t.TempDir()
+	bot := NewBot(tmpDir, false)
+	defer bot.CloseBrowser()
+
+	// Simulate AI watcher running -> batch bot Start must be blocked
+	bot.AutoReply.mu.Lock()
+	bot.AutoReply.running = true
+	bot.AutoReply.mu.Unlock()
+
+	cfg := DefaultConfig()
+	cfg.AccountsText = "u1 p1"
+	cfg.GroupID = "12345"
+	if err := bot.Start(cfg); err == nil || !strings.Contains(err.Error(), "AI 客服") {
+		t.Fatalf("expected mutual exclusion error when starting batch bot while AI watcher is running, got: %v", err)
+	}
+
+	bot.AutoReply.mu.Lock()
+	bot.AutoReply.running = false
+	bot.AutoReply.mu.Unlock()
+
+	// Simulate batch bot running -> AI watcher Start must be blocked
+	bot.mu.Lock()
+	bot.status.State = "running"
+	bot.mu.Unlock()
+
+	aiCfg := DefaultConfig()
+	aiCfg.AIReplyKeywords = "测试词"
+	aiCfg.AIReplyPrimaryKey = "dummy-key"
+	if err := bot.AutoReply.Start(aiCfg); err == nil || !strings.Contains(err.Error(), "批量切号") {
+		t.Fatalf("expected mutual exclusion error when starting AI watcher while batch bot is running, got: %v", err)
+	}
+}
+
+func TestSyncZipStripsAIKeysAndIncludesMemoryArchive(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	if _, _, err := SaveMemoryArchive(srcDir, "# 私有测试记忆档案\n仅用于单元测试。", "local_edit", ""); err != nil {
+		t.Fatalf("SaveMemoryArchive failed: %v", err)
+	}
+	AppendContactNote(srcDir, "c_1", "测试联系人", ContactNoteEntry{
+		CustomerMsg:   "你好",
+		IntentSummary: "打招呼",
+		ReplySummary:  "已回应",
+	})
+
+	srcCfg := DefaultConfig()
+	srcCfg.AIReplyKeywords = "自定义词1, 自定义词2"
+	srcCfg.AIReplyPrimaryKey = "SECRET_PRIMARY_KEY_NEVER_EXPORT"
+	srcCfg.AIReplyFallbackKey = "SECRET_FALLBACK_KEY_NEVER_EXPORT"
+	srcCfg.SyncToken = "SECRET_SYNC_TOKEN"
+
+	var buf bytes.Buffer
+	if err := ExportSyncZip(&buf, srcDir, srcCfg); err != nil {
+		t.Fatalf("ExportSyncZip failed: %v", err)
+	}
+	rawZip := buf.Bytes()
+	if bytes.Contains(rawZip, []byte("SECRET_PRIMARY_KEY_NEVER_EXPORT")) ||
+		bytes.Contains(rawZip, []byte("SECRET_FALLBACK_KEY_NEVER_EXPORT")) ||
+		bytes.Contains(rawZip, []byte("SECRET_SYNC_TOKEN")) {
+		t.Fatalf("ExportSyncZip leaked secret keys into zip archive!")
+	}
+
+	// Import into dstDir which already has its own local primary key -> must be preserved!
+	dstCur := DefaultConfig()
+	dstCur.AIReplyPrimaryKey = "LOCAL_EXISTING_KEY"
+	restoredCfg, _, err := ImportSyncData(dstDir, rawZip, dstCur)
+	if err != nil {
+		t.Fatalf("ImportSyncData failed: %v", err)
+	}
+	if restoredCfg.AIReplyPrimaryKey != "LOCAL_EXISTING_KEY" {
+		t.Fatalf("expected local AI key to be preserved, got %q", restoredCfg.AIReplyPrimaryKey)
+	}
+	if restoredCfg.AIReplyKeywords != "自定义词1, 自定义词2" {
+		t.Fatalf("expected AI keywords restored, got %q", restoredCfg.AIReplyKeywords)
+	}
+	memText, memMeta := LoadMemoryArchive(dstDir)
+	if !memMeta.HasContent || !strings.Contains(memText, "私有测试记忆档案") {
+		t.Fatalf("expected memory_archive.md restored from zip, got meta=%+v text=%q", memMeta, memText)
+	}
+	notes := GetContactNotes(dstDir, "c_1")
+	if len(notes) != 1 {
+		t.Fatalf("expected contact notes restored from zip, got %d", len(notes))
+	}
+}
+
+func TestAutoReplyScannerMockTioIMEndToEnd(t *testing.T) {
+	if env := InspectBrowserEnv(t.TempDir(), ""); !env.Ready {
+		t.Skip("no Chromium browser installed in test environment")
+	}
+
+	// Mock Tio-IM Vue SPA page with 25 chats (penetrating beyond 20-row virtual list),
+	// including private text match, group chat same keyword (must ignore),
+	// ct=8 mixed image+text (must flag needs_human), and sensitive keyword (must break auto mode).
+	const mockIMHTML = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Mock Tio-IM</title></head>
+<body>
+<div id="app">
+  <div class="navbar"></div>
+  <div id="tioim-chat-list"></div>
+  <div class="chat-header"><span id="activeTitle"></span></div>
+  <ul id="msgcontainer"></ul>
+  <div id="chat-editor" contenteditable="true" style="width:300px;height:60px;border:1px solid #ccc;"></div>
+  <div class="chat-send-bot"><button class="primarybtn" id="sendBtn" type="button">发送</button></div>
+</div>
+<script>
+window.__sentLog = [];
+const messagesByChat = {
+  "chat_22": [
+    { mid: "m22_1", type: 2, ct: 1, uid: "u22", nick: "关键词A-保红点客户", c: "请问今天安排在几点呀", t: "10:01" }
+  ],
+  "chat_23": [
+    { mid: "m23_1", type: 1, uid: "me_999", ct: 1, nick: "我", c: "昨天发你的资料收到了吗", t: "09:50" },
+    { mid: "m23_2", type: 2, uid: "u23", ct: 1, nick: "第23行长备注-关键词A-测试用户", c: "收到了，我想问下今天怎么操作", t: "10:02" }
+  ],
+  "chat_24": [
+    { mid: "m24_1", type: 2, uid: "u24", ct: 8, nick: "关键词A-图文客户", c: "{\"fileList\":[{\"url\":\"pic.jpg\"}]}", html: "你看下这张截图对不对", t: "10:03" }
+  ],
+  "chat_25": [
+    { mid: "m25_1", type: 2, uid: "u25", ct: 1, nick: "关键词B-高风险测试", c: "再不解决我就要报警退款了", t: "10:04" }
+  ],
+  "group_1": [
+    { mid: "g1_1", type: 2, uid: "ug1", ct: 1, nick: "群成员", c: "群里发消息", t: "10:05" }
+  ]
+};
+
+const chatList = [];
+for (let i = 1; i <= 21; i++) {
+  chatList.push({ id: "filler_" + i, name: "普通联系人" + i, chatmode: 1, notreadcount: 0, msgfreeflag: 2, lastmsgid: "mf_" + i, lastmsguid: "uf_" + i, msgresume: "hi" });
+}
+chatList.push({ id: "group_1", name: "关键词A-内部交流群", chatmode: 2, notreadcount: 5, msgfreeflag: 2, lastmsgid: "g1_1", lastmsguid: "ug1", msgresume: "群里发消息" });
+chatList.push({ id: "chat_22", name: "关键词A-保红点客户", chatmode: 1, notreadcount: 1, msgfreeflag: 2, lastmsgid: "m22_1", lastmsguid: "u22", msgresume: "请问今天安排在几点呀" });
+chatList.push({ id: "chat_23", name: "第23行长备注-关键词A-测试用户", chatmode: 1, notreadcount: 2, msgfreeflag: 2, lastmsgid: "m23_2", lastmsguid: "u23", msgresume: "收到了，我想问下今天怎么操作" });
+chatList.push({ id: "chat_24", name: "关键词A-图文客户", chatmode: 1, notreadcount: 1, msgfreeflag: 2, lastmsgid: "m24_1", lastmsguid: "u24", msgresume: "[图片]" });
+chatList.push({ id: "chat_25", name: "关键词B-高风险测试", chatmode: 1, notreadcount: 1, msgfreeflag: 2, lastmsgid: "m25_1", lastmsguid: "u25", msgresume: "再不解决我就要报警退款了" });
+
+const store = {
+  state: {
+    User: { currUid: "me_999" },
+    Ws: {
+      chatList: chatList,
+      chatOn: "",
+      MessageList: []
+    }
+  }
+};
+
+function renderMsgs() {
+  const ul = document.getElementById("msgcontainer");
+  ul.innerHTML = "";
+  for (const m of store.state.Ws.MessageList) {
+    const li = document.createElement("li");
+    li.className = "msg-col " + (m.type === 1 ? "msg-right-col" : "msg-left-col");
+    li.textContent = m.c || "";
+    ul.appendChild(li);
+  }
+}
+
+const chatListComp = {
+  chatList: chatList,
+  chatColClick: function(item) {
+    store.state.Ws.chatOn = item.id;
+    item.notreadcount = 0;
+    store.state.Ws.MessageList = (messagesByChat[item.id] || []).slice();
+    document.getElementById("activeTitle").textContent = item.name;
+    renderMsgs();
+  }
+};
+
+document.getElementById("app").__vue__ = {
+  $store: store,
+  $children: [chatListComp]
+};
+
+document.getElementById("sendBtn").addEventListener("click", () => {
+  const ed = document.getElementById("chat-editor");
+  const txt = (ed.innerText || "").trim();
+  if (!txt) return;
+  window.__sentLog.push({ chat_id: store.state.Ws.chatOn, text: txt });
+  ed.innerText = "";
+});
+</script>
+</body>
+</html>`
+
+	imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(mockIMHTML))
+	}))
+	defer imSrv.Close()
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"should_reply\":true,\"matched_profile\":\"测试客户档\",\"intent_summary\":\"询问操作流程\",\"segments\":[\"嗯嗯收到啦\",\"我这边先帮你核对一下流程哈\"],\"reason\":\"按档案温和安抚并分2句回复\"}"}}]}`))
+	}))
+	defer llmSrv.Close()
+
+	tmpDir := t.TempDir()
+	if _, _, err := SaveMemoryArchive(tmpDir, "# 单元测试话术档案\n温和沟通、短句分段回复。", "local_edit", ""); err != nil {
+		t.Fatalf("SaveMemoryArchive failed: %v", err)
+	}
+
+	bot := NewBot(tmpDir, false)
+	defer bot.CloseBrowser()
+
+	cfg := DefaultConfig()
+	cfg.URL = imSrv.URL
+	cfg.AIReplyMode = "draft"
+	cfg.AIReplyKeywords = "关键词A, 关键词B"
+	cfg.AIReplyPrivateOnly = true
+	cfg.AIReplyAlertOnMedia = true
+	cfg.AIReplyAutoOpenInDraft = false // First verify preserve-red-dot mode!
+	cfg.AIReplySplitSegments = true
+	cfg.AIReplyPrimaryProto = "openai"
+	cfg.AIReplyPrimaryURL = llmSrv.URL
+	cfg.AIReplyPrimaryModel = "mock-llm"
+	cfg.AIReplyPrimaryKey = "mock-key"
+
+	browserCtx, _, err := bot.ensureBrowser(cfg, false)
+	if err != nil {
+		t.Fatalf("ensureBrowser failed: %v", err)
+	}
+	navCtx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+	defer cancel()
+	if _, err := chromedp.Run(navCtx, chromedp.Navigate(imSrv.URL)); err != nil {
+		t.Fatalf("navigate mock IM failed: %v", err)
+	}
+	if _, err := chromedp.Run(navCtx, chromedp.WaitReady("#tioim-chat-list")); err != nil {
+		t.Fatalf("wait mock IM chat list failed: %v", err)
+	}
+
+	// Step A: Preserve-red-dot mode (AIReplyAutoOpenInDraft = false)
+	snap, err := bot.AutoReply.ScanNow(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("ScanNow preserve-red-dot failed: %v", err)
+	}
+	if snap.Status.TotalChatsSeen != 26 {
+		t.Fatalf("expected Vuex scan to penetrate all 26 chats, got %d", snap.Status.TotalChatsSeen)
+	}
+	// Group chat MUST NOT appear; 4 private unread chats (chat_22, chat_23, chat_24, chat_25) MUST appear as unread_pending
+	for _, d := range snap.Drafts {
+		if d.ChatID == "group_1" {
+			t.Fatalf("group chat should have been ignored when AIReplyPrivateOnly=true")
+		}
+	}
+	findDraft := func(list []ReplyDraftItem, chatID string) *ReplyDraftItem {
+		for i := range list {
+			if list[i].ChatID == chatID {
+				return &list[i]
+			}
+		}
+		return nil
+	}
+	d22 := findDraft(snap.Drafts, "chat_22")
+	if d22 == nil || d22.Status != "unread_pending" {
+		t.Fatalf("expected chat_22 as unread_pending in preserve-red-dot mode, got %+v", d22)
+	}
+	// Verify chat_22 red dot was NOT cleared yet in Mock Vuex!
+	unread22, _ := chromedp.Run(browserCtx, chromedp.Evaluate[int](`document.querySelector('#app').__vue__.$store.state.Ws.chatList.find(c=>c.id==='chat_22').notreadcount`))
+	if unread22 != 1 {
+		t.Fatalf("expected chat_22 red dot preserved (=1), got %d", unread22)
+	}
+
+	// Manually fetch draft for chat_22 -> now opens chat and generates AI draft
+	fetched22, err := bot.AutoReply.FetchUnreadDraft(context.Background(), cfg, d22.ID)
+	if err != nil {
+		t.Fatalf("FetchUnreadDraft chat_22 failed: %v", err)
+	}
+	if fetched22.Status != "needs_review" || len(fetched22.Segments) != 2 {
+		t.Fatalf("expected chat_22 draft needs_review with 2 segments, got %+v", fetched22)
+	}
+
+	// Step B: ConfirmSendDraft on chat_22 -> sends 2 segments, persists note, marks sent
+	sent22, err := bot.AutoReply.ConfirmSendDraft(context.Background(), cfg, fetched22.ID, "")
+	if err != nil {
+		t.Fatalf("ConfirmSendDraft chat_22 failed: %v", err)
+	}
+	if sent22.Status != "sent" {
+		t.Fatalf("expected chat_22 status=sent, got %q", sent22.Status)
+	}
+	sentLog, _ := chromedp.Run(browserCtx, chromedp.Evaluate[[]map[string]string](`window.__sentLog`))
+	if len(sentLog) != 2 || sentLog[0]["chat_id"] != "chat_22" {
+		t.Fatalf("expected 2 segments sent to chat_22, got %+v", sentLog)
+	}
+	if notes := GetContactNotes(tmpDir, "chat_22"); len(notes) != 1 {
+		t.Fatalf("expected 1 persisted contact note for chat_22, got %d", len(notes))
+	}
+
+	// Step C: Switch to Full-Auto mode with auto-open to test ct=8 media guard + sensitive circuit breaker!
+	// Clear remaining unread_pending drafts for chat_23, chat_24 & chat_25 so scan re-evaluates them cleanly in auto mode
+	for _, cid := range []string{"chat_23", "chat_24", "chat_25"} {
+		if dd := findDraft(bot.AutoReply.Snapshot().Drafts, cid); dd != nil {
+			_ = bot.AutoReply.DismissDraft(dd.ID)
+		}
+	}
+	bot.AutoReply.ClearCompletedDrafts()
+	// Reset seen map so chat_23, chat_24 & chat_25 get evaluated under auto mode
+	bot.AutoReply.mu.Lock()
+	bot.AutoReply.seen = make(map[string]int64)
+	bot.AutoReply.mu.Unlock()
+
+	cfgAuto := cfg
+	cfgAuto.AIReplyMode = "auto"
+	cfgAuto.AIReplyAutoOpenInDraft = true
+	snapAuto, err := bot.AutoReply.ScanNow(context.Background(), cfgAuto)
+	if err != nil {
+		t.Fatalf("ScanNow auto mode failed: %v", err)
+	}
+
+	// chat_24 (ct=8 mixed image+text) MUST be needs_human and NEVER auto-sent!
+	d24 := findDraft(snapAuto.Drafts, "chat_24")
+	if d24 == nil || d24.Status != "needs_human" || !d24.MediaAlert {
+		t.Fatalf("expected chat_24 (ct=8 mixed) to be needs_human with MediaAlert, got %+v", d24)
+	}
+
+	// chat_25 (contains sensitive word "报警"/"退款") MUST trigger circuit breaker -> needs_review, RiskAlert=true, NEVER auto-sent!
+	d25 := findDraft(snapAuto.Drafts, "chat_25")
+	if d25 == nil || d25.Status != "needs_review" || !d25.RiskAlert || d25.RiskKeyword == "" {
+		t.Fatalf("expected chat_25 sensitive circuit breaker needs_review+RiskAlert, got %+v", d25)
+	}
+
+	// Verify chat_23 (normal private text) WAS auto-sent, while chat_24 & chat_25 have 0 sent messages!
+	sentLogAfter, _ := chromedp.Run(browserCtx, chromedp.Evaluate[[]map[string]string](`window.__sentLog`))
+	sentByChat := map[string]int{}
+	for _, entry := range sentLogAfter {
+		sentByChat[entry["chat_id"]]++
+	}
+	if sentByChat["chat_23"] != 2 {
+		t.Fatalf("expected chat_23 auto-sent 2 segments, got %d (%+v)", sentByChat["chat_23"], sentLogAfter)
+	}
+	if sentByChat["chat_24"] != 0 {
+		t.Fatalf("SECURITY VIOLATION: ct=8 media chat_24 was auto-sent %d times!", sentByChat["chat_24"])
+	}
+	if sentByChat["chat_25"] != 0 {
+		t.Fatalf("SECURITY VIOLATION: sensitive keyword chat_25 was auto-sent %d times!", sentByChat["chat_25"])
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, autoReplyDraftsFileName)); err != nil {
+		t.Fatalf("expected persisted %s on disk: %v", autoReplyDraftsFileName, err)
+	}
+}
+
+func TestNeedsHumanZeroReplyEscalationAndPromptStyle(t *testing.T) {
+	// 1. Verify universal 1-on-1 warm/concise/high-empathy & zero-blind-reply prompt guardrails
+	sysPrompt, _ := buildReplyPrompts(AIReplyRequest{
+		ContactName:    "测试客户",
+		MatchedKeyword: "关键词A",
+		Messages:       []ChatMessageContext{{Role: "customer", Sender: "测试客户", Text: "今天干活累死了"}},
+		MemoryArchive:  "# 基础档案\n温和接地气回复。",
+		SplitSegments:  true,
+	})
+	for _, mustContain := range []string{"接地气", "温和", "共情", "绝不长篇大论", "纯共情", "needs_human"} {
+		if !strings.Contains(sysPrompt, mustContain) {
+			t.Fatalf("expected system prompt to enforce %q", mustContain)
+		}
+	}
+
+	// 2. Verify ParseAIReplyOutput enforces zero-reply + empty segments on needs_human=true / should_reply=false
+	esc := ParseAIReplyOutput(`{"should_reply":false,"needs_human":true,"matched_profile":"测试档","intent_summary":"查具体提现进度并申请加仓","segments":["不应输出任何内容"],"reason":"涉及具体查账与加仓特批，需人工核实手写"}`, true)
+	if esc.ShouldReply || !esc.NeedsHuman || len(esc.Segments) != 0 {
+		t.Fatalf("expected zero-reply NeedsHuman escalation with empty segments, got: %+v", esc)
+	}
+
+	// 3. Verify cleanReplySegments enforces max 3 segments
+	segs := cleanReplySegments([]string{"句一", "句二", "句三", "句四", "句五"}, true)
+	if len(segs) != 3 {
+		t.Fatalf("expected max 3 segments, got %d: %v", len(segs), segs)
+	}
+}
+
+func TestManualReplyLearningApprovalAndCloudUpload(t *testing.T) {
+	tmpDir := t.TempDir()
+	bot := NewBot(tmpDir, false)
+	defer bot.CloseBrowser()
+
+	// Seed base V3 memory archive
+	if _, _, err := SaveMemoryArchive(tmpDir, "# 主记忆档案\n## 1. 基础规范\n温和、接地气、短句。", "local_edit", ""); err != nil {
+		t.Fatalf("SaveMemoryArchive failed: %v", err)
+	}
+
+	// Mock LLM server returning structured learning digest JSON
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"heading\":\"人工回复学习归档（2026-12-01 20:00）\",\"summary\":\"沉淀了 2 条温暖极简安抚话术\",\"markdown\":\"- **客户进展**：客户反馈工作忙，已用暖心短句安抚\\n- **实战话术**：先去吃口热饭歇会儿，忙完再说\"}"}}]}`))
+	}))
+	defer llmSrv.Close()
+
+	// Mock bidirectional Google Apps Script Web App (handles GET read + POST append)
+	var cloudPostCount atomic.Int32
+	var lastCloudToken, lastCloudMarkdown string
+	appsScriptSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"ok":true,"text":"# 主记忆档案（云端只读拉取版）\n## 1. 基础规范\n温和、接地气、短句。"}`))
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastCloudToken, _ = req["token"].(string)
+		lastCloudMarkdown, _ = req["markdown"].(string)
+		if lastCloudToken != "secret_tok_99" {
+			_, _ = w.Write([]byte(`{"ok":false,"error":"Forbidden"}`))
+			return
+		}
+		cloudPostCount.Add(1)
+		_, _ = w.Write([]byte(`{"ok":true,"chars":999}`))
+	}))
+	defer appsScriptSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.AIReplyLearnEnabled = true
+	cfg.AIReplyLearnIntervalMin = 60
+	cfg.AIReplyPrimaryProto = "openai"
+	cfg.AIReplyPrimaryURL = llmSrv.URL
+	cfg.AIReplyPrimaryModel = "mock-llm"
+	cfg.AIReplyPrimaryKey = "mock-key"
+	cfg.AIReplyMemoryUploadURL = appsScriptSrv.URL + "?token=secret_tok_99"
+
+	ls := bot.AutoReply.Learning
+
+	// 1. Capture manual replies across channels + verify deduplication
+	ok1 := ls.RecordManualSample(ManualReplySample{
+		ChatID:         "c_101",
+		ContactName:    "客户甲",
+		Source:         "draft_edited",
+		CustomerText:   "刚干完活累死了",
+		AIOriginalText: "辛苦了，记得每天下午1点跟单哦",
+		HumanReplyText: "快去吃口热饭歇会儿，忙完再说",
+	})
+	okDup := ls.RecordManualSample(ManualReplySample{
+		ChatID:         "c_101",
+		ContactName:    "客户甲",
+		Source:         "draft_edited",
+		CustomerText:   "刚干完活累死了",
+		AIOriginalText: "辛苦了，记得每天下午1点跟单哦",
+		HumanReplyText: "快去吃口热饭歇会儿，忙完再说",
+	})
+	ok2 := ls.RecordManualSample(ManualReplySample{
+		ChatID:         "c_102",
+		ContactName:    "客户乙",
+		Source:         "manual_left_im",
+		CustomerText:   "上午提现到了没",
+		HumanReplyText: "刚帮你看了已经在处理中，到了跟你说哈",
+		LastSelfMid:    "mid_self_88",
+	})
+	if !ok1 || okDup || !ok2 {
+		t.Fatalf("unexpected dedup record results: ok1=%v okDup=%v ok2=%v", ok1, okDup, ok2)
+	}
+	if snap := ls.Snapshot(); snap.PendingSamples != 2 {
+		t.Fatalf("expected 2 pending samples, got %d", snap.PendingSamples)
+	}
+
+	// 2. Run hourly digest -> MUST create pending_approval proposal WITHOUT writing to archive or cloud yet!
+	prop, err := ls.DigestPendingSamplesNow(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("DigestPendingSamplesNow failed: %v", err)
+	}
+	if prop.Status != "pending_approval" || prop.SampleCount != 2 {
+		t.Fatalf("unexpected proposal: %+v", prop)
+	}
+	if learned := LoadLearnedMemory(tmpDir); learned != "" {
+		t.Fatalf("SECURITY VIOLATION: memory_learned.md was modified before human approval: %q", learned)
+	}
+	if cloudPostCount.Load() != 0 {
+		t.Fatalf("SECURITY VIOLATION: remote cloud doc was written before human approval!")
+	}
+
+	// 3. Human reviews, edits, and clicks Approve -> MUST commit locally AND POST to cloud Apps Script!
+	edited := prop.Markdown + "\n- **人工补充**：纯日常绝不硬拐业务"
+	approved, meta, err := ls.ApproveProposal(context.Background(), cfg, prop.ID, edited)
+	if err != nil {
+		t.Fatalf("ApproveProposal failed: %v", err)
+	}
+	if approved.Status != "uploaded_cloud" {
+		t.Fatalf("expected status=uploaded_cloud, got %q (err=%q)", approved.Status, approved.UploadError)
+	}
+	if cloudPostCount.Load() != 1 || lastCloudToken != "secret_tok_99" || !strings.Contains(lastCloudMarkdown, "纯日常绝不硬拐业务") {
+		t.Fatalf("unexpected cloud upload state: count=%d token=%q md=%q", cloudPostCount.Load(), lastCloudToken, lastCloudMarkdown)
+	}
+	if meta.LearnedCharCount == 0 {
+		t.Fatalf("expected non-zero LearnedCharCount after approval, got %+v", meta)
+	}
+
+	// 4. Subsequent read-only SyncMemoryFromURL MUST NOT overwrite locally learned addenda!
+	if _, _, err := SyncMemoryFromURL(context.Background(), tmpDir, appsScriptSrv.URL); err != nil {
+		t.Fatalf("SyncMemoryFromURL failed: %v", err)
+	}
+	combined, _ := LoadCombinedMemoryArchive(tmpDir)
+	if !strings.Contains(combined, "纯日常绝不硬拐业务") || !strings.Contains(combined, "云端只读拉取版") {
+		t.Fatalf("combined memory lost either base sync or approved learned addendum: %q", combined)
+	}
+}
+

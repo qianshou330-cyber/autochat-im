@@ -466,15 +466,15 @@
     .sidebar-tabs {
       position: relative;
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 5px;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 4px;
       flex-shrink: 0;
     }
     .sidebar-tabs::before {
       content: "";
       position: absolute;
-      left: 10%;
-      right: 10%;
+      left: 8%;
+      right: 8%;
       top: 17px;
       height: 1.5px;
       background: var(--rp-spine);
@@ -488,8 +488,8 @@
       background: var(--rp-surface);
       color: var(--muted);
       border-radius: 12px;
-      padding: 6px 2px 5px;
-      font-size: 11px;
+      padding: 6px 1px 5px;
+      font-size: 10.5px;
       font-weight: 700;
       font-family: inherit;
       cursor: pointer;
@@ -1722,6 +1722,249 @@
       box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
     }
 
+    /* AI Red-Dot Customer Service Panel (v1.5.0) */
+    .ai-hero-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-ai-toggle {
+      flex: 1;
+      height: 35px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      border: none;
+      color: #ffffff;
+      background: linear-gradient(135deg, #e11d48, #f43f5e);
+      box-shadow: 0 5px 14px -4px rgba(225, 29, 72, 0.48);
+    }
+    .btn-ai-toggle:hover:not(:disabled) { filter: brightness(1.06); }
+    .btn-ai-toggle.running {
+      background: linear-gradient(135deg, #475569, #334155);
+      box-shadow: 0 5px 14px -4px rgba(51, 65, 85, 0.40);
+    }
+    .ai-sub-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .ai-status-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      padding: 4px 8px;
+      border-radius: 8px;
+      background: var(--rp-surface-2);
+      border: 1px solid var(--rp-border);
+      font-variant-numeric: tabular-nums;
+    }
+    .ai-status-line b { color: var(--text); }
+    .ai-draft-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+      min-height: 120px;
+      max-height: 360px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .ai-draft-card {
+      border: 1.5px solid var(--rp-border);
+      border-radius: 12px;
+      background: #ffffff;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s ease;
+    }
+    .ai-draft-card.is-human, .ai-draft-card.is-risk {
+      border-color: #f59e0b;
+      background: #fffbeb;
+    }
+    .ai-draft-card.is-pending {
+      border-color: #fb7185;
+      background: #fff1f2;
+    }
+    .ai-draft-card.is-sent {
+      border-color: #bbf7d0;
+      background: #f0fdf4;
+      opacity: 0.88;
+    }
+    .ai-draft-card.is-error {
+      border-color: #fca5a5;
+      background: #fef2f2;
+    }
+    .ai-draft-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ai-draft-name {
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.35;
+      word-break: break-all;
+    }
+    .ai-draft-tags {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .ai-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #475569;
+      border: 1px solid #e2e8f0;
+      white-space: nowrap;
+    }
+    .ai-tag.rose { background: #fff1f2; color: #be123c; border-color: #fecdd3; }
+    .ai-tag.amber { background: #fef3c7; color: #b45309; border-color: #fcd34d; }
+    .ai-tag.emerald { background: #dcfce7; color: #15803d; border-color: #86efac; }
+    .ai-tag.violet { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+    .ai-draft-cust {
+      font-size: 11.5px;
+      color: #334155;
+      background: rgba(248, 250, 252, 0.92);
+      border: 1px solid var(--rp-border);
+      border-radius: 8px;
+      padding: 5px 7px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .ai-draft-reason {
+      font-size: 10.5px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .ai-draft-edit {
+      min-height: 62px !important;
+      font-size: 12px !important;
+      background: #ffffff !important;
+      line-height: 1.5;
+    }
+    .ai-draft-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .ai-draft-ctx summary {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #475569;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ai-draft-ctx-body {
+      margin-top: 4px;
+      max-height: 130px;
+      overflow-y: auto;
+      background: #f8fafc;
+      border: 1px solid var(--rp-border);
+      border-radius: 7px;
+      padding: 5px 7px;
+      font-size: 10.5px;
+      line-height: 1.45;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ai-ctx-self { color: #1d4ed8; }
+    .ai-ctx-cust { color: #0f172a; }
+    .ai-key-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ai-key-row input { flex: 1; min-width: 0; }
+    .ai-mem-banner {
+      font-size: 11px;
+      line-height: 1.5;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: #ecfeff;
+      border: 1px solid #a5f3fc;
+      color: #155e75;
+    }
+    .ai-mem-banner.empty {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #92400e;
+    }
+    .ai-code-snippet {
+      margin-top: 5px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-family: "Consolas", "Cascadia Mono", monospace;
+      font-size: 10.5px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-all;
+      user-select: all;
+    }
+    .ai-llm-section {
+      background: var(--rp-surface-2);
+      border: 1px solid var(--rp-border);
+      border-radius: 10px;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ai-llm-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .ai-filter-btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: all 0.15s ease;
+    }
+    .ai-filter-btn:hover { border-color: #fb7185; color: #be123c; }
+    .ai-filter-btn.active {
+      background: #fff1f2;
+      border-color: #fb7185;
+      color: #be123c;
+    }
+    .ai-test-result {
+      font-size: 11px;
+      line-height: 1.45;
+      min-height: 0;
+      color: var(--muted);
+    }
+    .ai-test-result.ok { color: #15803d; font-weight: 600; }
+    .ai-test-result.err { color: #b91c1c; font-weight: 600; }
+
     .toast {
       position: fixed;
       bottom: 20px;
@@ -1747,7 +1990,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.4.0</span>
+      <span id="headerVersion" class="version-tag">v1.5.0</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -1775,7 +2018,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.4.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.5.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -1821,7 +2064,7 @@
 
     <!-- RIGHT: 3-Tier Light Dot-Grid Mindmap Control Sidebar -->
     <aside id="toolbarPane" class="toolbar-pane">
-      <!-- Tier 1: Connected 5-Node Mindmap Branch Rail + Flow Breadcrumb Strip -->
+      <!-- Tier 1: Connected 6-Node Mindmap Branch Rail + Flow Breadcrumb Strip -->
       <div class="rp-nav-wrap">
         <nav class="sidebar-tabs" role="tablist" aria-label="功能分区导轨">
           <button type="button" class="nav-tab active" data-tab="script" style="--node-c:var(--c-cyan);" onclick="switchSidebarTab('script')">
@@ -1843,6 +2086,12 @@
             <span id="tabDiningDot" class="tab-alert-dot"></span>
             <span class="rail-ico"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg></span>
             <span>聚餐发图</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="ai" style="--node-c:var(--c-rose);" onclick="switchSidebarTab('ai')">
+            <span id="tabAIDraftPill" class="tab-pill hidden">0</span>
+            <span id="tabAIDot" class="tab-alert-dot"></span>
+            <span class="rail-ico"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg></span>
+            <span>AI 客服</span>
           </button>
           <button type="button" class="nav-tab" data-tab="logs" style="--node-c:var(--c-emerald);" onclick="switchSidebarTab('logs')">
             <span id="tabLogDot" class="tab-alert-dot"></span>
@@ -2363,7 +2612,373 @@
           </div>
         </div>
 
-        <!-- TAB 5: Live Logs, Sync & Advanced Settings -->
+        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.0) -->
+        <div id="pane-ai" class="tab-panel" style="--tree-c:var(--c-rose);">
+          <!-- Node 1: Watcher Control & Keyword Rules -->
+          <div id="node-ai-control" class="m-node" data-node-id="node-ai-control" style="--nc:var(--c-rose);">
+            <div class="m-node-head" onclick="toggleMindNode('node-ai-control')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">①</span>
+                <span class="m-node-title">红点监听与模式</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumAIStatus" class="mini-badge">未启动 · 草稿模式</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div class="ai-hero-bar">
+                <button type="button" id="btnToggleAIWatcher" class="btn btn-ai-toggle" onclick="toggleAIWatcher()">
+                  ▶ 启动 AI 红点监听
+                </button>
+              </div>
+              <div class="ai-sub-actions">
+                <button type="button" id="btnAIScanNow" class="btn btn-outline btn-xs" onclick="scanAIReplyNow()" title="立刻扫描一次左侧未读红点列表">立即扫描红点</button>
+                <button type="button" id="btnAITestActive" class="btn btn-soft-primary btn-xs" onclick="testActiveChatAIDraft()" title="读取当前左屏打开的会话近 20 条记录并试生成一条草稿（绝不自动发送）">试跑当前会话(不发)</button>
+              </div>
+              <div class="ai-status-line">
+                <span id="aiWatcherStateText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">未启动（需人工点击启动监听）</span>
+                <span id="aiWatcherStats" style="flex-shrink:0;">待审 <b>0</b> · 已发 <b>0</b></span>
+              </div>
+
+              <div class="mode-tabs">
+                <button type="button" id="aiModeDraft" class="mode-tab active" onclick="setAIReplyMode('draft')">
+                  <strong>① 草稿审核模式</strong>
+                  <span>推荐 · 人工确认后再发</span>
+                </button>
+                <button type="button" id="aiModeAuto" class="mode-tab" onclick="setAIReplyMode('auto')">
+                  <strong>② 全自动分段回复</strong>
+                  <span>遇媒体/敏感词仍拦截</span>
+                </button>
+              </div>
+
+              <div class="field">
+                <label class="field-label">监控关键词（OR 任一命中，逗号/换行分隔，测试期可随时自定义）</label>
+                <input type="text" id="ai_reply_keywords" placeholder="例如：关键词A, 关键词B（支持全量备注穿透匹配）" />
+              </div>
+
+              <div class="row-3">
+                <div>
+                  <label class="field-label">扫描间隔(秒)</label>
+                  <input type="number" id="ai_reply_poll_sec" min="3" max="60" value="5" />
+                </div>
+                <div>
+                  <label class="field-label">防连发等(秒)</label>
+                  <input type="number" id="ai_reply_debounce_sec" min="2" max="30" value="6" />
+                </div>
+                <div>
+                  <label class="field-label">读近几条</label>
+                  <input type="number" id="ai_reply_history_count" min="5" max="40" value="20" />
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <label class="check-item" style="color:#be123c;">
+                  <input type="checkbox" id="ai_reply_private_only" checked />
+                  <span>仅监控单聊私信（自动忽略群聊，绝不串群）</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="ai_reply_alert_on_media" checked />
+                  <span>客户发图片/图文/语音/视频/文件/红包时标黄人工接管</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="ai_reply_auto_open_in_draft" checked />
+                  <span>草稿模式自动读取聊天并预生成草稿（取消则保留原红点）</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="ai_reply_split_segments" checked />
+                  <span>按真人习惯分段发短句（每段自然停顿 1.5~3.5 秒）</span>
+                </label>
+              </div>
+
+              <details class="source-cfg" style="margin-top:2px;">
+                <summary>高级防风控与自定义规则（黑名单 / 敏感词熔断 / 冷却 / 附加指令）</summary>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                  <div class="field">
+                    <label class="field-label">忽略黑名单关键词（命中直接跳过，不监听）</label>
+                    <input type="text" id="ai_reply_ignore_keywords" placeholder="例如：测试群, 同事, 内部" />
+                  </div>
+                  <div class="field">
+                    <label class="field-label">敏感词熔断列表（全自动模式下命中也强制转草稿，绝不盲发）</label>
+                    <input type="text" id="ai_reply_sensitive_keywords" value="退本, 退款, 报警, 骗子, 反诈, 投诉, 银行卡, 冻结, 公安, 派出所, 律师" />
+                  </div>
+                  <div class="row-2">
+                    <div>
+                      <label class="field-label">同客户回复冷却(秒)</label>
+                      <input type="number" id="ai_reply_cooldown_sec" min="5" max="600" value="30" />
+                    </div>
+                    <div>
+                      <label class="field-label">每小时自动回复上限</label>
+                      <input type="number" id="ai_reply_max_per_hour" min="1" max="300" value="60" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label class="field-label">额外话术微调指令（可选，追加在记忆档案之后）</label>
+                    <textarea id="ai_reply_extra_prompt" rows="2" style="min-height:46px;" placeholder="例如：尽量简短温和，每次最多分 2 句，不主动提敏感数字"></textarea>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- Node 2: Persistent Hit Queue & Draft Review -->
+          <div id="node-ai-queue" class="m-node card-grow" data-node-id="node-ai-queue" style="--nc:var(--c-amber);">
+            <div class="m-node-head" onclick="toggleMindNode('node-ai-queue')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">②</span>
+                <span class="m-node-title">命中列表与草稿审核</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumAIQueue" class="mini-badge">待审 0 · 共 0 条</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div class="queue-toolbar" style="margin-bottom:0;">
+                <div class="queue-filters" id="aiDraftFilters">
+                  <button type="button" class="ai-filter-btn active" data-aif="pending" onclick="setAIDraftFilter('pending')">待处理 <span id="aifPending">0</span></button>
+                  <button type="button" class="ai-filter-btn" data-aif="sent" onclick="setAIDraftFilter('sent')">已发送 <span id="aifSent">0</span></button>
+                  <button type="button" class="ai-filter-btn" data-aif="all" onclick="setAIDraftFilter('all')">全部 <span id="aifAll">0</span></button>
+                </div>
+                <button type="button" class="btn btn-outline btn-xs" onclick="clearDoneAIDrafts()">清理已处理</button>
+              </div>
+              <div id="aiDraftList" class="ai-draft-list">
+                <div class="dining-gallery-empty" style="padding:18px 10px;">
+                  暂无待处理红点草稿<br />填写监控关键词并点上方「启动 AI 红点监听」，或点「试跑当前会话(不发)」立即测试。
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Node 3: Preloaded Memory & Hourly Learning Evolution (Default Folded) -->
+          <div id="node-ai-memory" class="m-node collapsed" data-node-id="node-ai-memory" style="--nc:var(--c-cyan);">
+            <div class="m-node-head" onclick="toggleMindNode('node-ai-memory')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">③</span>
+                <span class="m-node-title">前置记忆档案与学习进化</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumAIMemory" class="mini-badge">未导入</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div id="aiMemoryStatusBox" class="ai-mem-banner empty">
+                尚未加载前置记忆与话术档案。支持 Google 文档同步链接，或直接导入本地 .md / .txt 文件（仅存于本机/服务器私有目录）。
+              </div>
+              <div class="row-2" style="grid-template-columns:1fr 78px;align-items:end;">
+                <div>
+                  <label class="field-label">Google Docs 同步链接或私有 Apps Script URL</label>
+                  <input type="text" id="ai_reply_memory_sync_url" placeholder="粘贴文档链接 /export?format=txt 或 Apps Script 地址" />
+                </div>
+                <div>
+                  <label class="field-label">刷新(分)</label>
+                  <input type="number" id="ai_reply_memory_sync_min" min="0" max="1440" value="10" title="0 表示仅手动刷新" />
+                </div>
+              </div>
+              <div class="field">
+                <label class="field-label">档案回写上传地址（可选；上方填了 Apps Script 地址时自动复用）</label>
+                <input type="text" id="ai_reply_memory_upload_url" placeholder="留空自动复用上方 Apps Script；人工同意学习提案后直传 Google 文档" />
+              </div>
+              <div class="ai-sub-actions">
+                <button type="button" id="btnAISyncMem" class="btn btn-primary btn-xs" onclick="syncMemoryFromURLNow()">立即同步档案</button>
+                <button type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('aiMemoryFileInput').click()">导入 .md/.txt</button>
+                <button type="button" id="btnAIToggleMemEdit" class="btn btn-outline btn-xs" onclick="toggleMemoryEditor()">查看/编辑全文</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="exportContactNotesMarkdown()" title="复制每位已沟通客户的最近摘要，方便一键粘贴回填到 Google 文档">复制单客摘要</button>
+                <input id="aiMemoryFileInput" type="file" accept=".md,.txt,.markdown,text/plain,text/markdown" class="hidden" onchange="importMemoryLocalFile(this.files)" />
+              </div>
+              <div id="aiMemoryEditorWrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+                <textarea id="aiMemoryEditorText" rows="8" style="min-height:130px;" placeholder="在此查看或粘贴前置记忆与话术标准全文（仅写入私有目录 memory_archive.md，绝不上传 GitHub）"></textarea>
+                <div class="ai-sub-actions" style="justify-content:flex-end;">
+                  <button type="button" class="btn btn-outline btn-xs" onclick="toggleMemoryEditor(false)">收起</button>
+                  <button type="button" id="btnAISaveMem" class="btn btn-primary btn-xs" onclick="saveLocalMemoryEditor()">保存到私有目录</button>
+                </div>
+              </div>
+
+              <!-- Hourly Manual-Reply Learning & Human-Approval Upload Section -->
+              <div class="ai-llm-section" style="margin-top:2px;">
+                <div class="ai-llm-head">
+                  <label class="check-item" style="margin:0;font-weight:800;color:var(--text);">
+                    <input type="checkbox" id="ai_reply_learn_enabled" checked />
+                    <span>学习人工回复并定期整理（需人工同意才上传档案）</span>
+                  </label>
+                </div>
+                <div class="row-2" style="grid-template-columns:1fr 92px;align-items:end;">
+                  <div id="aiLearningStatusLine" class="ai-status-line" style="height:31px;">
+                    <span>待整理样本 <b>0</b> 条 · 待审 <b>0</b> 份</span>
+                  </div>
+                  <div>
+                    <label class="field-label">整理周期(分)</label>
+                    <input type="number" id="ai_reply_learn_interval_min" min="15" max="1440" value="60" title="默认 60 分钟（每小时自动整理 1 次）" />
+                  </div>
+                </div>
+                <div class="ai-sub-actions">
+                  <button type="button" id="btnAIDigestNow" class="btn btn-soft-primary btn-xs" onclick="digestAILearningNow()">立即整理学习</button>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="clearDoneAILearningProposals()">清理已处理提案</button>
+                  <span id="aiLearningNextHint" class="hint" style="margin:0;margin-left:auto;">每 60 分钟自动整理</span>
+                </div>
+                <div id="aiLearningProposals" class="ai-draft-list" style="min-height:48px;max-height:260px;">
+                  <div class="dining-gallery-empty" style="padding:10px 8px;">
+                    暂无待审核的学习提案<br />当你在右侧修改草稿、手写标黄卡片或在左屏直接回复关键词客户后，系统将自动收录并每小时提炼一份待审增量，经你点「同意」后才写入上传档案。
+                  </div>
+                </div>
+              </div>
+
+              <details class="source-cfg" style="margin-top:2px;">
+                <summary>私有 Google 文档双向自动读写指南（24 行 Apps Script，免公开文档）</summary>
+                <div class="hint" style="margin:5px 0 4px;">在 Google 文档顶部点 <b>扩展程序 → Apps Script</b> 粘贴下方代码并部署为 Web 应用（执行身份选“我”，访问权限选“任何人”），将 <code>Web应用URL?token=你的口令</code> 填到上方同步框，即可同时支持<b>定时拉取 + 人工同意后自动追加回写</b>：</div>
+                <div style="display:flex;justify-content:flex-end;margin-bottom:4px;">
+                  <button type="button" class="btn btn-outline btn-xs" onclick="copyBidirectionalAppsScript()">一键复制脚本</button>
+                </div>
+                <pre id="aiAppsScriptCode" class="ai-code-snippet">function doGet(e) {
+  var TOKEN = "请改成你的自定义口令";
+  if (!e || e.parameter.token !== TOKEN) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "Forbidden" }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  var text = DocumentApp.getActiveDocument().getBody().getText();
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, text: text }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  var TOKEN = "请改成你的自定义口令";
+  var data = JSON.parse((e &amp;&amp; e.postData &amp;&amp; e.postData.contents) || "{}");
+  var tok = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.token) || data.token || "";
+  if (tok !== TOKEN) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "Forbidden" }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  var body = DocumentApp.getActiveDocument().getBody();
+  if (data.heading) body.appendParagraph(data.heading).setHeading(DocumentApp.ParagraphHeading.HEADING3);
+  if (data.markdown) body.appendParagraph(data.markdown);
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, chars: body.getText().length }))
+    .setMimeType(ContentService.MimeType.JSON);
+}</pre>
+              </details>
+            </div>
+          </div>
+
+          <!-- Node 4: Free-First LLM Primary & Fallback Channels (Default Folded) -->
+          <div id="node-ai-llm" class="m-node collapsed" data-node-id="node-ai-llm" style="--nc:var(--c-violet);">
+            <div class="m-node-head" onclick="toggleMindNode('node-ai-llm')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico">④</span>
+                <span class="m-node-title">AI 大模型通道（免费优先 + 备胎）</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumAILLM" class="mini-badge">未填 Key</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <!-- Primary LLM Channel -->
+              <div class="ai-llm-section">
+                <div class="ai-llm-head">
+                  <span>主通道（优先调用）</span>
+                  <span id="aiPrimaryPresetTag" class="ai-tag violet">免费优先</span>
+                </div>
+                <div class="field">
+                  <label class="field-label">快捷模型预设（免费通道优先）</label>
+                  <select id="ai_reply_primary_preset" onchange="applyLLMPreset('primary', this.value)">
+                    <option value="gemini_free">Google Gemini（免费额度 · 推荐主力）</option>
+                    <option value="zhipu_free">智谱 GLM-4-Flash（国内官方免费）</option>
+                    <option value="siliconflow_free">硅基流动 SiliconFlow（免费开源模型）</option>
+                    <option value="groq_free">Groq Cloud（免费极速额度）</option>
+                    <option value="openrouter_free">OpenRouter（:free 免费模型池）</option>
+                    <option value="deepseek">DeepSeek 官方（高性价比主力）</option>
+                    <option value="qwen">阿里云通义千问 DashScope</option>
+                    <option value="doubao">火山引擎豆包 Ark</option>
+                    <option value="custom_openai">自定义 OpenAI 兼容中转站</option>
+                  </select>
+                </div>
+                <div id="aiPrimaryPresetHint" class="hint" style="margin:0;">100万上下文轻松吃下完整档案，自动防 503/404 同 Key 级联切换。</div>
+                <div class="row-2">
+                  <div>
+                    <label class="field-label">接口协议</label>
+                    <select id="ai_reply_primary_proto">
+                      <option value="gemini">Gemini 原生接口</option>
+                      <option value="openai">OpenAI 兼容接口</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label">创意度 (0~1.2)</label>
+                    <input type="number" id="ai_reply_temperature" min="0" max="1.2" step="0.05" value="0.55" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label">API Base URL</label>
+                  <input type="text" id="ai_reply_primary_url" value="https://generativelanguage.googleapis.com" />
+                </div>
+                <div class="field">
+                  <label class="field-label">模型名称</label>
+                  <input type="text" id="ai_reply_primary_model" value="gemini-flash-lite-latest" />
+                </div>
+                <div class="field">
+                  <label class="field-label">API Key（仅保存在本地/服务器私有 config.json）</label>
+                  <div class="ai-key-row">
+                    <input type="password" id="ai_reply_primary_key" autocomplete="off" placeholder="粘贴 API Key" />
+                    <button type="button" class="btn btn-outline btn-xs" onclick="toggleSecretInput('ai_reply_primary_key', this)">显示</button>
+                    <button type="button" id="btnAITestPrimary" class="btn btn-soft-primary btn-xs" onclick="testLLMChannel('primary')">测试主通道</button>
+                  </div>
+                </div>
+                <div id="aiPrimaryTestResult" class="ai-test-result"></div>
+              </div>
+
+              <!-- Fallback LLM Channel -->
+              <div class="ai-llm-section">
+                <div class="ai-llm-head">
+                  <label class="check-item" style="margin:0;font-weight:800;color:var(--text);">
+                    <input type="checkbox" id="ai_reply_fallback_enabled" onchange="syncAIFallbackVisibility()" />
+                    <span>启用备用通道（主通道 429/503/超时自动切换）</span>
+                  </label>
+                </div>
+                <div id="aiFallbackBody" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+                  <div class="field">
+                    <label class="field-label">备用模型预设</label>
+                    <select id="ai_reply_fallback_preset" onchange="applyLLMPreset('fallback', this.value)">
+                      <option value="zhipu_free">智谱 GLM-4-Flash（国内官方免费）</option>
+                      <option value="gemini_free">Google Gemini（免费额度）</option>
+                      <option value="siliconflow_free">硅基流动 SiliconFlow（免费开源）</option>
+                      <option value="groq_free">Groq Cloud（免费极速额度）</option>
+                      <option value="openrouter_free">OpenRouter（:free 免费模型池）</option>
+                      <option value="deepseek">DeepSeek 官方</option>
+                      <option value="qwen">阿里云通义千问 DashScope</option>
+                      <option value="doubao">火山引擎豆包 Ark</option>
+                      <option value="custom_openai">自定义 OpenAI 兼容中转站</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label">备用协议</label>
+                    <select id="ai_reply_fallback_proto">
+                      <option value="openai">OpenAI 兼容接口</option>
+                      <option value="gemini">Gemini 原生接口</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label">备用 Base URL</label>
+                    <input type="text" id="ai_reply_fallback_url" value="https://open.bigmodel.cn/api/paas/v4" />
+                  </div>
+                  <div class="field">
+                    <label class="field-label">备用模型名称</label>
+                    <input type="text" id="ai_reply_fallback_model" value="glm-4-flash" />
+                  </div>
+                  <div class="field">
+                    <label class="field-label">备用 API Key</label>
+                    <div class="ai-key-row">
+                      <input type="password" id="ai_reply_fallback_key" autocomplete="off" placeholder="粘贴备用 Key（可选）" />
+                      <button type="button" class="btn btn-outline btn-xs" onclick="toggleSecretInput('ai_reply_fallback_key', this)">显示</button>
+                      <button type="button" id="btnAITestFallback" class="btn btn-soft-primary btn-xs" onclick="testLLMChannel('fallback')">测试备胎</button>
+                    </div>
+                  </div>
+                  <div id="aiFallbackTestResult" class="ai-test-result"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 6: Live Logs, Sync & Advanced Settings -->
         <div id="pane-logs" class="tab-panel" style="--tree-c:var(--c-emerald);">
           <!-- Node 1: Live Runtime Logs -->
           <div id="node-logs-live" class="m-node card-grow" data-node-id="node-logs-live" style="--nc:var(--c-emerald);">
@@ -2590,7 +3205,7 @@
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.4.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.5.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -2670,7 +3285,7 @@
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.4.0';
+    let currentVersion = '1.5.0';
     let latestUpdateInfo = null;
     let isUpdating = false;
     let isApplyingConfig = false;
@@ -2690,9 +3305,21 @@
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
+    // Standalone AI Red-Dot Customer Service state (v1.5.0)
+    let currentAIReplyMode = 'draft';
+    let aiWatcherRunning = false;
+    let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
+    let aiDraftsCache = [];
+    let aiMemoryMetaCache = { has_content: false, char_count: 0 };
+    let aiLearningCache = { enabled: true, interval_min: 60, pending_samples: 0, pending_approval: 0, proposals: [] };
+    let aiPresetsCache = [];
+    let currentAIDraftFilter = 'pending';
+    const aiDraftEditBuffers = new Map();
+    const aiProposalEditBuffers = new Map();
+
     // ---- Mindmap Node-Tree Navigation, Folding & Live Runtime Pulse ----
     const MINDMAP_FOLD_STORAGE_KEY = 'autochat_folded_nodes';
-    const DEFAULT_FOLDED_NODES = ['node-script-strategy', 'node-dining-collect', 'node-logs-adv'];
+    const DEFAULT_FOLDED_NODES = ['node-script-strategy', 'node-dining-collect', 'node-ai-memory', 'node-ai-llm', 'node-logs-adv'];
     const MINDMAP_BRANCHES = {
       script: {
         color: 'var(--c-cyan)',
@@ -2725,6 +3352,15 @@
           { id: 'node-dining-send', label: '① 一键发图' },
           { id: 'node-dining-collect', label: '② 采集源' },
           { id: 'node-dining-gallery', label: '③ 高清图库' }
+        ]
+      },
+      ai: {
+        color: 'var(--c-rose)',
+        nodes: [
+          { id: 'node-ai-control', label: '① 监听' },
+          { id: 'node-ai-queue', label: '② 草稿' },
+          { id: 'node-ai-memory', label: '③ 档案' },
+          { id: 'node-ai-llm', label: '④ 模型' }
         ]
       },
       logs: {
@@ -2890,15 +3526,40 @@
       const dTrim = !!(document.getElementById('dining_trim_bottom') && document.getElementById('dining_trim_bottom').checked);
       setBadge('sumDiningCollect', '采 ' + dCnt + ' 张 · ' + (dTrim ? '裁底6%' : '不裁剪'));
 
-      // Tab 5 Node 1: Live logs count
+      // Tab 5 (AI Red-Dot Customer Service) node summaries
+      const aiModeLabel = currentAIReplyMode === 'auto' ? '全自动' : '草稿审核';
+      setBadge('sumAIStatus', (aiWatcherRunning ? '监听中 · ' : '未启动 · ') + aiModeLabel);
+      const pendingCnt = (aiStatusSnapshot.pending_review || 0) + (aiStatusSnapshot.needs_human_count || 0);
+      setBadge('sumAIQueue', '待审 ' + pendingCnt + ' · 共 ' + (aiDraftsCache ? aiDraftsCache.length : 0) + ' 条');
+      const pendLearn = (aiLearningCache && aiLearningCache.pending_approval) ? aiLearningCache.pending_approval : 0;
+      if (aiMemoryMetaCache && aiMemoryMetaCache.has_content && (aiMemoryMetaCache.char_count > 0 || aiMemoryMetaCache.learned_char_count > 0)) {
+        const totalChars = (aiMemoryMetaCache.char_count || 0) + (aiMemoryMetaCache.learned_char_count || 0);
+        const kLen = totalChars >= 1000
+          ? ((totalChars / 1000).toFixed(1) + 'k 字')
+          : (totalChars + ' 字');
+        setBadge('sumAIMemory', '已加载 · ' + kLen + (pendLearn > 0 ? (' · 待审 ' + pendLearn) : ''));
+      } else {
+        setBadge('sumAIMemory', pendLearn > 0 ? ('未导入 · 待审 ' + pendLearn) : '未导入');
+      }
+      const pModel = (document.getElementById('ai_reply_primary_model') && document.getElementById('ai_reply_primary_model').value || '').trim();
+      const pKey = (document.getElementById('ai_reply_primary_key') && document.getElementById('ai_reply_primary_key').value || '').trim();
+      const fbOn = !!(document.getElementById('ai_reply_fallback_enabled') && document.getElementById('ai_reply_fallback_enabled').checked);
+      if (pKey) {
+        const shortM = pModel.length > 18 ? pModel.slice(0, 18) + '…' : (pModel || '已配置');
+        setBadge('sumAILLM', shortM + (fbOn ? ' + 备胎' : ''));
+      } else {
+        setBadge('sumAILLM', '未填 Key');
+      }
+
+      // Tab 6 Node 1: Live logs count
       const logBox = document.getElementById('logBox');
       setBadge('sumLogsCount', (logBox ? logBox.childElementCount : 0) + ' 条');
 
-      // Tab 5 Node 2: Sync summary
+      // Tab 6 Node 2: Sync summary
       const syncUrl = (document.getElementById('sync_server_url') && document.getElementById('sync_server_url').value || '').trim();
       setBadge('sumLogsSync', isServerMode ? '云端 24×7 实时' : (syncUrl ? '已配置服务器' : '备份 / 同步'));
 
-      // Tab 5 Node 3: Advanced stability summary (default folded)
+      // Tab 6 Node 3: Advanced stability summary (default folded)
       const rec = parseInt((document.getElementById('browser_recycle_every') && document.getElementById('browser_recycle_every').value) || '15', 10) || 0;
       const autoSave = !!(document.getElementById('auto_save_config') && document.getElementById('auto_save_config').checked);
       setBadge('sumLogsAdv', (rec > 0 ? ('每 ' + rec + ' 号回收') : '不定时回收') + ' · ' + (autoSave ? '自动保存' : '手动保存'));
@@ -2912,6 +3573,13 @@
       });
       livePulseNodeId = '';
       if (!st || (st.state !== 'running' && st.state !== 'waiting_verify') || st.paused) {
+        if (aiWatcherRunning) {
+          const tabBtn = document.querySelector('.nav-tab[data-tab="ai"]');
+          if (tabBtn) tabBtn.classList.add('is-live-pulse');
+          const nodeEl = document.getElementById('node-ai-control');
+          if (nodeEl) nodeEl.classList.add('is-live-pulse');
+          livePulseNodeId = 'node-ai-control';
+        }
         renderFlowBreadcrumbs(currentSidebarTab);
         return;
       }
@@ -2972,6 +3640,11 @@
         document.getElementById('tabLogDot').classList.remove('show');
         const box = document.getElementById('logBox');
         if (box) box.scrollTop = box.scrollHeight;
+      } else if (tab === 'ai') {
+        const aiDot = document.getElementById('tabAIDot');
+        if (aiDot && !(aiStatusSnapshot && aiStatusSnapshot.needs_human_count > 0)) {
+          aiDot.classList.remove('show');
+        }
       }
       renderFlowBreadcrumbs(tab);
       try { localStorage.setItem('autochat_active_tab', tab); } catch (e) {}
@@ -4522,6 +5195,26 @@
       const startIdx = Number.isFinite(parsedStart) && parsedStart >= 1 ? parsedStart : 1;
       const parsedDiningSend = parseInt(document.getElementById('dining_send_count').value, 10);
       const diningSendCnt = Number.isFinite(parsedDiningSend) ? Math.max(1, Math.min(9, parsedDiningSend)) : 1;
+      const numVal = (id, defVal, minV, maxV) => {
+        const el = document.getElementById(id);
+        const v = el ? parseInt(el.value, 10) : NaN;
+        if (!Number.isFinite(v)) return defVal;
+        return Math.max(minV, Math.min(maxV, v));
+      };
+      const floatVal = (id, defVal, minV, maxV) => {
+        const el = document.getElementById(id);
+        const v = el ? parseFloat(el.value) : NaN;
+        if (!Number.isFinite(v)) return defVal;
+        return Math.max(minV, Math.min(maxV, v));
+      };
+      const strVal = (id, defVal = '') => {
+        const el = document.getElementById(id);
+        return el ? String(el.value || '').trim() : defVal;
+      };
+      const chkVal = (id, defVal = false) => {
+        const el = document.getElementById(id);
+        return el ? !!el.checked : defVal;
+      };
       return {
         url: document.getElementById('url').value.trim(),
         accounts_text: document.getElementById('accounts_text').value,
@@ -4565,8 +5258,39 @@
         auto_start: document.getElementById('auto_start').checked,
         auto_check_update: document.getElementById('auto_check_update').checked,
         update_url: document.getElementById('update_url').value.trim(),
-        sync_server_url: (document.getElementById('sync_server_url') ? document.getElementById('sync_server_url').value.trim() : ''),
-        sync_token: (document.getElementById('sync_token') ? document.getElementById('sync_token').value.trim() : '')
+        sync_server_url: strVal('sync_server_url'),
+        sync_token: strVal('sync_token'),
+        ai_reply_mode: currentAIReplyMode,
+        ai_reply_keywords: strVal('ai_reply_keywords'),
+        ai_reply_ignore_keywords: strVal('ai_reply_ignore_keywords'),
+        ai_reply_sensitive_keywords: strVal('ai_reply_sensitive_keywords'),
+        ai_reply_private_only: chkVal('ai_reply_private_only', true),
+        ai_reply_alert_on_media: chkVal('ai_reply_alert_on_media', true),
+        ai_reply_auto_open_in_draft: chkVal('ai_reply_auto_open_in_draft', true),
+        ai_reply_split_segments: chkVal('ai_reply_split_segments', true),
+        ai_reply_poll_sec: numVal('ai_reply_poll_sec', 5, 3, 60),
+        ai_reply_debounce_sec: numVal('ai_reply_debounce_sec', 6, 2, 30),
+        ai_reply_history_count: numVal('ai_reply_history_count', 20, 5, 40),
+        ai_reply_cooldown_sec: numVal('ai_reply_cooldown_sec', 30, 5, 600),
+        ai_reply_max_per_hour: numVal('ai_reply_max_per_hour', 60, 1, 300),
+        ai_reply_memory_sync_url: strVal('ai_reply_memory_sync_url'),
+        ai_reply_memory_sync_min: numVal('ai_reply_memory_sync_min', 10, 0, 1440),
+        ai_reply_memory_upload_url: strVal('ai_reply_memory_upload_url'),
+        ai_reply_learn_enabled: chkVal('ai_reply_learn_enabled', true),
+        ai_reply_learn_interval_min: numVal('ai_reply_learn_interval_min', 60, 15, 1440),
+        ai_reply_extra_prompt: (document.getElementById('ai_reply_extra_prompt') ? document.getElementById('ai_reply_extra_prompt').value : ''),
+        ai_reply_temperature: floatVal('ai_reply_temperature', 0.55, 0, 1.2),
+        ai_reply_primary_preset: strVal('ai_reply_primary_preset', 'gemini_free'),
+        ai_reply_primary_proto: strVal('ai_reply_primary_proto', 'gemini'),
+        ai_reply_primary_url: strVal('ai_reply_primary_url', 'https://generativelanguage.googleapis.com'),
+        ai_reply_primary_model: strVal('ai_reply_primary_model', 'gemini-flash-lite-latest'),
+        ai_reply_primary_key: strVal('ai_reply_primary_key'),
+        ai_reply_fallback_enabled: chkVal('ai_reply_fallback_enabled', false),
+        ai_reply_fallback_preset: strVal('ai_reply_fallback_preset', 'zhipu_free'),
+        ai_reply_fallback_proto: strVal('ai_reply_fallback_proto', 'openai'),
+        ai_reply_fallback_url: strVal('ai_reply_fallback_url', 'https://open.bigmodel.cn/api/paas/v4'),
+        ai_reply_fallback_model: strVal('ai_reply_fallback_model', 'glm-4-flash'),
+        ai_reply_fallback_key: strVal('ai_reply_fallback_key')
       };
     }
 
@@ -4624,10 +5348,44 @@
         document.getElementById('auto_start').checked = !!cfg.auto_start;
         document.getElementById('auto_check_update').checked = cfg.auto_check_update !== false;
         document.getElementById('update_url').value = cfg.update_url || '';
-        const syncUrlEl = document.getElementById('sync_server_url');
-        if (syncUrlEl) syncUrlEl.value = cfg.sync_server_url || '';
-        const syncTokEl = document.getElementById('sync_token');
-        if (syncTokEl) syncTokEl.value = cfg.sync_token || '';
+        const setEl = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+        setEl('sync_server_url', cfg.sync_server_url || '');
+        setEl('sync_token', cfg.sync_token || '');
+        // AI Red-Dot Customer Service settings (v1.5.0)
+        setAIReplyMode(cfg.ai_reply_mode || 'draft', true);
+        setEl('ai_reply_keywords', cfg.ai_reply_keywords || '');
+        setEl('ai_reply_ignore_keywords', cfg.ai_reply_ignore_keywords || '');
+        setEl('ai_reply_sensitive_keywords', cfg.ai_reply_sensitive_keywords || '退本, 退款, 报警, 骗子, 反诈, 投诉, 银行卡, 冻结, 公安, 派出所, 律师');
+        setChk('ai_reply_private_only', cfg.ai_reply_private_only !== false);
+        setChk('ai_reply_alert_on_media', cfg.ai_reply_alert_on_media !== false);
+        setChk('ai_reply_auto_open_in_draft', cfg.ai_reply_auto_open_in_draft !== false);
+        setChk('ai_reply_split_segments', cfg.ai_reply_split_segments !== false);
+        setEl('ai_reply_poll_sec', cfg.ai_reply_poll_sec ?? 5);
+        setEl('ai_reply_debounce_sec', cfg.ai_reply_debounce_sec ?? 6);
+        setEl('ai_reply_history_count', cfg.ai_reply_history_count ?? 20);
+        setEl('ai_reply_cooldown_sec', cfg.ai_reply_cooldown_sec ?? 30);
+        setEl('ai_reply_max_per_hour', cfg.ai_reply_max_per_hour ?? 60);
+        setEl('ai_reply_memory_sync_url', cfg.ai_reply_memory_sync_url || '');
+        setEl('ai_reply_memory_sync_min', cfg.ai_reply_memory_sync_min ?? 10);
+        setEl('ai_reply_memory_upload_url', cfg.ai_reply_memory_upload_url || '');
+        setChk('ai_reply_learn_enabled', cfg.ai_reply_learn_enabled !== false);
+        setEl('ai_reply_learn_interval_min', cfg.ai_reply_learn_interval_min ?? 60);
+        setEl('ai_reply_extra_prompt', cfg.ai_reply_extra_prompt || '');
+        setEl('ai_reply_temperature', (typeof cfg.ai_reply_temperature === 'number') ? cfg.ai_reply_temperature : 0.55);
+        setEl('ai_reply_primary_preset', cfg.ai_reply_primary_preset || 'gemini_free');
+        setEl('ai_reply_primary_proto', cfg.ai_reply_primary_proto || 'gemini');
+        setEl('ai_reply_primary_url', cfg.ai_reply_primary_url || 'https://generativelanguage.googleapis.com');
+        setEl('ai_reply_primary_model', cfg.ai_reply_primary_model || 'gemini-flash-lite-latest');
+        setEl('ai_reply_primary_key', cfg.ai_reply_primary_key || '');
+        setChk('ai_reply_fallback_enabled', !!cfg.ai_reply_fallback_enabled);
+        setEl('ai_reply_fallback_preset', cfg.ai_reply_fallback_preset || 'zhipu_free');
+        setEl('ai_reply_fallback_proto', cfg.ai_reply_fallback_proto || 'openai');
+        setEl('ai_reply_fallback_url', cfg.ai_reply_fallback_url || 'https://open.bigmodel.cn/api/paas/v4');
+        setEl('ai_reply_fallback_model', cfg.ai_reply_fallback_model || 'glm-4-flash');
+        setEl('ai_reply_fallback_key', cfg.ai_reply_fallback_key || '');
+        syncAIFallbackVisibility();
+        updateAIPresetMetaDisplay('primary', cfg.ai_reply_primary_preset || 'gemini_free');
         setTargetMode(cfg.target_mode || 'group_id');
         updateAccountCount();
         updateNickCount();
@@ -4696,11 +5454,17 @@
     function initAutoSaveListeners() {
       const vp = document.getElementById('tabViewport');
       if (!vp) return;
-      const ignoreIds = new Set(['ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count', 'start_account_index', 'avatarFolderInput', 'avatarFileInput', 'diningFolderInput', 'diningFileInput', 'accountTxtInput', 'syncImportInput']);
+      const ignoreIds = new Set([
+        'ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count',
+        'start_account_index', 'avatarFolderInput', 'avatarFileInput',
+        'diningFolderInput', 'diningFileInput', 'accountTxtInput', 'syncImportInput',
+        'aiMemoryFileInput', 'aiMemoryEditorText'
+      ]);
       const handler = (e) => {
         if (isApplyingConfig) return;
         const t = e.target;
         if (!t || !t.id || ignoreIds.has(t.id)) return;
+        if (t.dataset && (t.dataset.draftEditId || t.dataset.proposalEditId)) return;
         if (t.id === 'group_id') syncDiningGroupPlaceholder();
         updateRightNodeSummaries();
         scheduleAutoSave(false);
@@ -5521,6 +6285,1030 @@
       updateRightNodeSummaries();
     }
 
+    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.0) ----
+    const DEFAULT_AI_PRESETS = [
+      { id: 'gemini_free', label: 'Google Gemini（免费额度 · 推荐主力）', tag: '免费优先', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', hint: '100万上下文轻松吃下完整档案，海外直连极速，自动防 503/404 同 Key 级联切换' },
+      { id: 'zhipu_free', label: '智谱 GLM-4-Flash（国内官方免费）', tag: '国内免费', proto: 'openai', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', hint: '国内直连免翻墙、128K 上下文，适合国内电脑或免费备用通道' },
+      { id: 'siliconflow_free', label: '硅基流动 SiliconFlow（免费开源模型）', tag: '国内免费', proto: 'openai', base_url: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct', hint: '国内直连，支持免费开源 Qwen / GLM 系列模型' },
+      { id: 'groq_free', label: 'Groq Cloud（免费极速额度）', tag: '免费额度', proto: 'openai', base_url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', hint: '海外服务器毫秒级响应，适合作为免费备用通道' },
+      { id: 'openrouter_free', label: 'OpenRouter（:free 免费模型池）', tag: '免费额度', proto: 'openai', base_url: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat:free', hint: '聚合多款 :free 免费模型，海外直连稳定' },
+      { id: 'deepseek', label: 'DeepSeek 官方（高性价比主力）', tag: '中文极佳', proto: 'openai', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', hint: '国内直连，中文口语与高情商对话理解力出色' },
+      { id: 'qwen', label: '阿里云通义千问 DashScope', tag: '国内直连', proto: 'openai', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', hint: '阿里云官方 OpenAI 兼容接口，国内稳定高速' },
+      { id: 'doubao', label: '火山引擎豆包 Ark', tag: '国内直连', proto: 'openai', base_url: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k-250115', hint: '模型栏填写火山引擎推理接入点 ID（ep-...）或模型名' },
+      { id: 'custom_openai', label: '自定义 OpenAI 兼容中转站', tag: '自定义', proto: 'openai', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hint: '支持任意第三方中转站，填 Base URL（含 /v1）、模型名和 Key' }
+    ];
+
+    function getAIPresetById(id) {
+      const pool = (Array.isArray(aiPresetsCache) && aiPresetsCache.length > 0) ? aiPresetsCache : DEFAULT_AI_PRESETS;
+      return pool.find(p => p.id === id) || pool[0];
+    }
+
+    function updateAIPresetMetaDisplay(channel, presetId) {
+      if (channel !== 'primary') return;
+      const p = getAIPresetById(presetId);
+      const tagEl = document.getElementById('aiPrimaryPresetTag');
+      const hintEl = document.getElementById('aiPrimaryPresetHint');
+      if (tagEl && p && p.tag) tagEl.textContent = p.tag;
+      if (hintEl && p && p.hint) hintEl.textContent = p.hint;
+    }
+
+    function applyLLMPreset(channel, presetId) {
+      const p = getAIPresetById(presetId);
+      if (!p) return;
+      const prefix = channel === 'fallback' ? 'ai_reply_fallback_' : 'ai_reply_primary_';
+      const setEl = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      setEl(prefix + 'proto', p.proto || 'openai');
+      setEl(prefix + 'url', p.base_url || '');
+      setEl(prefix + 'model', p.model || '');
+      updateAIPresetMetaDisplay(channel, presetId);
+      updateRightNodeSummaries();
+      if (!isApplyingConfig) scheduleAutoSave(false);
+    }
+
+    function syncAIFallbackVisibility() {
+      const chk = document.getElementById('ai_reply_fallback_enabled');
+      const body = document.getElementById('aiFallbackBody');
+      if (body && chk) body.classList.toggle('hidden', !chk.checked);
+      updateRightNodeSummaries();
+    }
+
+    function toggleSecretInput(inputId, btn) {
+      const inp = document.getElementById(inputId);
+      if (!inp) return;
+      const showing = inp.type === 'text';
+      inp.type = showing ? 'password' : 'text';
+      if (btn) btn.textContent = showing ? '显示' : '隐藏';
+    }
+
+    function setAIReplyMode(mode, silent = false) {
+      currentAIReplyMode = mode === 'auto' ? 'auto' : 'draft';
+      const dBtn = document.getElementById('aiModeDraft');
+      const aBtn = document.getElementById('aiModeAuto');
+      if (dBtn) dBtn.classList.toggle('active', currentAIReplyMode === 'draft');
+      if (aBtn) aBtn.classList.toggle('active', currentAIReplyMode === 'auto');
+      updateRightNodeSummaries();
+      if (!silent && !isApplyingConfig) {
+        if (currentAIReplyMode === 'auto') {
+          showToast('已切换为「全自动分段回复」（命中图片或敏感词仍强制转人工审核）');
+        } else {
+          showToast('已切换为「草稿审核模式」（生成草稿后需人工点击确认才发）');
+        }
+        scheduleAutoSave(true);
+      }
+    }
+
+    function setAIDraftFilter(filter) {
+      currentAIDraftFilter = filter || 'pending';
+      document.querySelectorAll('#aiDraftFilters .ai-filter-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.aif === currentAIDraftFilter);
+      });
+      renderAIDrafts(aiDraftsCache);
+    }
+
+    function renderAIStatus(st) {
+      if (!st) return;
+      aiStatusSnapshot = st;
+      aiWatcherRunning = !!st.running;
+
+      const btn = document.getElementById('btnToggleAIWatcher');
+      if (btn) {
+        btn.classList.toggle('running', aiWatcherRunning);
+        btn.textContent = aiWatcherRunning ? '⏹ 停止 AI 红点监听' : '▶ 启动 AI 红点监听';
+      }
+      const stText = document.getElementById('aiWatcherStateText');
+      if (stText) {
+        const prefix = st.last_scan_at ? ('[' + st.last_scan_at + '] ') : '';
+        stText.textContent = prefix + (st.state_text || (aiWatcherRunning ? '监听中' : '未启动'));
+        stText.title = st.last_error ? ('最近错误：' + st.last_error) : stText.textContent;
+      }
+      const statsEl = document.getElementById('aiWatcherStats');
+      if (statsEl) {
+        const pendingTotal = (st.pending_review || 0) + (st.needs_human_count || 0);
+        statsEl.innerHTML = '待审 <b>' + pendingTotal + '</b> · 已发 <b>' + (st.sent_count || 0) + '</b>';
+      }
+
+      // Top tab pill & red alert dot (includes pending drafts + pending learning approval proposals)
+      const pendingDrafts = (st.pending_review || 0) + (st.needs_human_count || 0);
+      const pendingLearn = (aiLearningCache && aiLearningCache.pending_approval) ? aiLearningCache.pending_approval : 0;
+      const badgeTotal = pendingDrafts + pendingLearn;
+      const pill = document.getElementById('tabAIDraftPill');
+      if (pill) {
+        pill.textContent = String(badgeTotal);
+        pill.classList.toggle('hidden', badgeTotal <= 0);
+      }
+      const dot = document.getElementById('tabAIDot');
+      if (dot) {
+        dot.classList.toggle('show', (st.needs_human_count || 0) > 0 || pendingLearn > 0 || (badgeTotal > 0 && currentSidebarTab !== 'ai'));
+      }
+
+      updateRightNodeSummaries();
+      if (!isBotRunning) updateMindmapRuntimePulse({ state: 'idle' });
+    }
+
+    function renderAIMemoryMeta(meta) {
+      if (!meta) return;
+      aiMemoryMetaCache = meta;
+      const box = document.getElementById('aiMemoryStatusBox');
+      if (box) {
+        if (meta.has_content && (meta.char_count > 0 || meta.learned_char_count > 0)) {
+          box.className = 'ai-mem-banner';
+          const srcMap = {
+            remote_url: '云端链接同步',
+            file_upload: '本地文件导入',
+            local_edit: '在线编辑保存',
+            seed: '预置档案'
+          };
+          const srcLabel = srcMap[meta.source] || meta.source || '本地私有档案';
+          const shaShort = meta.sha256 ? meta.sha256.slice(0, 8) : '-';
+          const learnPart = meta.learned_char_count > 0 ? (' + 人工学习增量 ' + meta.learned_char_count + ' 字') : '';
+          let text = '已加载记忆档案：' + (meta.char_count || 0) + ' 字' + learnPart + '（来源：' + srcLabel + ' · 更新：' + (meta.updated_at || '-') + ' · 校验 ' + shaShort + '）';
+          if (meta.last_sync_err) {
+            text += '\n最近同步提示：' + meta.last_sync_err;
+          }
+          box.textContent = text;
+        } else {
+          box.className = 'ai-mem-banner empty';
+          let text = '尚未加载前置记忆与话术档案。请粘贴 Google 文档链接同步，或直接导入本地 .md / .txt 文件。';
+          if (meta.last_sync_err) {
+            text += '\n最近同步提示：' + meta.last_sync_err;
+          }
+          box.textContent = text;
+        }
+      }
+      updateRightNodeSummaries();
+    }
+
+    function isDraftPendingStatus(st) {
+      return st === 'unread_pending' || st === 'needs_review' || st === 'needs_human' || st === 'sending' || st === 'error';
+    }
+
+    function renderAIDrafts(drafts) {
+      aiDraftsCache = Array.isArray(drafts) ? drafts : [];
+
+      let cntPending = 0, cntSent = 0;
+      for (const d of aiDraftsCache) {
+        if (isDraftPendingStatus(d.status)) cntPending++;
+        else if (d.status === 'sent' || d.status === 'manual_replied') cntSent++;
+      }
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+      setTxt('aifPending', cntPending);
+      setTxt('aifSent', cntSent);
+      setTxt('aifAll', aiDraftsCache.length);
+
+      // Snapshot active textarea focus & cursor before updating DOM
+      const activeEl = document.activeElement;
+      const focusedDraftId = (activeEl && activeEl.dataset && activeEl.dataset.draftEditId) ? activeEl.dataset.draftEditId : '';
+      const selStart = focusedDraftId ? activeEl.selectionStart : null;
+      const selEnd = focusedDraftId ? activeEl.selectionEnd : null;
+      if (focusedDraftId) {
+        aiDraftEditBuffers.set(focusedDraftId, activeEl.value);
+      }
+
+      const listEl = document.getElementById('aiDraftList');
+      if (!listEl) return;
+
+      const filtered = aiDraftsCache.filter(d => {
+        if (currentAIDraftFilter === 'pending') return isDraftPendingStatus(d.status);
+        if (currentAIDraftFilter === 'sent') return d.status === 'sent' || d.status === 'manual_replied';
+        return true;
+      });
+
+      listEl.innerHTML = '';
+      if (filtered.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'dining-gallery-empty';
+        empty.style.padding = '18px 10px';
+        empty.textContent = aiDraftsCache.length === 0
+          ? '暂无待处理红点草稿。填好监控关键词后点击「启动 AI 红点监听」，或点「试跑当前会话(不发)」测试效果。'
+          : '当前筛选条件下暂无记录。';
+        listEl.appendChild(empty);
+        updateRightNodeSummaries();
+        return;
+      }
+
+      const statusMetaMap = {
+        unread_pending: { text: '未读待读取(保红点)', cls: 'rose' },
+        needs_review: { text: '草稿待审', cls: 'rose' },
+        needs_human: { text: '需人工手写', cls: 'amber' },
+        sending: { text: '分段发送中...', cls: 'violet' },
+        sent: { text: '已发送', cls: 'emerald' },
+        manual_replied: { text: '已人工回复·待学', cls: 'emerald' },
+        dismissed: { text: '已忽略', cls: '' },
+        error: { text: '发送/生成失败', cls: 'amber' }
+      };
+
+      const frag = document.createDocumentFragment();
+      for (const item of filtered) {
+        const card = document.createElement('div');
+        let cardCls = 'ai-draft-card';
+        if (item.status === 'needs_human' || item.risk_alert) cardCls += ' is-human';
+        else if (item.status === 'needs_review' || item.status === 'unread_pending') cardCls += ' is-pending';
+        else if (item.status === 'sent' || item.status === 'manual_replied') cardCls += ' is-sent';
+        else if (item.status === 'error') cardCls += ' is-error';
+        card.className = cardCls;
+
+        // Head row
+        const head = document.createElement('div');
+        head.className = 'ai-draft-head';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'ai-draft-name';
+        nameEl.textContent = (item.is_dry_run ? '[试跑] ' : '') + (item.contact_name || item.chat_id || '未知联系人');
+        head.appendChild(nameEl);
+
+        const stInfo = statusMetaMap[item.status] || { text: item.status || '-', cls: '' };
+        const stTag = document.createElement('span');
+        stTag.className = 'ai-tag' + (stInfo.cls ? (' ' + stInfo.cls) : '');
+        stTag.textContent = stInfo.text;
+        head.appendChild(stTag);
+        card.appendChild(head);
+
+        // Tags row
+        const tagsRow = document.createElement('div');
+        tagsRow.className = 'ai-draft-tags';
+        const addTag = (txt, cls) => {
+          if (!txt) return;
+          const sp = document.createElement('span');
+          sp.className = 'ai-tag' + (cls ? (' ' + cls) : '');
+          sp.textContent = txt;
+          tagsRow.appendChild(sp);
+        };
+        if (item.matched_keyword) addTag('命中：' + item.matched_keyword, 'rose');
+        if (item.unread_count > 0) addTag('未读 ' + item.unread_count, 'amber');
+        if (item.matched_profile) addTag('档案：' + item.matched_profile, 'violet');
+        if (item.used_model) addTag(item.used_model + (item.latency_ms ? (' · ' + item.latency_ms + 'ms') : ''), '');
+        if (item.updated_at) addTag(item.updated_at, '');
+        card.appendChild(tagsRow);
+
+        // Risk / media / unknown-escalation alerts
+        if (item.media_alert) {
+          const al = document.createElement('div');
+          al.className = 'ai-draft-reason';
+          al.style.color = '#b45309';
+          al.style.fontWeight = '700';
+          al.textContent = '⚠ 客户发来非纯文本内容（' + (Array.isArray(item.media_types) && item.media_types.length ? item.media_types.join(' / ') : '媒体消息') + '），已自动禁止盲发，请在左屏查看后手写回复（系统将自动学习你的答复）。';
+          card.appendChild(al);
+        } else if (item.status === 'needs_human') {
+          const hl = document.createElement('div');
+          hl.className = 'ai-draft-reason';
+          hl.style.color = '#b45309';
+          hl.style.fontWeight = '700';
+          hl.textContent = '🙋 涉及具体查账/加仓/特批或档案未覆盖事项，AI 已留空不盲回；请在下方手写发送（或去左屏回复），系统将自动学习并每小时整理成待审档案。';
+          card.appendChild(hl);
+        }
+        if (item.risk_alert) {
+          const rl = document.createElement('div');
+          rl.className = 'ai-draft-reason';
+          rl.style.color = '#b91c1c';
+          rl.style.fontWeight = '700';
+          rl.textContent = '🛡 敏感词熔断触发（命中「' + (item.risk_keyword || '高风险词') + '」）：已拦截自动发送，请人工审核下方安抚草稿。';
+          card.appendChild(rl);
+        }
+
+        // Latest customer message snippet
+        if (item.latest_customer_text) {
+          const cust = document.createElement('div');
+          cust.className = 'ai-draft-cust';
+          cust.textContent = '客户：' + item.latest_customer_text;
+          card.appendChild(cust);
+        }
+
+        // AI intent / reason / error
+        if (item.intent_summary || item.reason || item.fallback_note) {
+          const re = document.createElement('div');
+          re.className = 'ai-draft-reason';
+          const parts = [];
+          if (item.intent_summary) parts.push('意图：' + item.intent_summary);
+          if (item.reason) parts.push('策略：' + item.reason);
+          if (item.fallback_note) parts.push('通道：' + item.fallback_note);
+          re.textContent = parts.join(' ｜ ');
+          card.appendChild(re);
+        }
+        if (item.error_msg) {
+          const errDiv = document.createElement('div');
+          errDiv.className = 'ai-draft-reason';
+          errDiv.style.color = '#b91c1c';
+          errDiv.textContent = '提示：' + item.error_msg;
+          card.appendChild(errDiv);
+        }
+
+        // Collapsible context messages
+        if (Array.isArray(item.context_messages) && item.context_messages.length > 0) {
+          const det = document.createElement('details');
+          det.className = 'ai-draft-ctx';
+          const sum = document.createElement('summary');
+          sum.textContent = '查看扫描到的近 ' + item.context_messages.length + ' 条上下文';
+          det.appendChild(sum);
+          const ctxBody = document.createElement('div');
+          ctxBody.className = 'ai-draft-ctx-body';
+          for (const m of item.context_messages) {
+            const line = document.createElement('div');
+            line.className = m.role === 'self' ? 'ai-ctx-self' : 'ai-ctx-cust';
+            const who = m.role === 'self' ? '我' : (m.sender || '客户');
+            line.textContent = (m.time ? ('[' + m.time + '] ') : '') + who + '：' + (m.text || '');
+            ctxBody.appendChild(line);
+          }
+          det.appendChild(ctxBody);
+          card.appendChild(det);
+        }
+
+        // Editable segmented draft textarea
+        if (item.status !== 'unread_pending') {
+          const ta = document.createElement('textarea');
+          ta.className = 'ai-draft-edit';
+          ta.dataset.draftEditId = item.id;
+          ta.placeholder = '每行一条短消息，按真人节奏分段发送（可直接修改）';
+          const serverText = Array.isArray(item.segments) ? item.segments.join('\n') : '';
+          ta.value = aiDraftEditBuffers.has(item.id) ? aiDraftEditBuffers.get(item.id) : serverText;
+          ta.disabled = item.status === 'sent' || item.status === 'sending';
+          ta.addEventListener('input', () => {
+            aiDraftEditBuffers.set(item.id, ta.value);
+          });
+          card.appendChild(ta);
+        }
+
+        // Action buttons
+        const acts = document.createElement('div');
+        acts.className = 'ai-draft-actions';
+        const makeBtn = (label, cls, fn, disabled = false) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn ' + cls + ' btn-xs';
+          b.textContent = label;
+          b.disabled = disabled;
+          b.onclick = () => fn(b);
+          acts.appendChild(b);
+        };
+
+        if (item.status === 'unread_pending') {
+          makeBtn('读取并生成草稿', 'btn-primary', (b) => fetchUnreadAIDraft(item.id, b));
+          makeBtn('切到聊天', 'btn-outline', () => focusAIDraftChat(item.id));
+          makeBtn('忽略', 'btn-outline', () => dismissAIDraft(item.id));
+        } else if (item.status === 'needs_review' || item.status === 'needs_human' || item.status === 'error') {
+          makeBtn('确认分段发送', 'btn-primary', (b) => sendAIDraft(item.id, b));
+          makeBtn('重新生成', 'btn-soft-primary', (b) => regenerateAIDraft(item.id, b));
+          makeBtn('切到聊天', 'btn-outline', () => focusAIDraftChat(item.id));
+          makeBtn('忽略', 'btn-outline', () => dismissAIDraft(item.id));
+        } else {
+          makeBtn('切到聊天', 'btn-outline', () => focusAIDraftChat(item.id));
+        }
+
+        card.appendChild(acts);
+        frag.appendChild(card);
+      }
+
+      listEl.appendChild(frag);
+      if (focusedDraftId) {
+        const targetTa = listEl.querySelector('textarea[data-draft-edit-id="' + focusedDraftId + '"]');
+        if (targetTa && !targetTa.disabled) {
+          targetTa.focus();
+          if (typeof selStart === 'number' && typeof selEnd === 'number' && targetTa.setSelectionRange) {
+            try { targetTa.setSelectionRange(selStart, selEnd); } catch (e) {}
+          }
+        }
+      }
+      updateRightNodeSummaries();
+    }
+
+    function renderAIReplyState(snap) {
+      if (!snap) return;
+      if (Array.isArray(snap.presets) && snap.presets.length > 0) {
+        aiPresetsCache = snap.presets;
+        updateAIPresetMetaDisplay('primary', (document.getElementById('ai_reply_primary_preset') || {}).value || 'gemini_free');
+      }
+      if (snap.learning) renderAILearningState(snap.learning);
+      if (snap.memory) renderAIMemoryMeta(snap.memory);
+      if (snap.status) renderAIStatus(snap.status);
+      if (Array.isArray(snap.drafts)) renderAIDrafts(snap.drafts);
+    }
+
+    function renderAILearningState(learn) {
+      if (!learn) return;
+      aiLearningCache = learn;
+
+      const lineEl = document.getElementById('aiLearningStatusLine');
+      if (lineEl) {
+        lineEl.innerHTML = '<span>待整理样本 <b>' + (learn.pending_samples || 0) + '</b> 条 · 待审 <b>' + (learn.pending_approval || 0) + '</b> 份</span>';
+      }
+      const hintEl = document.getElementById('aiLearningNextHint');
+      if (hintEl) {
+        if (!learn.enabled) {
+          hintEl.textContent = '自动学习已关闭';
+        } else if (learn.next_digest_at) {
+          hintEl.textContent = '每 ' + (learn.interval_min || 60) + ' 分整理 · 下次 ' + learn.next_digest_at;
+        } else {
+          hintEl.textContent = '每 ' + (learn.interval_min || 60) + ' 分钟自动整理';
+        }
+      }
+
+      // Preserve active textarea edits if user is reviewing a proposal
+      const activeEl = document.activeElement;
+      const focusedPropId = (activeEl && activeEl.dataset && activeEl.dataset.proposalEditId) ? activeEl.dataset.proposalEditId : '';
+      const selStart = focusedPropId ? activeEl.selectionStart : null;
+      const selEnd = focusedPropId ? activeEl.selectionEnd : null;
+      if (focusedPropId) aiProposalEditBuffers.set(focusedPropId, activeEl.value);
+
+      const listEl = document.getElementById('aiLearningProposals');
+      if (listEl) {
+        const props = Array.isArray(learn.proposals) ? learn.proposals : [];
+        listEl.innerHTML = '';
+        if (props.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'dining-gallery-empty';
+          empty.style.padding = '10px 8px';
+          empty.textContent = '暂无待审核的学习提案。人工修改草稿、手写标黄卡片或在左屏直接回复后，系统将每小时自动整理出一份待审增量，经你点「同意」后才写入上传档案。';
+          listEl.appendChild(empty);
+        } else {
+          const stMap = {
+            pending_approval: { text: '待人工同意上传', cls: 'amber' },
+            approved_local: { text: '已本地生效(未传云)', cls: 'violet' },
+            uploaded_cloud: { text: '已同意并上传云端', cls: 'emerald' },
+            rejected: { text: '已驳回', cls: '' }
+          };
+          const frag = document.createDocumentFragment();
+          for (const p of props) {
+            const card = document.createElement('div');
+            let cls = 'ai-draft-card';
+            if (p.status === 'pending_approval') cls += ' is-human';
+            else if (p.status === 'uploaded_cloud' || p.status === 'approved_local') cls += ' is-sent';
+            card.className = cls;
+
+            const head = document.createElement('div');
+            head.className = 'ai-draft-head';
+            const title = document.createElement('div');
+            title.className = 'ai-draft-name';
+            title.textContent = p.heading || '人工回复学习归档';
+            head.appendChild(title);
+            const si = stMap[p.status] || { text: p.status || '-', cls: '' };
+            const tag = document.createElement('span');
+            tag.className = 'ai-tag' + (si.cls ? (' ' + si.cls) : '');
+            tag.textContent = si.text;
+            head.appendChild(tag);
+            card.appendChild(head);
+
+            const tagsRow = document.createElement('div');
+            tagsRow.className = 'ai-draft-tags';
+            const addT = (txt, c) => {
+              if (!txt) return;
+              const s = document.createElement('span');
+              s.className = 'ai-tag' + (c ? (' ' + c) : '');
+              s.textContent = txt;
+              tagsRow.appendChild(s);
+            };
+            addT('样本 ' + (p.sample_count || 0) + ' 条', 'rose');
+            if (Array.isArray(p.sample_contacts) && p.sample_contacts.length) {
+              addT('涉及：' + p.sample_contacts.slice(0, 3).join(' / '), 'violet');
+            }
+            if (p.used_model) addT(p.used_model, '');
+            if (p.created_at) addT(p.created_at, '');
+            card.appendChild(tagsRow);
+
+            if (p.summary) {
+              const sumDiv = document.createElement('div');
+              sumDiv.className = 'ai-draft-reason';
+              sumDiv.textContent = '提炼摘要：' + p.summary;
+              card.appendChild(sumDiv);
+            }
+            if (p.upload_error) {
+              const errDiv = document.createElement('div');
+              errDiv.className = 'ai-draft-reason';
+              errDiv.style.color = '#b91c1c';
+              errDiv.textContent = '云端回写提示：' + p.upload_error;
+              card.appendChild(errDiv);
+            }
+
+            const ta = document.createElement('textarea');
+            ta.className = 'ai-draft-edit';
+            ta.style.minHeight = '86px';
+            ta.dataset.proposalEditId = p.id;
+            ta.value = aiProposalEditBuffers.has(p.id) ? aiProposalEditBuffers.get(p.id) : (p.markdown || '');
+            ta.disabled = p.status !== 'pending_approval';
+            ta.addEventListener('input', () => aiProposalEditBuffers.set(p.id, ta.value));
+            card.appendChild(ta);
+
+            const acts = document.createElement('div');
+            acts.className = 'ai-draft-actions';
+            const mkBtn = (label, bcls, fn) => {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.className = 'btn ' + bcls + ' btn-xs';
+              b.textContent = label;
+              b.onclick = () => fn(b);
+              acts.appendChild(b);
+            };
+            if (p.status === 'pending_approval') {
+              mkBtn('同意并上传档案', 'btn-primary', (b) => approveAILearningProposal(p.id, b));
+              mkBtn('复制内容', 'btn-outline', () => copyProposalMarkdown(p.id));
+              mkBtn('驳回忽略', 'btn-outline', () => rejectAILearningProposal(p.id));
+            } else if (p.status === 'approved_local') {
+              mkBtn('重传到 Google 文档', 'btn-soft-primary', (b) => retryUploadAILearningProposal(p.id, b));
+              mkBtn('复制内容', 'btn-outline', () => copyProposalMarkdown(p.id));
+            } else {
+              mkBtn('复制内容', 'btn-outline', () => copyProposalMarkdown(p.id));
+            }
+            card.appendChild(acts);
+            frag.appendChild(card);
+          }
+          listEl.appendChild(frag);
+          if (focusedPropId) {
+            const targetTa = listEl.querySelector('textarea[data-proposal-edit-id="' + focusedPropId + '"]');
+            if (targetTa && !targetTa.disabled) {
+              targetTa.focus();
+              if (typeof selStart === 'number' && typeof selEnd === 'number' && targetTa.setSelectionRange) {
+                try { targetTa.setSelectionRange(selStart, selEnd); } catch (e) {}
+              }
+            }
+          }
+        }
+      }
+
+      // Refresh top tab pill & alert dot + Node 3 summary pill
+      renderAIStatus(aiStatusSnapshot);
+    }
+
+    async function digestAILearningNow() {
+      const btn = document.getElementById('btnAIDigestNow');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'AI 提炼整理中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/learning/digest-now', { method: 'POST' });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) {
+          showToast('已整理出新的待审核学习提案，请审核后点击「同意并上传档案」');
+        } else {
+          showToast(data.error || '暂无新的人工回复需要整理');
+        }
+      } catch (e) {
+        showToast('整理失败：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function approveAILearningProposal(proposalId, btn) {
+      const ta = document.querySelector('textarea[data-proposal-edit-id="' + proposalId + '"]');
+      const editedMd = ta ? ta.value.trim() : (aiProposalEditBuffers.get(proposalId) || '').trim();
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '写入上传中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/learning/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ proposal_id: proposalId, edited_markdown: editedMd })
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        aiProposalEditBuffers.delete(proposalId);
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) {
+          const st = data.proposal && data.proposal.status;
+          if (st === 'uploaded_cloud') {
+            showToast('已同意审核：同步上传写入 Google 文档并本地立即生效！');
+          } else {
+            showToast('已同意审核：已写入私有档案立即生效（若需同步 Google 文档，填写双向 Apps Script 地址后点重传即可）');
+          }
+        } else {
+          showToast('提交失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('提交异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function retryUploadAILearningProposal(proposalId, btn) {
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '上传中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/learning/retry-upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ proposal_id: proposalId })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) showToast('已成功上传写入远端 Google 文档！');
+        else showToast('上传失败：' + (data.error || '未知错误'));
+      } catch (e) {
+        showToast('上传异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function rejectAILearningProposal(proposalId) {
+      try {
+        const res = await fetch('/api/ai/learning/reject', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ proposal_id: proposalId })
+        });
+        const data = await res.json();
+        aiProposalEditBuffers.delete(proposalId);
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) showToast('已驳回该学习提案（未修改任何档案）');
+      } catch (e) {
+        showToast('操作异常：' + e.message);
+      }
+    }
+
+    async function clearDoneAILearningProposals() {
+      try {
+        const res = await fetch('/api/ai/learning/clear', { method: 'POST' });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        showToast('已清理历史已处理提案');
+      } catch (e) {
+        showToast('清理异常：' + e.message);
+      }
+    }
+
+    function copyProposalMarkdown(proposalId) {
+      const ta = document.querySelector('textarea[data-proposal-edit-id="' + proposalId + '"]');
+      const txt = ta ? ta.value : '';
+      if (!txt) return;
+      navigator.clipboard.writeText(txt).then(() => showToast('已复制该段学习归档 Markdown，可直接粘贴进 Google 文档')).catch(() => showToast('复制失败，请手动全选复制'));
+    }
+
+    function copyBidirectionalAppsScript() {
+      const el = document.getElementById('aiAppsScriptCode');
+      if (!el) return;
+      navigator.clipboard.writeText(el.textContent || '').then(() => showToast('已复制 24 行双向 Apps Script 代码')).catch(() => showToast('复制失败，请手动选中复制'));
+    }
+
+    async function toggleAIWatcher() {
+      const btn = document.getElementById('btnToggleAIWatcher');
+      if (btn) btn.disabled = true;
+      try {
+        if (aiWatcherRunning) {
+          const res = await fetch('/api/ai/stop', { method: 'POST' });
+          if (res.status === 401) { location.replace('/login'); return; }
+          const data = await res.json();
+          if (data.ai_reply) renderAIReplyState(data.ai_reply);
+          showToast('AI 红点客服监听已停止');
+        } else {
+          clearTimeout(autoSaveTimer);
+          const cfg = collectConfig();
+          const res = await fetch('/api/ai/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Client-ID': MY_CLIENT_ID },
+            body: JSON.stringify(cfg)
+          });
+          if (res.status === 401) { location.replace('/login'); return; }
+          const data = await res.json();
+          if (!data.ok) {
+            showToast(data.error || '启动 AI 监听失败');
+          } else {
+            if (data.ai_reply) renderAIReplyState(data.ai_reply);
+            showToast('AI 红点客服已启动（' + (currentAIReplyMode === 'auto' ? '全自动模式' : '草稿审核模式') + '）');
+          }
+        }
+      } catch (e) {
+        showToast('操作失败：' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function scanAIReplyNow() {
+      const btn = document.getElementById('btnAIScanNow');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '扫描中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/scan-now', { method: 'POST' });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (!data.ok) showToast('扫描失败：' + (data.error || '未知错误'));
+        else showToast('已完成一次全量红点扫描');
+      } catch (e) {
+        showToast('扫描异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function testActiveChatAIDraft() {
+      const btn = document.getElementById('btnAITestActive');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'AI 生成草稿中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/test-active', { method: 'POST' });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (!data.ok) {
+          showToast('试跑失败：' + (data.error || '未知错误'));
+        } else {
+          setAIDraftFilter('pending');
+          showToast('已根据当前聊天记录生成试跑草稿（不会自动发送）');
+        }
+      } catch (e) {
+        showToast('试跑异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function testLLMChannel(channel) {
+      const isFb = channel === 'fallback';
+      const btn = document.getElementById(isFb ? 'btnAITestFallback' : 'btnAITestPrimary');
+      const resBox = document.getElementById(isFb ? 'aiFallbackTestResult' : 'aiPrimaryTestResult');
+      const prefix = isFb ? 'ai_reply_fallback_' : 'ai_reply_primary_';
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '连通性测试中...'; }
+      if (resBox) { resBox.className = 'ai-test-result'; resBox.textContent = '正在请求大模型测试接口...'; }
+      try {
+        const res = await fetch('/api/ai/test-llm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channel,
+            proto: (document.getElementById(prefix + 'proto') || {}).value || 'openai',
+            base_url: ((document.getElementById(prefix + 'url') || {}).value || '').trim(),
+            model: ((document.getElementById(prefix + 'model') || {}).value || '').trim(),
+            api_key: ((document.getElementById(prefix + 'key') || {}).value || '').trim(),
+            temperature: parseFloat((document.getElementById('ai_reply_temperature') || {}).value) || 0.55
+          })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          const msg = '✓ 连通成功！模型 ' + (data.used_model || '-') + ' · 延迟 ' + (data.latency_ms || 0) + 'ms · 回复：' + (data.reply || 'OK');
+          if (resBox) { resBox.className = 'ai-test-result ok'; resBox.textContent = msg; }
+          showToast('AI 通道连通成功（' + (data.latency_ms || 0) + 'ms）');
+        } else {
+          const msg = '✕ 测试失败：' + (data.error || '未知错误');
+          if (resBox) { resBox.className = 'ai-test-result err'; resBox.textContent = msg; }
+          showToast(msg);
+        }
+      } catch (e) {
+        if (resBox) { resBox.className = 'ai-test-result err'; resBox.textContent = '✕ 请求异常：' + e.message; }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function syncMemoryFromURLNow() {
+      const urlVal = ((document.getElementById('ai_reply_memory_sync_url') || {}).value || '').trim();
+      if (!urlVal) {
+        showToast('请先粘贴 Google Docs 同步链接或私有 Apps Script URL');
+        return;
+      }
+      const btn = document.getElementById('btnAISyncMem');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '同步中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/memory/sync-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: urlVal })
+        });
+        const data = await res.json();
+        if (data.meta) renderAIMemoryMeta(data.meta);
+        if (data.ok) {
+          showToast('记忆档案同步成功（共 ' + ((data.meta && data.meta.char_count) || 0) + ' 字）');
+        } else {
+          showToast('同步失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('同步异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    function importMemoryLocalFile(files) {
+      if (!files || !files.length) return;
+      const file = files[0];
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const text = String(reader.result || '').trim();
+        if (!text) {
+          showToast('所选档案文件为空');
+          return;
+        }
+        try {
+          const res = await fetch('/api/ai/memory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: text, source: 'file_upload' })
+          });
+          const data = await res.json();
+          if (data.ok) {
+            if (data.meta) renderAIMemoryMeta(data.meta);
+            const ed = document.getElementById('aiMemoryEditorText');
+            if (ed) ed.value = text;
+            showToast('已导入记忆档案「' + file.name + '」（共 ' + ((data.meta && data.meta.char_count) || text.length) + ' 字）');
+          } else {
+            showToast('导入失败：' + (data.error || '未知错误'));
+          }
+        } catch (e) {
+          showToast('导入异常：' + e.message);
+        }
+      };
+      reader.readAsText(file, 'utf-8');
+      const inp = document.getElementById('aiMemoryFileInput');
+      if (inp) inp.value = '';
+    }
+
+    async function toggleMemoryEditor(forceState) {
+      const wrap = document.getElementById('aiMemoryEditorWrap');
+      if (!wrap) return;
+      const willOpen = typeof forceState === 'boolean' ? forceState : wrap.classList.contains('hidden');
+      if (!willOpen) {
+        wrap.classList.add('hidden');
+        return;
+      }
+      wrap.classList.remove('hidden');
+      const ed = document.getElementById('aiMemoryEditorText');
+      if (ed) {
+        ed.value = '正在加载私有目录中的记忆档案...';
+        try {
+          const res = await fetch('/api/ai/memory', { cache: 'no-store' });
+          const data = await res.json();
+          if (data.ok) {
+            ed.value = data.content || '';
+            if (data.meta) renderAIMemoryMeta(data.meta);
+          } else {
+            ed.value = '';
+          }
+        } catch (e) {
+          ed.value = '';
+          showToast('读取记忆档案失败：' + e.message);
+        }
+      }
+    }
+
+    async function saveLocalMemoryEditor() {
+      const ed = document.getElementById('aiMemoryEditorText');
+      const content = ed ? ed.value.trim() : '';
+      if (!content) {
+        showToast('档案内容不能为空');
+        return;
+      }
+      const btn = document.getElementById('btnAISaveMem');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+      try {
+        const res = await fetch('/api/ai/memory', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content, source: 'local_edit' })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          if (data.meta) renderAIMemoryMeta(data.meta);
+          showToast('记忆档案已保存到私有目录（共 ' + ((data.meta && data.meta.char_count) || content.length) + ' 字）');
+        } else {
+          showToast('保存失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('保存异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function exportContactNotesMarkdown() {
+      try {
+        const res = await fetch('/api/ai/notes/export', { cache: 'no-store' });
+        const data = await res.json();
+        if (!data.ok || !data.count) {
+          showToast('暂无可导出的单客沟通摘要（AI 发送过回复后会自动沉淀）');
+          return;
+        }
+        const md = data.markdown || '';
+        try { await navigator.clipboard.writeText(md); } catch (e) {}
+        showToast('已复制 ' + data.count + ' 条单客沟通摘要（Markdown 格式），可直接粘贴回填至 Google 文档');
+      } catch (e) {
+        showToast('导出失败：' + e.message);
+      }
+    }
+
+    async function fetchUnreadAIDraft(draftId, btn) {
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '读取生成中...'; }
+      try {
+        const res = await fetch('/api/ai/draft/fetch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draft_id: draftId })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (!data.ok) showToast('读取生成失败：' + (data.error || '未知错误'));
+        else showToast('已读取聊天记录并生成草稿');
+      } catch (e) {
+        showToast('请求异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function focusAIDraftChat(draftId) {
+      try {
+        const res = await fetch('/api/ai/draft/focus', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draft_id: draftId })
+        });
+        const data = await res.json();
+        if (data.ok) showToast('左屏已切换到会话：' + (data.contact_name || '目标客户'));
+        else showToast('切换失败：' + (data.error || '未知错误'));
+      } catch (e) {
+        showToast('切换异常：' + e.message);
+      }
+    }
+
+    async function sendAIDraft(draftId, btn) {
+      const ta = document.querySelector('textarea[data-draft-edit-id="' + draftId + '"]');
+      const editedText = ta ? ta.value.trim() : (aiDraftEditBuffers.get(draftId) || '').trim();
+      if (!editedText) {
+        showToast('草稿内容为空，请输入回复内容后再发送');
+        return;
+      }
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '分段发送中...'; }
+      try {
+        const res = await fetch('/api/ai/draft/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draft_id: draftId, edited_text: editedText })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          aiDraftEditBuffers.delete(draftId);
+          showToast('草稿已按真人分段节奏发送完成');
+        } else {
+          showToast('发送失败：' + (data.error || '未知错误'));
+        }
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+      } catch (e) {
+        showToast('发送异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function regenerateAIDraft(draftId, btn) {
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '重写中...'; }
+      try {
+        const res = await fetch('/api/ai/draft/regenerate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draft_id: draftId, hint: '请换一种更自然口语的表达重写' })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          aiDraftEditBuffers.delete(draftId);
+          showToast('已重新生成回复草稿');
+        } else {
+          showToast('重新生成失败：' + (data.error || '未知错误'));
+        }
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+      } catch (e) {
+        showToast('重写异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function dismissAIDraft(draftId) {
+      try {
+        const res = await fetch('/api/ai/draft/dismiss', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draft_id: draftId })
+        });
+        const data = await res.json();
+        aiDraftEditBuffers.delete(draftId);
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) showToast('已忽略该条草稿');
+      } catch (e) {
+        showToast('操作异常：' + e.message);
+      }
+    }
+
+    async function clearDoneAIDrafts() {
+      try {
+        const res = await fetch('/api/ai/draft/clear-done', { method: 'POST' });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        showToast('已清理已发送和已忽略的草稿记录');
+      } catch (e) {
+        showToast('清理异常：' + e.message);
+      }
+    }
+
     // ---- Main State, Save & Bot Controls ----
     async function loadState(attempt = 1) {
       try {
@@ -5531,13 +7319,14 @@
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.4.0';
+        currentVersion = data.version || '1.5.0';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
         applyServerModeUI(data.server_mode, data.auth_enabled, data.data_dir);
         applyConfig(data.config);
         applyStatus(data.status);
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
         renderAvatarPool(data.avatar_pool || data.avatars || []);
         renderDiningPool(data.dining_pool || data.dining_photos || []);
         if (data.env_status) renderEnvStatus(data.env_status, data.env_status.needs_install);
@@ -5716,6 +7505,10 @@
           }
           else if (msg.type === 'avatars_update') renderAvatarPool(msg.data);
           else if (msg.type === 'dining_update') renderDiningPool(msg.data);
+          else if (msg.type === 'ai_status') renderAIStatus(msg.data);
+          else if (msg.type === 'ai_drafts') renderAIDrafts(msg.data);
+          else if (msg.type === 'ai_memory_update') renderAIMemoryMeta(msg.data);
+          else if (msg.type === 'ai_learning_update') renderAILearningState(msg.data);
           else if (msg.type === 'cursors_update' && msg.data) {
             if (typeof msg.data.nick_cursor === 'number') currentNickCursor = msg.data.nick_cursor;
             if (typeof msg.data.newbie_nick_cursor === 'number') currentNewbieNickCursor = msg.data.newbie_nick_cursor;
@@ -5753,7 +7546,7 @@
     // Restore last visited sidebar tab & Mindmap node folding states
     try {
       const lastTab = localStorage.getItem('autochat_active_tab');
-      if (lastTab && ['script', 'accounts', 'assets', 'dining', 'logs'].includes(lastTab)) {
+      if (lastTab && ['script', 'accounts', 'assets', 'dining', 'ai', 'logs'].includes(lastTab)) {
         switchSidebarTab(lastTab);
       }
     } catch (e) {}

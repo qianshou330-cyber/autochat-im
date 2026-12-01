@@ -93,68 +93,134 @@ type Config struct {
 	AutoCheckUpdate        bool         `json:"auto_check_update"`
 	SyncServerURL          string       `json:"sync_server_url,omitempty"`
 	SyncToken              string       `json:"sync_token,omitempty"`
+
+	// Standalone Manual-Start AI Red-Dot Customer Service Auto-Reply (v1.5.0)
+	AIReplyMode              string  `json:"ai_reply_mode"`               // "draft" (default) or "auto"
+	AIReplyKeywords          string  `json:"ai_reply_keywords"`           // comma/newline separated OR keywords
+	AIReplyIgnoreKeywords    string  `json:"ai_reply_ignore_keywords"`    // optional blacklist keywords to skip
+	AIReplySensitiveKeywords string  `json:"ai_reply_sensitive_keywords"` // force human review in auto mode when customer mentions any of these
+	AIReplyPrivateOnly       bool    `json:"ai_reply_private_only"`       // monitor private chats (chatmode==1) only
+	AIReplyAlertOnMedia      bool    `json:"ai_reply_alert_on_media"`     // flag image/mixed/voice/video/file/redpacket for human review
+	AIReplyAutoOpenInDraft   bool    `json:"ai_reply_auto_open_in_draft"` // true: auto-open & pre-generate draft; false: preserve red dot until manual click
+	AIReplySplitSegments     bool    `json:"ai_reply_split_segments"`     // send segmented short lines with natural 1.5~3.5s pause
+	AIReplyPollSec           int     `json:"ai_reply_poll_sec"`           // unread scan interval in seconds (3~60, default 5)
+	AIReplyDebounceSec       int     `json:"ai_reply_debounce_sec"`       // burst wait before replying (2~30, default 6)
+	AIReplyHistoryCount      int     `json:"ai_reply_history_count"`      // recent messages to scrape per chat (5~40, default 20)
+	AIReplyCooldownSec       int     `json:"ai_reply_cooldown_sec"`       // per-contact auto-reply cooldown (5~600, default 30)
+	AIReplyMaxPerHour        int     `json:"ai_reply_max_per_hour"`       // hourly auto-send safety cap (1~300, default 60)
+	AIReplyMemorySyncURL     string  `json:"ai_reply_memory_sync_url"`    // Google Docs share/export URL or private Apps Script URL
+	AIReplyMemorySyncMin     int     `json:"ai_reply_memory_sync_min"`    // auto-refresh interval in minutes (0=manual, default 10)
+	AIReplyMemoryUploadURL   string  `json:"ai_reply_memory_upload_url"`  // optional Google Apps Script doPost URL (blank = auto-reuse sync URL if Apps Script)
+	AIReplyLearnEnabled      bool    `json:"ai_reply_learn_enabled"`      // capture manual human replies and distill learning proposals
+	AIReplyLearnIntervalMin  int     `json:"ai_reply_learn_interval_min"` // hourly learning digest cadence in minutes (15~1440, default 60)
+	AIReplyExtraPrompt       string  `json:"ai_reply_extra_prompt"`       // optional user custom instructions appended to system prompt
+	AIReplyTemperature       float64 `json:"ai_reply_temperature"`        // model temperature (0.0~1.2, default 0.55)
+	AIReplyPrimaryPreset     string  `json:"ai_reply_primary_preset"`     // e.g. "gemini_free", "zhipu_free", "deepseek", ...
+	AIReplyPrimaryProto      string  `json:"ai_reply_primary_proto"`      // "gemini" or "openai"
+	AIReplyPrimaryURL        string  `json:"ai_reply_primary_url"`        // base API URL
+	AIReplyPrimaryModel      string  `json:"ai_reply_primary_model"`      // model identifier
+	AIReplyPrimaryKey        string  `json:"ai_reply_primary_key,omitempty"`
+	AIReplyFallbackEnabled   bool    `json:"ai_reply_fallback_enabled"`
+	AIReplyFallbackPreset    string  `json:"ai_reply_fallback_preset"`
+	AIReplyFallbackProto     string  `json:"ai_reply_fallback_proto"`
+	AIReplyFallbackURL       string  `json:"ai_reply_fallback_url"`
+	AIReplyFallbackModel     string  `json:"ai_reply_fallback_model"`
+	AIReplyFallbackKey       string  `json:"ai_reply_fallback_key,omitempty"`
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
 
+const DefaultAIReplySensitiveKeywords = "退本, 退款, 报警, 骗子, 反诈, 投诉, 银行卡, 冻结, 公安, 派出所, 律师"
+
 func DefaultConfig() Config {
 	defaultText := "👤 推荐人：鱼\n👤 新伙伴：杜"
 	return Config{
-		URL:                    "https://web.jasyqm.com/home",
-		AccountsText:           "",
-		TargetMode:             "group_id",
-		GroupID:                "",
-		TargetChat:             "我的收藏",
-		MessageText:            defaultText,
-		AutoReplaceReferrer:    true,
-		AutoRandomAmount:       true,
-		AmountTiers:            DefaultAmountTiers(),
-		AutoChangeAvatar:       true,
-		AutoAvatarProb:         30,
-		AvatarKeyword:          "头像",
-		AvatarFetchCount:       20,
-		AvatarCursor:           0,
-		AvatarCollectPage:      0,
-		UsedAvatarHashes:       []string{},
-		DiningKeyword:          DefaultDiningKeyword,
-		DiningFetchCount:       20,
-		DiningTargetGroupID:    "",
-		DiningSendCount:        1,
-		DiningCaption:          "",
-		DiningTrimBottom:       true,
-		DiningCursor:           0,
-		DiningCollectPage:      0,
-		UsedDiningHashes:       []string{},
-		AutoChangeNick:         true,
-		NickPoolText:           "",
-		NickCursor:             0,
-		AutoReplaceNewbie:      true,
-		NewbieNickPoolText:     "",
-		NewbieNickCursor:       0,
-		SplitByLine:            false,
-		Messages:               []string{defaultText},
-		SendMode:               "once",
-		IntervalMin:            2,
-		IntervalMax:            4,
-		MaxCount:               0,
-		AccountSwitchDelayMin:  180,
-		AccountSwitchDelayMax:  600,
-		AccountSwitchDelay:     180,
-		LoopAccounts:           true,
-		SkipOnError:            true,
-		SkipFailedInNextRounds: false,
-		StartAccountIndex:      1,
-		BrowserRecycleEvery:    15,
-		AutoSaveConfig:         true,
-		ForceRelogin:           false,
-		RememberLogin:          true,
-		AutoStart:              false,
-		BrowserPath:            "",
-		KeepBrowser:            true,
-		UpdateURL:              DefaultUpdateURL,
-		AutoCheckUpdate:        true,
-		SyncServerURL:          "",
-		SyncToken:              "",
+		URL:                      "https://web.jasyqm.com/home",
+		AccountsText:             "",
+		TargetMode:               "group_id",
+		GroupID:                  "",
+		TargetChat:               "我的收藏",
+		MessageText:              defaultText,
+		AutoReplaceReferrer:      true,
+		AutoRandomAmount:         true,
+		AmountTiers:              DefaultAmountTiers(),
+		AutoChangeAvatar:         true,
+		AutoAvatarProb:           30,
+		AvatarKeyword:            "头像",
+		AvatarFetchCount:         20,
+		AvatarCursor:             0,
+		AvatarCollectPage:        0,
+		UsedAvatarHashes:         []string{},
+		DiningKeyword:            DefaultDiningKeyword,
+		DiningFetchCount:         20,
+		DiningTargetGroupID:      "",
+		DiningSendCount:          1,
+		DiningCaption:            "",
+		DiningTrimBottom:         true,
+		DiningCursor:             0,
+		DiningCollectPage:        0,
+		UsedDiningHashes:         []string{},
+		AutoChangeNick:           true,
+		NickPoolText:             "",
+		NickCursor:               0,
+		AutoReplaceNewbie:        true,
+		NewbieNickPoolText:       "",
+		NewbieNickCursor:         0,
+		SplitByLine:              false,
+		Messages:                 []string{defaultText},
+		SendMode:                 "once",
+		IntervalMin:              2,
+		IntervalMax:              4,
+		MaxCount:                 0,
+		AccountSwitchDelayMin:    180,
+		AccountSwitchDelayMax:    600,
+		AccountSwitchDelay:       180,
+		LoopAccounts:             true,
+		SkipOnError:              true,
+		SkipFailedInNextRounds:   false,
+		StartAccountIndex:        1,
+		BrowserRecycleEvery:      15,
+		AutoSaveConfig:           true,
+		ForceRelogin:             false,
+		RememberLogin:            true,
+		AutoStart:                false,
+		BrowserPath:              "",
+		KeepBrowser:              true,
+		UpdateURL:                DefaultUpdateURL,
+		AutoCheckUpdate:          true,
+		SyncServerURL:            "",
+		SyncToken:                "",
+		AIReplyMode:              "draft",
+		AIReplyKeywords:          "",
+		AIReplyIgnoreKeywords:    "",
+		AIReplySensitiveKeywords: DefaultAIReplySensitiveKeywords,
+		AIReplyPrivateOnly:       true,
+		AIReplyAlertOnMedia:      true,
+		AIReplyAutoOpenInDraft:   true,
+		AIReplySplitSegments:     true,
+		AIReplyPollSec:           5,
+		AIReplyDebounceSec:       6,
+		AIReplyHistoryCount:      20,
+		AIReplyCooldownSec:       30,
+		AIReplyMaxPerHour:        60,
+		AIReplyMemorySyncURL:     "",
+		AIReplyMemorySyncMin:     10,
+		AIReplyMemoryUploadURL:   "",
+		AIReplyLearnEnabled:      true,
+		AIReplyLearnIntervalMin:  60,
+		AIReplyExtraPrompt:       "",
+		AIReplyTemperature:       0.55,
+		AIReplyPrimaryPreset:     "gemini_free",
+		AIReplyPrimaryProto:      "gemini",
+		AIReplyPrimaryURL:        "https://generativelanguage.googleapis.com",
+		AIReplyPrimaryModel:      "gemini-flash-lite-latest",
+		AIReplyPrimaryKey:        "",
+		AIReplyFallbackEnabled:   false,
+		AIReplyFallbackPreset:    "zhipu_free",
+		AIReplyFallbackProto:     "openai",
+		AIReplyFallbackURL:       "https://open.bigmodel.cn/api/paas/v4",
+		AIReplyFallbackModel:     "glm-4-flash",
+		AIReplyFallbackKey:       "",
 	}
 }
 
@@ -315,6 +381,152 @@ func (c *Config) Normalize() {
 		c.MessageText = strings.Join(c.Messages, "\n")
 	}
 	c.Messages = c.BuildMessageList()
+
+	// Normalize AI Red-Dot Customer Service Auto-Reply settings
+	c.AIReplyMode = strings.TrimSpace(strings.ToLower(c.AIReplyMode))
+	if c.AIReplyMode != "draft" && c.AIReplyMode != "auto" {
+		c.AIReplyMode = "draft"
+	}
+	c.AIReplyKeywords = strings.TrimSpace(c.AIReplyKeywords)
+	c.AIReplyIgnoreKeywords = strings.TrimSpace(c.AIReplyIgnoreKeywords)
+	c.AIReplySensitiveKeywords = strings.TrimSpace(c.AIReplySensitiveKeywords)
+	if c.AIReplyPollSec < 3 {
+		c.AIReplyPollSec = 5
+	}
+	if c.AIReplyPollSec > 60 {
+		c.AIReplyPollSec = 60
+	}
+	if c.AIReplyDebounceSec < 2 {
+		c.AIReplyDebounceSec = 6
+	}
+	if c.AIReplyDebounceSec > 30 {
+		c.AIReplyDebounceSec = 30
+	}
+	if c.AIReplyHistoryCount < 5 {
+		c.AIReplyHistoryCount = 20
+	}
+	if c.AIReplyHistoryCount > 40 {
+		c.AIReplyHistoryCount = 40
+	}
+	if c.AIReplyCooldownSec < 5 {
+		c.AIReplyCooldownSec = 30
+	}
+	if c.AIReplyCooldownSec > 600 {
+		c.AIReplyCooldownSec = 600
+	}
+	if c.AIReplyMaxPerHour < 1 {
+		c.AIReplyMaxPerHour = 60
+	}
+	if c.AIReplyMaxPerHour > 300 {
+		c.AIReplyMaxPerHour = 300
+	}
+	c.AIReplyMemorySyncURL = strings.TrimSpace(c.AIReplyMemorySyncURL)
+	if c.AIReplyMemorySyncMin < 0 {
+		c.AIReplyMemorySyncMin = 0
+	}
+	if c.AIReplyMemorySyncMin > 1440 {
+		c.AIReplyMemorySyncMin = 1440
+	}
+	c.AIReplyMemoryUploadURL = strings.TrimSpace(c.AIReplyMemoryUploadURL)
+	if c.AIReplyLearnIntervalMin <= 0 {
+		c.AIReplyLearnIntervalMin = 60
+	}
+	if c.AIReplyLearnIntervalMin < 15 {
+		c.AIReplyLearnIntervalMin = 15
+	}
+	if c.AIReplyLearnIntervalMin > 1440 {
+		c.AIReplyLearnIntervalMin = 1440
+	}
+	c.AIReplyExtraPrompt = strings.TrimSpace(c.AIReplyExtraPrompt)
+	if c.AIReplyTemperature < 0 || c.AIReplyTemperature > 1.2 || math.IsNaN(c.AIReplyTemperature) {
+		c.AIReplyTemperature = 0.55
+	}
+	c.AIReplyPrimaryPreset = strings.TrimSpace(c.AIReplyPrimaryPreset)
+	if c.AIReplyPrimaryPreset == "" {
+		c.AIReplyPrimaryPreset = "gemini_free"
+	}
+	c.AIReplyPrimaryProto = strings.TrimSpace(strings.ToLower(c.AIReplyPrimaryProto))
+	if c.AIReplyPrimaryProto != "gemini" && c.AIReplyPrimaryProto != "openai" {
+		c.AIReplyPrimaryProto = "gemini"
+	}
+	c.AIReplyPrimaryURL = strings.TrimSpace(c.AIReplyPrimaryURL)
+	if c.AIReplyPrimaryURL == "" {
+		if c.AIReplyPrimaryProto == "gemini" {
+			c.AIReplyPrimaryURL = "https://generativelanguage.googleapis.com"
+		} else {
+			c.AIReplyPrimaryURL = "https://open.bigmodel.cn/api/paas/v4"
+		}
+	}
+	c.AIReplyPrimaryModel = strings.TrimSpace(c.AIReplyPrimaryModel)
+	if c.AIReplyPrimaryModel == "" {
+		if c.AIReplyPrimaryProto == "gemini" {
+			c.AIReplyPrimaryModel = "gemini-flash-lite-latest"
+		} else {
+			c.AIReplyPrimaryModel = "glm-4-flash"
+		}
+	}
+	c.AIReplyPrimaryKey = strings.TrimSpace(c.AIReplyPrimaryKey)
+
+	c.AIReplyFallbackPreset = strings.TrimSpace(c.AIReplyFallbackPreset)
+	if c.AIReplyFallbackPreset == "" {
+		c.AIReplyFallbackPreset = "zhipu_free"
+	}
+	c.AIReplyFallbackProto = strings.TrimSpace(strings.ToLower(c.AIReplyFallbackProto))
+	if c.AIReplyFallbackProto != "gemini" && c.AIReplyFallbackProto != "openai" {
+		c.AIReplyFallbackProto = "openai"
+	}
+	c.AIReplyFallbackURL = strings.TrimSpace(c.AIReplyFallbackURL)
+	if c.AIReplyFallbackURL == "" {
+		if c.AIReplyFallbackProto == "gemini" {
+			c.AIReplyFallbackURL = "https://generativelanguage.googleapis.com"
+		} else {
+			c.AIReplyFallbackURL = "https://open.bigmodel.cn/api/paas/v4"
+		}
+	}
+	c.AIReplyFallbackModel = strings.TrimSpace(c.AIReplyFallbackModel)
+	if c.AIReplyFallbackModel == "" {
+		if c.AIReplyFallbackProto == "gemini" {
+			c.AIReplyFallbackModel = "gemini-flash-lite-latest"
+		} else {
+			c.AIReplyFallbackModel = "glm-4-flash"
+		}
+	}
+	c.AIReplyFallbackKey = strings.TrimSpace(c.AIReplyFallbackKey)
+}
+
+// ParseKeywordList splits comma/Chinese-comma/semicolon/newline-separated keywords into clean deduplicated entries.
+func ParseKeywordList(raw string) []string {
+	replacer := strings.NewReplacer("，", "\n", ",", "\n", "、", "\n", ";", "\n", "；", "\n", "\r", "\n")
+	lines := strings.Split(replacer.Replace(raw), "\n")
+	seen := make(map[string]struct{}, len(lines))
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		k := strings.TrimSpace(l)
+		if k == "" {
+			continue
+		}
+		lk := strings.ToLower(k)
+		if _, ok := seen[lk]; ok {
+			continue
+		}
+		seen[lk] = struct{}{}
+		out = append(out, k)
+	}
+	return out
+}
+
+// MatchAnyKeyword checks whether text contains any keyword from list (case-insensitive OR match).
+func MatchAnyKeyword(text string, keywords []string) (string, bool) {
+	lt := strings.ToLower(strings.TrimSpace(text))
+	if lt == "" || len(keywords) == 0 {
+		return "", false
+	}
+	for _, kw := range keywords {
+		if kw != "" && strings.Contains(lt, strings.ToLower(kw)) {
+			return kw, true
+		}
+	}
+	return "", false
 }
 
 // PickAccountSwitchDelay picks a random switch wait duration in [minSec, maxSec].

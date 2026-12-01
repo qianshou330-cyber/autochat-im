@@ -69,9 +69,11 @@ func ExportSyncZip(w io.Writer, appDir string, cfg Config) error {
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 
-	// Strip sync_token from portable zip backups so access tokens aren't inadvertently archived.
+	// Strip sync_token and AI API keys from portable zip backups so secrets aren't inadvertently archived.
 	exportCfg := cfg
 	exportCfg.SyncToken = ""
+	exportCfg.AIReplyPrimaryKey = ""
+	exportCfg.AIReplyFallbackKey = ""
 	exportCfg.Normalize()
 
 	cfgBytes, err := json.MarshalIndent(exportCfg, "", "  ")
@@ -84,6 +86,17 @@ func ExportSyncZip(w io.Writer, appDir string, cfg Config) error {
 	}
 	if _, err := f.Write(cfgBytes); err != nil {
 		return err
+	}
+
+	// Include local memory archive, approved learned memory, proposals, and rolling contact notes if present
+	for _, extraName := range []string{memoryArchiveFileName, memoryLearnedFileName, contactNotesFileName, learningProposalsFileName} {
+		raw, rerr := os.ReadFile(filepath.Join(appDir, extraName))
+		if rerr != nil || len(raw) == 0 {
+			continue
+		}
+		if ef, cerr := zw.Create(extraName); cerr == nil {
+			_, _ = ef.Write(raw)
+		}
 	}
 
 	writeDirImages := func(srcDir, zipPrefix string) error {
@@ -122,8 +135,8 @@ func ExportSyncZip(w io.Writer, appDir string, cfg Config) error {
 	return zw.Close()
 }
 
-// ImportSyncData restores either a raw JSON config.json or a full backup .zip (config + avatars + dining_photos).
-// It strictly blocks ZipSlip path traversal and preserves local machine-specific SyncServerURL/SyncToken/BrowserPath when needed.
+// ImportSyncData restores either a raw JSON config.json or a full backup .zip (config + avatars + dining_photos + memory_archive).
+// It strictly blocks ZipSlip path traversal and preserves local machine-specific SyncServerURL/SyncToken/AI keys/BrowserPath when needed.
 func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncImportStats, error) {
 	var stats SyncImportStats
 	if len(raw) == 0 {
@@ -133,6 +146,22 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 	_ = EnsureAvatarsDir(appDir)
 	_ = EnsureDiningPhotosDir(appDir)
 
+	preserveLocalSecrets := func(target *Config) {
+		target.BrowserPath = sanitizeImportedBrowserPath(target.BrowserPath, currentCfg.BrowserPath)
+		if currentCfg.SyncServerURL != "" {
+			target.SyncServerURL = currentCfg.SyncServerURL
+		}
+		if currentCfg.SyncToken != "" {
+			target.SyncToken = currentCfg.SyncToken
+		}
+		if strings.TrimSpace(target.AIReplyPrimaryKey) == "" && currentCfg.AIReplyPrimaryKey != "" {
+			target.AIReplyPrimaryKey = currentCfg.AIReplyPrimaryKey
+		}
+		if strings.TrimSpace(target.AIReplyFallbackKey) == "" && currentCfg.AIReplyFallbackKey != "" {
+			target.AIReplyFallbackKey = currentCfg.AIReplyFallbackKey
+		}
+	}
+
 	trimmed := bytes.TrimSpace(raw)
 	// Case 1: Plain config.json upload
 	if len(trimmed) > 0 && trimmed[0] == '{' {
@@ -140,13 +169,7 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		if err := json.Unmarshal(trimmed, &merged); err != nil {
 			return currentCfg, stats, fmt.Errorf("解析 config.json 失败: %w", err)
 		}
-		merged.BrowserPath = sanitizeImportedBrowserPath(merged.BrowserPath, currentCfg.BrowserPath)
-		if currentCfg.SyncServerURL != "" {
-			merged.SyncServerURL = currentCfg.SyncServerURL
-		}
-		if currentCfg.SyncToken != "" {
-			merged.SyncToken = currentCfg.SyncToken
-		}
+		preserveLocalSecrets(&merged)
 		merged.Normalize()
 		stats.ConfigRestored = true
 		return merged, stats, nil
@@ -163,6 +186,7 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 
 	outCfg := currentCfg
 	var totalBytes int64
+	restoredExtra := false
 
 	// Build existing hash sets so identical images aren't rewritten unnecessarily
 	existingAvHashes := make(map[string]struct{})
@@ -188,7 +212,7 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		}
 		// Strip optional single top-level wrapper folder if user zipped a directory manually
 		parts := strings.Split(clean, "/")
-		if len(parts) >= 2 && parts[0] != "avatars" && parts[0] != "dining_photos" && (parts[1] == "config.json" || parts[1] == "avatars" || parts[1] == "dining_photos") {
+		if len(parts) >= 2 && parts[0] != "avatars" && parts[0] != "dining_photos" && (parts[1] == "config.json" || parts[1] == memoryArchiveFileName || parts[1] == memoryLearnedFileName || parts[1] == contactNotesFileName || parts[1] == learningProposalsFileName || parts[1] == "avatars" || parts[1] == "dining_photos") {
 			clean = strings.Join(parts[1:], "/")
 		}
 
@@ -211,16 +235,38 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 			if err := json.Unmarshal(data, &imported); err != nil {
 				return currentCfg, stats, fmt.Errorf("压缩包内 config.json 解析失败: %w", err)
 			}
-			imported.BrowserPath = sanitizeImportedBrowserPath(imported.BrowserPath, currentCfg.BrowserPath)
-			if currentCfg.SyncServerURL != "" {
-				imported.SyncServerURL = currentCfg.SyncServerURL
-			}
-			if currentCfg.SyncToken != "" {
-				imported.SyncToken = currentCfg.SyncToken
-			}
+			preserveLocalSecrets(&imported)
 			imported.Normalize()
 			outCfg = imported
 			stats.ConfigRestored = true
+			continue
+		}
+
+		if clean == memoryArchiveFileName {
+			if _, _, serr := SaveMemoryArchive(appDir, string(data), "backup_import", ""); serr == nil {
+				restoredExtra = true
+			}
+			continue
+		}
+
+		if clean == memoryLearnedFileName {
+			if err := atomicWritePrivateFile(LearnedMemoryPath(appDir), data); err == nil {
+				restoredExtra = true
+			}
+			continue
+		}
+
+		if clean == contactNotesFileName {
+			if err := atomicWritePrivateFile(ContactNotesPath(appDir), data); err == nil {
+				restoredExtra = true
+			}
+			continue
+		}
+
+		if clean == learningProposalsFileName {
+			if err := atomicWritePrivateFile(filepath.Join(appDir, learningProposalsFileName), data); err == nil {
+				restoredExtra = true
+			}
 			continue
 		}
 
@@ -260,8 +306,8 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		}
 	}
 
-	if !stats.ConfigRestored && stats.AvatarsAdded == 0 && stats.DiningAdded == 0 && stats.AvatarsSkipped == 0 && stats.DiningSkipped == 0 {
-		return currentCfg, stats, errors.New("压缩包内未找到 config.json、avatars/ 或 dining_photos/ 数据")
+	if !stats.ConfigRestored && !restoredExtra && stats.AvatarsAdded == 0 && stats.DiningAdded == 0 && stats.AvatarsSkipped == 0 && stats.DiningSkipped == 0 {
+		return currentCfg, stats, errors.New("压缩包内未找到 config.json、memory_archive.md、avatars/ 或 dining_photos/ 数据")
 	}
 	return outCfg, stats, nil
 }
@@ -270,6 +316,8 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 func BuildSyncManifest(appDir string, cfg Config) SyncManifest {
 	safeCfg := cfg
 	safeCfg.SyncToken = ""
+	safeCfg.AIReplyPrimaryKey = ""
+	safeCfg.AIReplyFallbackKey = ""
 	safeCfg.Normalize()
 
 	m := SyncManifest{

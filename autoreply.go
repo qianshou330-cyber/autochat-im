@@ -1,0 +1,1682 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/chromedp/chromedp"
+)
+
+const (
+	autoReplySeenFileName   = "autoreply_seen.json"
+	autoReplyDraftsFileName = "autoreply_drafts.json"
+	maxPersistedSeenKeys    = 500
+	maxPersistedDrafts      = 80
+)
+
+// UnreadChatItem represents one chat entry extracted from Tio-IM's Vue $store.state.Ws.chatList (or DOM fallback).
+type UnreadChatItem struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ChatMode     int    `json:"chatmode"` // 1=private, 2=group
+	NotReadCount int    `json:"notreadcount"`
+	MsgFreeFlag  int    `json:"msgfreeflag"`
+	LastMsgID    string `json:"lastmsgid"`
+	LastMsgUID   string `json:"lastmsguid"`
+	MsgResume    string `json:"msgresume"`
+}
+
+// ReplyDraftItem represents one detected unread customer message or generated reply draft persisted in the queue.
+type ReplyDraftItem struct {
+	ID                 string               `json:"id"`
+	ChatID             string               `json:"chat_id"`
+	ContactName        string               `json:"contact_name"`
+	MatchedKeyword     string               `json:"matched_keyword"`
+	MatchedProfile     string               `json:"matched_profile"`
+	Status             string               `json:"status"` // unread_pending | needs_review | needs_human | sending | sent | dismissed | error
+	UnreadCount        int                  `json:"unread_count"`
+	LastMsgID          string               `json:"last_msg_id"`
+	LatestCustomerText string               `json:"latest_customer_text"`
+	ContextMessages    []ChatMessageContext `json:"context_messages,omitempty"`
+	IntentSummary      string               `json:"intent_summary"`
+	Segments           []string             `json:"segments"`
+	Reason             string               `json:"reason"`
+	MediaAlert         bool                 `json:"media_alert"`
+	MediaTypes         []string             `json:"media_types,omitempty"`
+	RiskAlert          bool                 `json:"risk_alert"`
+	RiskKeyword        string               `json:"risk_keyword,omitempty"`
+	UsedChannel        string               `json:"used_channel,omitempty"`
+	UsedModel          string               `json:"used_model,omitempty"`
+	LatencyMs          int64                `json:"latency_ms,omitempty"`
+	FallbackNote       string               `json:"fallback_note,omitempty"`
+	ErrorMsg           string               `json:"error_msg,omitempty"`
+	IsDryRun           bool                 `json:"is_dry_run,omitempty"`
+	CreatedAt          string               `json:"created_at"`
+	UpdatedAt          string               `json:"updated_at"`
+	SentAt             string               `json:"sent_at,omitempty"`
+}
+
+// AutoReplyStatus describes the current runtime state & counters of the standalone AI Red-Dot watcher.
+type AutoReplyStatus struct {
+	Running         bool   `json:"running"`
+	Mode            string `json:"mode"` // "draft" or "auto"
+	StateText       string `json:"state_text"`
+	LastScanAt      string `json:"last_scan_at"`
+	TotalChatsSeen  int    `json:"total_chats_seen"`
+	DetectedCount   int    `json:"detected_count"`
+	PendingReview   int    `json:"pending_review"`
+	NeedsHumanCount int    `json:"needs_human_count"`
+	SentCount       int    `json:"sent_count"`
+	SentThisHour    int    `json:"sent_this_hour"`
+	LastError       string `json:"last_error,omitempty"`
+}
+
+// AutoReplySnapshot is returned by GET /api/ai/state and embedded in /api/state.
+type AutoReplySnapshot struct {
+	Status   AutoReplyStatus    `json:"status"`
+	Drafts   []ReplyDraftItem   `json:"drafts"`
+	Memory   MemoryMeta         `json:"memory"`
+	Learning LearningSnapshot   `json:"learning"`
+	Presets  []AIProviderPreset `json:"presets"`
+}
+
+type debounceEntry struct {
+	LastMsgID   string
+	FirstSeen   time.Time
+	LastChanged time.Time
+}
+
+// AutoReplyService manages the standalone manual-start AI red-dot watcher and persistent draft queue.
+type AutoReplyService struct {
+	bot      *Bot
+	appDir   string
+	Learning *LearningService
+
+	mu   sync.Mutex
+	opMu sync.Mutex // serializes Chrome DOM/Vue actions (scan, open, send)
+
+	running          bool
+	runCancel        context.CancelFunc
+	runDone          chan struct{}
+	status           AutoReplyStatus
+	drafts           []ReplyDraftItem
+	seen             map[string]int64
+	aiSentMids       map[string]int64
+	knownSelfMid     map[string]string
+	baselineCaptured bool
+	debounce         map[string]*debounceEntry
+	cooldown         map[string]time.Time
+	sentTimes        []time.Time
+	lastMemAt        time.Time
+}
+
+func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
+	svc := &AutoReplyService{
+		bot:          bot,
+		appDir:       appDir,
+		Learning:     NewLearningService(bot, appDir),
+		status:       AutoReplyStatus{Mode: "draft", StateText: "未启动（需人工点击启动监听）"},
+		drafts:       []ReplyDraftItem{},
+		seen:         make(map[string]int64),
+		aiSentMids:   make(map[string]int64),
+		knownSelfMid: make(map[string]string),
+		debounce:     make(map[string]*debounceEntry),
+		cooldown:     make(map[string]time.Time),
+	}
+	svc.loadPersistedState()
+	svc.recomputeCountersLocked()
+	return svc
+}
+
+func (s *AutoReplyService) seenPath() string {
+	return filepath.Join(s.appDir, autoReplySeenFileName)
+}
+
+func (s *AutoReplyService) draftsPath() string {
+	return filepath.Join(s.appDir, autoReplyDraftsFileName)
+}
+
+func (s *AutoReplyService) loadPersistedState() {
+	if raw, err := os.ReadFile(s.seenPath()); err == nil {
+		m := make(map[string]int64)
+		if json.Unmarshal(raw, &m) == nil {
+			s.seen = m
+		}
+	}
+	if raw, err := os.ReadFile(s.draftsPath()); err == nil {
+		var list []ReplyDraftItem
+		if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
+			for i := range list {
+				if list[i].Status == "sending" {
+					list[i].Status = "needs_review"
+				}
+			}
+			s.drafts = list
+		}
+	}
+}
+
+func (s *AutoReplyService) persistSeenLocked() {
+	if len(s.seen) > maxPersistedSeenKeys {
+		type kv struct {
+			k string
+			t int64
+		}
+		arr := make([]kv, 0, len(s.seen))
+		for k, t := range s.seen {
+			arr = append(arr, kv{k: k, t: t})
+		}
+		sort.Slice(arr, func(i, j int) bool { return arr[i].t > arr[j].t })
+		kept := make(map[string]int64, maxPersistedSeenKeys)
+		for i := 0; i < maxPersistedSeenKeys && i < len(arr); i++ {
+			kept[arr[i].k] = arr[i].t
+		}
+		s.seen = kept
+	}
+	if b, err := json.MarshalIndent(s.seen, "", "  "); err == nil {
+		_ = atomicWritePrivateFile(s.seenPath(), b)
+	}
+}
+
+func (s *AutoReplyService) persistDraftsLocked() {
+	if len(s.drafts) > maxPersistedDrafts {
+		// Always keep all active pending items first, then most recent historical ones
+		pending := make([]ReplyDraftItem, 0, len(s.drafts))
+		done := make([]ReplyDraftItem, 0, len(s.drafts))
+		for _, d := range s.drafts {
+			if isActiveDraftStatus(d.Status) {
+				pending = append(pending, d)
+			} else {
+				done = append(done, d)
+			}
+		}
+		room := maxPersistedDrafts - len(pending)
+		if room < 0 {
+			room = 0
+		}
+		if len(done) > room {
+			done = done[:room]
+		}
+		s.drafts = append(pending, done...)
+	}
+	if b, err := json.MarshalIndent(s.drafts, "", "  "); err == nil {
+		_ = atomicWritePrivateFile(s.draftsPath(), b)
+	}
+}
+
+func isActiveDraftStatus(st string) bool {
+	return st == "unread_pending" || st == "needs_review" || st == "needs_human" || st == "sending" || st == "error"
+}
+
+func (s *AutoReplyService) recomputeCountersLocked() {
+	pending := 0
+	human := 0
+	for _, d := range s.drafts {
+		if d.Status == "needs_human" {
+			human++
+			pending++
+		} else if d.Status == "needs_review" || d.Status == "unread_pending" || d.Status == "error" {
+			pending++
+		}
+	}
+	cutoff := time.Now().Add(-1 * time.Hour)
+	kept := s.sentTimes[:0]
+	for _, ts := range s.sentTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	s.sentTimes = kept
+	s.status.PendingReview = pending
+	s.status.NeedsHumanCount = human
+	s.status.SentThisHour = len(s.sentTimes)
+}
+
+func (s *AutoReplyService) IsRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+func (s *AutoReplyService) Snapshot() AutoReplySnapshot {
+	_, memMeta := LoadMemoryArchive(s.appDir)
+	var learnSnap LearningSnapshot
+	if s.Learning != nil {
+		learnSnap = s.Learning.Snapshot()
+	}
+	s.mu.Lock()
+	s.recomputeCountersLocked()
+	st := s.status
+	draftsCopy := make([]ReplyDraftItem, len(s.drafts))
+	copy(draftsCopy, s.drafts)
+	s.mu.Unlock()
+	return AutoReplySnapshot{
+		Status:   st,
+		Drafts:   draftsCopy,
+		Memory:   memMeta,
+		Learning: learnSnap,
+		Presets:  AIProviderPresets(),
+	}
+}
+
+func (s *AutoReplyService) broadcastUpdate() {
+	snap := s.Snapshot()
+	s.bot.broadcast("ai_status", snap.Status)
+	s.bot.broadcast("ai_drafts", snap.Drafts)
+}
+
+func (s *AutoReplyService) currentConfig(fallback Config) Config {
+	s.bot.mu.Lock()
+	fn := s.bot.onConfigReload
+	s.bot.mu.Unlock()
+	if fn != nil {
+		c := fn()
+		c.Normalize()
+		return c
+	}
+	fallback.Normalize()
+	return fallback
+}
+
+func (s *AutoReplyService) seenKey(chatID, lastMsgID string) string {
+	return strings.TrimSpace(chatID) + ":" + strings.TrimSpace(lastMsgID)
+}
+
+// Start manually activates the standalone AI red-dot monitor loop.
+func (s *AutoReplyService) Start(cfg Config) error {
+	cfg.Normalize()
+	if len(ParseKeywordList(cfg.AIReplyKeywords)) == 0 {
+		return errors.New("请先在「AI 客服」填写至少一个监控关键词（例如：关键词A, 关键词B，支持逗号或换行分隔）")
+	}
+	if strings.TrimSpace(cfg.AIReplyPrimaryKey) == "" && (!cfg.AIReplyFallbackEnabled || strings.TrimSpace(cfg.AIReplyFallbackKey) == "") {
+		return errors.New("请先在「④ AI 大模型引擎」填写主通道 API Key（如 Gemini 或智谱免费 Key）")
+	}
+
+	// Mutual exclusion: never contend with batch account switching on the same Chrome browser
+	s.bot.mu.Lock()
+	batchState := s.bot.status.State
+	s.bot.mu.Unlock()
+	if batchState == "running" || batchState == "waiting_verify" || batchState == "paused" || batchState == "stopping" {
+		return errors.New("当前正在执行批量切号任务，请先点击底部「停止」后再启动「AI 客服」红点监听")
+	}
+
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		return errors.New("AI 红点客服监听已在运行中")
+	}
+	runCtx, runCancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	s.running = true
+	s.runCancel = runCancel
+	s.runDone = runDone
+	s.debounce = make(map[string]*debounceEntry)
+	modeLabel := "草稿审核模式"
+	if cfg.AIReplyMode == "auto" {
+		modeLabel = "全自动分段回复模式"
+	}
+	s.status.Running = true
+	s.status.Mode = cfg.AIReplyMode
+	s.status.StateText = "监听中（" + modeLabel + "）"
+	s.status.LastError = ""
+	s.mu.Unlock()
+
+	s.bot.Log("ok", "🤖 已手动启动「AI 红点客服」监听（%s，关键词：%s）", modeLabel, strings.Join(ParseKeywordList(cfg.AIReplyKeywords), " / "))
+	s.broadcastUpdate()
+
+	go s.runPollLoop(runCtx, runDone, cfg)
+	return nil
+}
+
+// Stop gracefully terminates the AI red-dot monitor loop.
+func (s *AutoReplyService) Stop() {
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		return
+	}
+	cancel := s.runCancel
+	done := s.runDone
+	s.running = false
+	s.runCancel = nil
+	s.status.Running = false
+	s.status.StateText = "已停止监听（待人工启动）"
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
+	s.bot.Log("warn", "🤖 「AI 红点客服」监听已停止")
+	s.broadcastUpdate()
+}
+
+func (s *AutoReplyService) runPollLoop(runCtx context.Context, runDone chan struct{}, initialCfg Config) {
+	defer close(runDone)
+
+	// Optional initial remote memory sync if URL configured and local archive is empty
+	if strings.TrimSpace(initialCfg.AIReplyMemorySyncURL) != "" {
+		if text, _ := LoadMemoryArchive(s.appDir); text == "" {
+			if meta, _, err := SyncMemoryFromURL(runCtx, s.appDir, initialCfg.AIReplyMemorySyncURL); err == nil {
+				s.bot.Log("ok", "📘 已自动从云端同步记忆档案（%d 字）", meta.CharCount)
+				s.bot.broadcast("ai_memory_update", meta)
+			} else {
+				s.bot.Log("warn", "📘 启动时拉取云端记忆档案失败: %v", err)
+			}
+		}
+		s.mu.Lock()
+		s.lastMemAt = time.Now()
+		s.mu.Unlock()
+	}
+
+	for {
+		if runCtx.Err() != nil {
+			return
+		}
+		cfg := s.currentConfig(initialCfg)
+
+		// Periodic remote memory archive hot refresh
+		if strings.TrimSpace(cfg.AIReplyMemorySyncURL) != "" && cfg.AIReplyMemorySyncMin > 0 {
+			s.mu.Lock()
+			due := time.Since(s.lastMemAt) >= time.Duration(cfg.AIReplyMemorySyncMin)*time.Minute
+			if due {
+				s.lastMemAt = time.Now()
+			}
+			s.mu.Unlock()
+			if due {
+				if meta, changed, err := SyncMemoryFromURL(runCtx, s.appDir, cfg.AIReplyMemorySyncURL); err == nil {
+					if changed {
+						s.bot.Log("ok", "📘 定时热同步记忆档案成功（内容已更新，共 %d 字）", meta.CharCount)
+					}
+					s.bot.broadcast("ai_memory_update", meta)
+				} else if runCtx.Err() == nil {
+					s.bot.Log("warn", "📘 定时同步记忆档案异常（继续沿用本地缓存）: %v", err)
+				}
+			}
+		}
+
+		// Check if batch bot somehow started
+		s.bot.mu.Lock()
+		batchState := s.bot.status.State
+		s.bot.mu.Unlock()
+		if batchState == "running" || batchState == "waiting_verify" {
+			s.bot.Log("warn", "检测到批量切号任务正在运行，自动暂停 AI 红点监听")
+			go s.Stop()
+			return
+		}
+
+		if err := s.runScanCycle(runCtx, cfg, false); err != nil && runCtx.Err() == nil {
+			s.mu.Lock()
+			s.status.LastError = err.Error()
+			s.mu.Unlock()
+			s.broadcastUpdate()
+		}
+
+		pollSec := cfg.AIReplyPollSec
+		if pollSec < 3 {
+			pollSec = 5
+		}
+		if !sleepCtx(runCtx, time.Duration(pollSec)*time.Second) {
+			return
+		}
+	}
+}
+
+// ScanNow runs one immediate scan cycle (bypasses burst debounce wait for instant responsiveness).
+func (s *AutoReplyService) ScanNow(ctx context.Context, cfg Config) (AutoReplySnapshot, error) {
+	cfg.Normalize()
+	if len(ParseKeywordList(cfg.AIReplyKeywords)) == 0 {
+		return s.Snapshot(), errors.New("请先填写至少一个监控关键词")
+	}
+	err := s.runScanCycle(ctx, cfg, true)
+	return s.Snapshot(), err
+}
+
+func (s *AutoReplyService) ensureLoggedInBrowser(ctx context.Context, cfg Config) (context.Context, error) {
+	browserCtx, _, err := s.bot.ensureBrowser(cfg, false)
+	if err != nil {
+		return nil, err
+	}
+	checkCtx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
+	defer cancel()
+	home, _ := chromedp.Run(checkCtx, chromedp.Evaluate[bool](`!!(document.querySelector('#tioim-chat-list') || document.querySelector('.navbar'))`))
+	if !home {
+		return nil, errors.New("左侧浏览器尚未登录目标 IM 账号，请先在左屏完成登录")
+	}
+	return browserCtx, nil
+}
+
+type chatListScanResult struct {
+	CurrUID string           `json:"curruid"`
+	ChatOn  string           `json:"chat_on"`
+	Total   int              `json:"total"`
+	Source  string           `json:"source"`
+	Items   []UnreadChatItem `json:"items"`
+}
+
+func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, error) {
+	ctx, cancel := context.WithTimeout(browserCtx, 6*time.Second)
+	defer cancel()
+	const js = `(() => {
+		const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+		const store = appVue && appVue.$store;
+		const findComp = (vm, pred, d = 0) => {
+			if (!vm || d > 10) return null;
+			if (pred(vm)) return vm;
+			const ch = vm.$children || [];
+			for (let i = 0; i < ch.length; i++) {
+				const f = findComp(ch[i], pred, d + 1);
+				if (f) return f;
+			}
+			return null;
+		};
+		let chatList = store && store.state && store.state.Ws && Array.isArray(store.state.Ws.chatList)
+			? store.state.Ws.chatList : null;
+		if (!chatList && appVue) {
+			const clComp = findComp(appVue, vm => Array.isArray(vm.chatList));
+			if (clComp) chatList = clComp.chatList;
+		}
+		const currUid = String(
+			(store && store.state && store.state.User && (store.state.User.currUid || (store.state.User.currUser && store.state.User.currUser.id)))
+			|| ''
+		);
+		const chatOn = String((store && store.state && store.state.Ws && store.state.Ws.chatOn) || '');
+
+		if (Array.isArray(chatList) && chatList.length > 0) {
+			return {
+				curruid: currUid,
+				chat_on: chatOn,
+				total: chatList.length,
+				source: 'vuex',
+				items: chatList.map(c => ({
+					id: String(c.id || c.chatlinkid || ''),
+					name: String(c.name || ''),
+					chatmode: Number(c.chatmode || 1),
+					notreadcount: Number(c.notreadcount || 0),
+					msgfreeflag: Number(c.msgfreeflag || 2),
+					lastmsgid: String(c.lastmsgid || ''),
+					lastmsguid: String(c.lastmsguid || ''),
+					msgresume: String(c.msgresume || '')
+				}))
+			};
+		}
+
+		// DOM fallback for non-Vue or mock pages
+		const cols = Array.from(document.querySelectorAll('#tioim-chat-list .chat-col'));
+		const items = cols.map((col, idx) => {
+			const nameEl = col.querySelector('.chat-name');
+			const name = nameEl ? (nameEl.innerText || nameEl.textContent || '').trim() : '';
+			const badgeEl = col.querySelector('.chat-notread, .msgfreeNotread, .el-badge__content');
+			let unread = 0;
+			if (badgeEl) {
+				const raw = (badgeEl.innerText || badgeEl.textContent || '').replace(/[^0-9]/g, '');
+				unread = raw ? parseInt(raw, 10) : 1;
+			}
+			const resumeEl = col.querySelector('.chat-last-bot, .chat-last-msg');
+			const resume = resumeEl ? (resumeEl.innerText || resumeEl.textContent || '').trim() : '';
+			return {
+				id: String(col.dataset.chatId || col.dataset.id || ('dom_' + idx + '_' + name)),
+				name: name,
+				chatmode: Number(col.dataset.chatmode || 1),
+				notreadcount: unread,
+				msgfreeflag: 2,
+				lastmsgid: String(col.dataset.lastmsgid || (resume + '_' + unread)),
+				lastmsguid: String(col.dataset.lastmsguid || ''),
+				msgresume: resume
+			};
+		});
+		return { curruid: currUid, chat_on: chatOn, total: items.length, source: 'dom', items };
+	})()`
+	return chromedp.Run(ctx, chromedp.Evaluate[chatListScanResult](js))
+}
+
+func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactName string) (string, error) {
+	js := fmt.Sprintf(`((chatID, contactName) => {
+		const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+		const findComp = (vm, pred, d = 0) => {
+			if (!vm || d > 10) return null;
+			if (pred(vm)) return vm;
+			const ch = vm.$children || [];
+			for (let i = 0; i < ch.length; i++) {
+				const f = findComp(ch[i], pred, d + 1);
+				if (f) return f;
+			}
+			return null;
+		};
+		const clComp = findComp(appVue, vm => Array.isArray(vm.chatList) && typeof vm.chatColClick === 'function');
+		if (clComp) {
+			let item = null;
+			if (chatID) item = clComp.chatList.find(c => String(c.id || c.chatlinkid || '') === chatID);
+			if (!item && contactName) item = clComp.chatList.find(c => String(c.name || '') === contactName);
+			if (item) {
+				clComp.chatColClick(item);
+				return String(item.name || contactName || chatID);
+			}
+		}
+		// DOM fallback
+		const cols = Array.from(document.querySelectorAll('#tioim-chat-list .chat-col'));
+		for (const col of cols) {
+			const id = String(col.dataset.chatId || col.dataset.id || '');
+			const nEl = col.querySelector('.chat-name');
+			const n = nEl ? (nEl.innerText || nEl.textContent || '').trim() : '';
+			if ((chatID && id === chatID) || (contactName && n === contactName)) {
+				col.click();
+				return n || contactName;
+			}
+		}
+		return '';
+	})(%q, %q)`, chatID, contactName)
+
+	ctx, cancel := context.WithTimeout(browserCtx, 6*time.Second)
+	opened, err := chromedp.Run(ctx, chromedp.Evaluate[string](js))
+	cancel()
+	if err != nil {
+		return "", err
+	}
+	if opened == "" {
+		return "", fmt.Errorf("未在会话列表中找到客户「%s」", contactName)
+	}
+	// Wait briefly for #chat-editor and message list to populate
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+		c2, cancel2 := context.WithTimeout(browserCtx, 3*time.Second)
+		ready, _ := chromedp.Run(c2, chromedp.Evaluate[bool](fmt.Sprintf(`((wantId) => {
+			const ed = document.querySelector('#chat-editor');
+			if (!ed || ed.offsetParent === null) return false;
+			const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+			const ws = appVue && appVue.$store && appVue.$store.state && appVue.$store.state.Ws;
+			if (ws && wantId && String(ws.chatOn || '') && String(ws.chatOn) !== wantId) return false;
+			const hasMsgs = (ws && Array.isArray(ws.MessageList) && ws.MessageList.length > 0)
+				|| document.querySelectorAll('#msgcontainer li.msg-col').length > 0;
+			return hasMsgs;
+		})(%q)`, chatID)))
+		cancel2()
+		if ready {
+			break
+		}
+		if !sleepCtx(runCtx, 250*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
+	_ = sleepCtx(runCtx, 350*time.Millisecond)
+	return opened, nil
+}
+
+type scrapedActiveChat struct {
+	ChatID      string               `json:"chat_id"`
+	ContactName string               `json:"contact_name"`
+	CurrUID     string               `json:"curruid"`
+	Messages    []ChatMessageContext `json:"messages"`
+}
+
+func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedActiveChat, error) {
+	if limit < 5 {
+		limit = 20
+	}
+	ctx, cancel := context.WithTimeout(browserCtx, 6*time.Second)
+	defer cancel()
+	js := fmt.Sprintf(`((limit) => {
+		const stripHtml = (raw) => {
+			if (!raw) return '';
+			const div = document.createElement('div');
+			div.innerHTML = String(raw).replace(/<br\s*\/?>/gi, '\n');
+			return (div.textContent || div.innerText || '').trim();
+		};
+		const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+		const store = appVue && appVue.$store;
+		const ws = store && store.state && store.state.Ws;
+		const currUid = String((store && store.state && store.state.User && (store.state.User.currUid || (store.state.User.currUser && store.state.User.currUser.id))) || '');
+		let chatId = String((ws && ws.chatOn) || '');
+		let contactName = String((ws && ws.chatInfo && ws.chatInfo.name) || '');
+		if (!contactName) {
+			const activeEl = document.querySelector('#tioim-chat-list .chat-col.active .chat-name')
+				|| document.querySelector('.chat-top .chat-name, .msg-top .chat-name, .chat-header .name');
+			if (activeEl) contactName = (activeEl.innerText || activeEl.textContent || '').trim();
+		}
+		if (!chatId) {
+			const actCol = document.querySelector('#tioim-chat-list .chat-col.active');
+			if (actCol) chatId = String(actCol.dataset.chatId || actCol.dataset.id || ('dom_' + contactName));
+		}
+
+		const formatContent = (ct, cRaw, htmlRaw) => {
+			const c = String(cRaw || '');
+			const h = stripHtml(htmlRaw || '');
+			switch (Number(ct || 1)) {
+				case 1: return stripHtml(c || htmlRaw);
+				case 4: return '[语音消息]';
+				case 5: return '[视频消息]';
+				case 6: return '[图片消息]';
+				case 8: return h ? ('[图文消息] ' + h) : '[图文消息]';
+				case 9: return '[文件消息]';
+				case 12: return '[红包消息]';
+				default: return stripHtml(h || c) || ('[类型' + ct + '消息]');
+			}
+		};
+
+		let list = ws && Array.isArray(ws.MessageList) ? ws.MessageList : null;
+		if (!list && appVue) {
+			const findComp = (vm, d = 0) => {
+				if (!vm || d > 10) return null;
+				if (Array.isArray(vm.MessageList)) return vm;
+				for (const ch of (vm.$children || [])) {
+					const f = findComp(ch, d + 1);
+					if (f) return f;
+				}
+				return null;
+			};
+			const mc = findComp(appVue);
+			if (mc) list = mc.MessageList;
+		}
+
+		const out = [];
+		if (Array.isArray(list) && list.length > 0) {
+			const visible = list.filter(m => m && !m.delwhere && m.singleshow !== false);
+			const slice = visible.slice(-limit);
+			for (const m of slice) {
+				const ct = Number(m.ct || 1);
+				let role = 'system';
+				if (Number(m.type) === 1 || (currUid && String(m.uid || '') === currUid)) role = 'self';
+				else if (Number(m.type) === 2) role = 'customer';
+				const text = formatContent(ct, m.c, m.html);
+				if (!text) continue;
+				out.push({
+					mid: String(m.mid || ''),
+					role,
+					sender: String(m.remarkname || m.nick || m.name || ''),
+					content_type: ct,
+					text,
+					time: String(m.t || '')
+				});
+			}
+			return { chat_id: chatId, contact_name: contactName, curruid: currUid, messages: out };
+		}
+
+		// DOM fallback
+		const nodes = Array.from(document.querySelectorAll('#msgcontainer li.msg-col')).slice(-limit);
+		for (const li of nodes) {
+			let role = 'system';
+			if (li.classList.contains('msg-right-col')) role = 'self';
+			else if (li.classList.contains('msg-left-col')) role = 'customer';
+			const ct = Number(li.dataset.ct || 1);
+			const bodyEl = li.querySelector('.msg-bot') || li;
+			const timeEl = li.querySelector('.msg-time');
+			const txt = formatContent(ct, bodyEl.innerText || bodyEl.textContent || '', '');
+			if (!txt) continue;
+			out.push({
+				mid: String(li.getAttribute('mid') || ''),
+				role,
+				sender: '',
+				content_type: ct,
+				text: txt,
+				time: timeEl ? (timeEl.innerText || '').trim() : ''
+			});
+		}
+		return { chat_id: chatId, contact_name: contactName, curruid: currUid, messages: out };
+	})(%d)`, limit)
+	return chromedp.Run(ctx, chromedp.Evaluate[scrapedActiveChat](js))
+}
+
+func isNonTextMediaCT(ct int) (string, bool) {
+	switch ct {
+	case 4:
+		return "语音", true
+	case 5:
+		return "视频", true
+	case 6:
+		return "图片", true
+	case 8:
+		return "图文", true
+	case 9:
+		return "文件", true
+	case 12:
+		return "红包", true
+	default:
+		return "", false
+	}
+}
+
+func extractLatestCustomerBurst(msgs []ChatMessageContext) ([]ChatMessageContext, string, []string) {
+	lastSelfIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "self" {
+			lastSelfIdx = i
+			break
+		}
+	}
+	burst := make([]ChatMessageContext, 0, 6)
+	for i := lastSelfIdx + 1; i < len(msgs); i++ {
+		if msgs[i].Role == "customer" {
+			burst = append(burst, msgs[i])
+		}
+	}
+	if len(burst) == 0 {
+		// Fallback for dry-run on chats where latest message was self (e.g. Favorites)
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role != "system" {
+				burst = append(burst, msgs[i])
+				break
+			}
+		}
+	}
+	textParts := make([]string, 0, len(burst))
+	mediaSet := make(map[string]struct{})
+	mediaTypes := make([]string, 0)
+	for _, m := range burst {
+		if label, isMedia := isNonTextMediaCT(m.ContentType); isMedia {
+			if _, ok := mediaSet[label]; !ok {
+				mediaSet[label] = struct{}{}
+				mediaTypes = append(mediaTypes, label)
+			}
+		}
+		if t := strings.TrimSpace(m.Text); t != "" {
+			textParts = append(textParts, t)
+		}
+	}
+	return burst, strings.Join(textParts, "\n"), mediaTypes
+}
+
+func (s *AutoReplyService) upsertDraftLocked(item ReplyDraftItem) {
+	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	item.UpdatedAt = nowStr
+	if item.CreatedAt == "" {
+		item.CreatedAt = nowStr
+	}
+	for i := range s.drafts {
+		if s.drafts[i].ID == item.ID || (item.ChatID != "" && item.LastMsgID != "" && s.drafts[i].ChatID == item.ChatID && s.drafts[i].LastMsgID == item.LastMsgID) {
+			item.CreatedAt = s.drafts[i].CreatedAt
+			s.drafts[i] = item
+			s.recomputeCountersLocked()
+			s.persistDraftsLocked()
+			return
+		}
+	}
+	s.drafts = append([]ReplyDraftItem{item}, s.drafts...)
+	s.recomputeCountersLocked()
+	s.persistDraftsLocked()
+}
+
+func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypassDebounce bool) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	browserCtx, err := s.ensureLoggedInBrowser(runCtx, cfg)
+	if err != nil {
+		return err
+	}
+
+	keywords := ParseKeywordList(cfg.AIReplyKeywords)
+	ignores := ParseKeywordList(cfg.AIReplyIgnoreKeywords)
+	if len(keywords) == 0 {
+		return nil
+	}
+
+	scanRes, err := scanChatListFromBrowser(browserCtx)
+	if err != nil {
+		return fmt.Errorf("扫描会话列表失败: %w", err)
+	}
+
+	now := time.Now()
+	s.mu.Lock()
+	s.status.LastScanAt = now.Format("15:04:05")
+	s.status.TotalChatsSeen = scanRes.Total
+	s.status.Mode = cfg.AIReplyMode
+	s.status.LastError = ""
+	s.mu.Unlock()
+
+	type candidate struct {
+		chat UnreadChatItem
+		kw   string
+	}
+	readyList := make([]candidate, 0)
+	manualLearnList := make([]candidate, 0)
+
+	s.mu.Lock()
+	activeChatIDs := make(map[string]struct{})
+	for _, c := range scanRes.Items {
+		if cfg.AIReplyPrivateOnly && c.ChatMode != 1 {
+			continue
+		}
+		if _, ignored := MatchAnyKeyword(c.Name, ignores); ignored {
+			continue
+		}
+		hitKw, matched := MatchAnyKeyword(c.Name, keywords)
+		if !matched {
+			continue
+		}
+
+		// Channel B: Detect manual human reply typed directly in the left IM browser!
+		if c.NotReadCount == 0 && scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID && c.LastMsgID != "" {
+			prevSelfMid, known := s.knownSelfMid[c.ID]
+			// Check whether there was an active pending draft for this chat (human just answered it manually!)
+			hasActiveDraft := false
+			for _, d := range s.drafts {
+				if d.ChatID == c.ID && isActiveDraftStatus(d.Status) {
+					hasActiveDraft = true
+					break
+				}
+			}
+			skSelf := s.seenKey(c.ID, c.LastMsgID)
+			_, sentByAI := s.aiSentMids[skSelf]
+
+			if !s.baselineCaptured && !hasActiveDraft {
+				// First scan baseline: record existing self mids so we never bulk-import ancient history
+				s.knownSelfMid[c.ID] = c.LastMsgID
+			} else if !sentByAI && (hasActiveDraft || (known && prevSelfMid != c.LastMsgID) || (!known && s.baselineCaptured)) {
+				s.knownSelfMid[c.ID] = c.LastMsgID
+				if cfg.AIReplyLearnEnabled && s.Learning != nil && !s.Learning.HasDedupKey("mid:"+c.ID+":"+c.LastMsgID) {
+					manualLearnList = append(manualLearnList, candidate{chat: c, kw: hitKw})
+				}
+			} else {
+				s.knownSelfMid[c.ID] = c.LastMsgID
+			}
+			continue
+		}
+
+		if c.NotReadCount <= 0 {
+			continue
+		}
+		if scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID {
+			continue
+		}
+		sk := s.seenKey(c.ID, c.LastMsgID)
+		if _, alreadySeen := s.seen[sk]; alreadySeen {
+			continue
+		}
+		// Skip if an active draft for this exact chat+lastMsgID already exists
+		dupDraft := false
+		for _, d := range s.drafts {
+			if d.ChatID == c.ID && d.LastMsgID == c.LastMsgID && (isActiveDraftStatus(d.Status) || d.Status == "sent" || d.Status == "dismissed" || d.Status == "manual_replied") {
+				dupDraft = true
+				break
+			}
+		}
+		if dupDraft {
+			continue
+		}
+
+		activeChatIDs[c.ID] = struct{}{}
+
+		// Option: In Draft mode with AutoOpenInDraft=false, preserve left red dot and list immediately as unread_pending!
+		if cfg.AIReplyMode == "draft" && !cfg.AIReplyAutoOpenInDraft {
+			draftID := fmt.Sprintf("dr_%d_%s", now.UnixMilli(), shortSHA256([]byte(sk))[:8])
+			s.status.DetectedCount++
+			s.upsertDraftLocked(ReplyDraftItem{
+				ID:                 draftID,
+				ChatID:             c.ID,
+				ContactName:        c.Name,
+				MatchedKeyword:     hitKw,
+				Status:             "unread_pending",
+				UnreadCount:        c.NotReadCount,
+				LastMsgID:          c.LastMsgID,
+				LatestCustomerText: strings.TrimSpace(c.MsgResume),
+				Reason:             "已保留左屏原始红点，点击「读取并生成草稿」后点开抓取近 20 条记录并调用 AI",
+			})
+			continue
+		}
+
+		// Debounce customer burst messages so we don't reply mid-sentence
+		deb, ok := s.debounce[c.ID]
+		if !ok {
+			deb = &debounceEntry{LastMsgID: c.LastMsgID, FirstSeen: now, LastChanged: now}
+			s.debounce[c.ID] = deb
+		} else if deb.LastMsgID != c.LastMsgID {
+			deb.LastMsgID = c.LastMsgID
+			deb.LastChanged = now
+		}
+
+		debounceDur := time.Duration(cfg.AIReplyDebounceSec) * time.Second
+		if bypassDebounce || now.Sub(deb.LastChanged) >= debounceDur || now.Sub(deb.FirstSeen) >= 20*time.Second {
+			delete(s.debounce, c.ID)
+			readyList = append(readyList, candidate{chat: c, kw: hitKw})
+		}
+	}
+	s.baselineCaptured = true
+	// Prune stale debounce keys
+	for cid := range s.debounce {
+		if _, ok := activeChatIDs[cid]; !ok {
+			delete(s.debounce, cid)
+		}
+	}
+	s.mu.Unlock()
+
+	// Capture newly detected left-IM manual replies into the learning pool (max 3 per cycle so UI stays snappy)
+	for i, mc := range manualLearnList {
+		if i >= 3 || runCtx.Err() != nil {
+			break
+		}
+		s.captureManualLeftIMReplyLocked(runCtx, browserCtx, mc.chat, mc.kw)
+	}
+
+	if len(readyList) == 0 {
+		s.broadcastUpdate()
+		return nil
+	}
+
+	s.bot.Viewport.SetIdleMode(false)
+	for _, cand := range readyList {
+		if runCtx.Err() != nil {
+			return context.Canceled
+		}
+		s.processMatchedChatLocked(runCtx, browserCtx, cfg, cand.chat, cand.kw, false, "")
+	}
+	s.broadcastUpdate()
+	return nil
+}
+
+// captureManualLeftIMReplyLocked scrapes a chat where the human just typed a direct reply in the left IM,
+// records the Q&A pair for hourly AI learning, and resolves any stale pending card for that customer.
+// Caller must hold s.opMu.
+func (s *AutoReplyService) captureManualLeftIMReplyLocked(runCtx, browserCtx context.Context, chat UnreadChatItem, hitKw string) {
+	if s.Learning == nil || chat.ID == "" {
+		return
+	}
+	if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
+		return
+	}
+	scraped, err := scrapeActiveChatMessages(browserCtx, 10)
+	if err != nil || len(scraped.Messages) == 0 {
+		return
+	}
+
+	// Extract trailing self burst (human's reply) and the immediately preceding customer burst
+	selfLines := make([]string, 0, 4)
+	custLines := make([]string, 0, 4)
+	lastSelfMid := chat.LastMsgID
+	idx := len(scraped.Messages) - 1
+	for idx >= 0 && scraped.Messages[idx].Role == "system" {
+		idx--
+	}
+	for idx >= 0 && scraped.Messages[idx].Role == "self" {
+		t := strings.TrimSpace(scraped.Messages[idx].Text)
+		if t != "" {
+			selfLines = append([]string{t}, selfLines...)
+		}
+		if lastSelfMid == "" && scraped.Messages[idx].Mid != "" {
+			lastSelfMid = scraped.Messages[idx].Mid
+		}
+		idx--
+	}
+	for idx >= 0 && scraped.Messages[idx].Role == "system" {
+		idx--
+	}
+	for idx >= 0 && scraped.Messages[idx].Role == "customer" {
+		t := strings.TrimSpace(scraped.Messages[idx].Text)
+		if t != "" {
+			custLines = append([]string{t}, custLines...)
+		}
+		idx--
+	}
+	if len(selfLines) == 0 {
+		return
+	}
+
+	var ctxBuf strings.Builder
+	startCtx := len(scraped.Messages) - 6
+	if startCtx < 0 {
+		startCtx = 0
+	}
+	for _, m := range scraped.Messages[startCtx:] {
+		if m.Role == "system" {
+			continue
+		}
+		who := "客户"
+		if m.Role == "self" {
+			who = "人工(我方)"
+		}
+		ctxBuf.WriteString(who + ": " + strings.TrimSpace(m.Text) + "\n")
+	}
+
+	// If there was an active AI draft for this chat, capture its original draft for side-by-side learning & resolve the card
+	aiOrig := ""
+	s.mu.Lock()
+	for i := range s.drafts {
+		if s.drafts[i].ChatID == chat.ID && isActiveDraftStatus(s.drafts[i].Status) {
+			if len(s.drafts[i].Segments) > 0 && aiOrig == "" {
+				aiOrig = strings.Join(s.drafts[i].Segments, "\n")
+			}
+			s.drafts[i].Status = "manual_replied"
+			s.drafts[i].Reason = "检测到人工已在左屏亲手回复，已自动收录到待学习样本池"
+			s.drafts[i].UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+		}
+	}
+	s.recomputeCountersLocked()
+	s.persistDraftsLocked()
+	s.mu.Unlock()
+
+	s.Learning.RecordManualSample(ManualReplySample{
+		ChatID:         chat.ID,
+		ContactName:    chat.Name,
+		MatchedKeyword: hitKw,
+		Source:         "manual_left_im",
+		CustomerText:   strings.Join(custLines, "\n"),
+		AIOriginalText: aiOrig,
+		HumanReplyText: strings.Join(selfLines, "\n"),
+		ContextSnippet: strings.TrimSpace(ctxBuf.String()),
+		LastSelfMid:    lastSelfMid,
+		DedupKey:       "mid:" + chat.ID + ":" + lastSelfMid,
+	})
+}
+
+// processMatchedChatLocked opens the customer's chat, scrapes recent messages, checks media/risk guards,
+// invokes AI with the V3 memory archive, and either queues a review draft or auto-sends segmented lines.
+// Caller must hold s.opMu.
+func (s *AutoReplyService) processMatchedChatLocked(
+	runCtx, browserCtx context.Context,
+	cfg Config,
+	chat UnreadChatItem,
+	hitKw string,
+	isDryRun bool,
+	existingDraftID string,
+) ReplyDraftItem {
+	s.bot.Log("info", "🤖 命中红点客户「%s」（关键词：%s，未读 %d 条），正在抓取近 %d 条记录...", chat.Name, hitKw, chat.NotReadCount, cfg.AIReplyHistoryCount)
+
+	if !isDryRun && chat.ID != "" {
+		if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
+			s.bot.Log("warn", "🤖 打开客户「%s」会话失败: %v", chat.Name, err)
+			return ReplyDraftItem{}
+		}
+	}
+	s.bot.Viewport.PushSnapshotFrame(browserCtx)
+
+	scraped, err := scrapeActiveChatMessages(browserCtx, cfg.AIReplyHistoryCount)
+	if err != nil {
+		s.bot.Log("warn", "🤖 抓取客户「%s」聊天记录失败: %v", chat.Name, err)
+		return ReplyDraftItem{}
+	}
+	contactName := strings.TrimSpace(chat.Name)
+	if contactName == "" {
+		contactName = scraped.ContactName
+	}
+	chatID := strings.TrimSpace(chat.ID)
+	if chatID == "" {
+		chatID = scraped.ChatID
+	}
+	lastMsgID := strings.TrimSpace(chat.LastMsgID)
+	if lastMsgID == "" && len(scraped.Messages) > 0 {
+		lastMsgID = scraped.Messages[len(scraped.Messages)-1].Mid
+	}
+
+	// Double-check: in normal red-dot mode, never reply if the latest non-system message is already from self
+	if !isDryRun && len(scraped.Messages) > 0 {
+		for i := len(scraped.Messages) - 1; i >= 0; i-- {
+			if scraped.Messages[i].Role == "system" {
+				continue
+			}
+			if scraped.Messages[i].Role == "self" {
+				s.mu.Lock()
+				s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+				s.persistSeenLocked()
+				s.mu.Unlock()
+				s.bot.Log("info", "🤖 客户「%s」最新一条消息已是我方回复，跳过重复应答", contactName)
+				return ReplyDraftItem{}
+			}
+			break
+		}
+	}
+
+	_, latestCustText, mediaTypes := extractLatestCustomerBurst(scraped.Messages)
+	draftID := existingDraftID
+	if draftID == "" {
+		draftID = fmt.Sprintf("dr_%d_%s", time.Now().UnixMilli(), shortSHA256([]byte(chatID+":"+lastMsgID))[:8])
+	}
+
+	item := ReplyDraftItem{
+		ID:                 draftID,
+		ChatID:             chatID,
+		ContactName:        contactName,
+		MatchedKeyword:     hitKw,
+		UnreadCount:        chat.NotReadCount,
+		LastMsgID:          lastMsgID,
+		LatestCustomerText: latestCustText,
+		ContextMessages:    scraped.Messages,
+		IsDryRun:           isDryRun,
+	}
+
+	// Guard 1: Non-text media (image / mixed ct=8 / voice / video / file / red packet) -> Yellow Human Alert!
+	if !isDryRun && cfg.AIReplyAlertOnMedia && len(mediaTypes) > 0 {
+		item.Status = "needs_human"
+		item.MediaAlert = true
+		item.MediaTypes = mediaTypes
+		item.IntentSummary = "客户发来了 " + strings.Join(mediaTypes, " / ") + " 消息"
+		item.Reason = "已按安全策略拦截非文本消息，标黄等待人工查看（可点「定位会话」直接查看，或点「重新生成」让 AI 起草过渡语）"
+		s.mu.Lock()
+		s.status.DetectedCount++
+		s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+		s.persistSeenLocked()
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("warn", "🟡 客户「%s」发送了 [%s]，已标黄提醒人工查看（未盲目自动回复）", contactName, strings.Join(mediaTypes, "/"))
+		return item
+	}
+
+	// Guard 2: Sensitive keyword circuit breaker (even in full-auto mode, AI still drafts calming reply, NEVER auto-sends!)
+	sensitiveKWs := ParseKeywordList(cfg.AIReplySensitiveKeywords)
+	if riskKw, hitRisk := MatchAnyKeyword(latestCustText, sensitiveKWs); hitRisk {
+		item.RiskAlert = true
+		item.RiskKeyword = riskKw
+	}
+
+	// Invoke LLM with V3 Memory Archive (+ approved learned addenda) + Local Contact Notes + Recent Messages
+	memText, _ := LoadCombinedMemoryArchive(s.appDir)
+	contactNotes := GetContactNotes(s.appDir, chatID)
+	aiRes, aiErr := GenerateAIReply(runCtx, cfg, AIReplyRequest{
+		ContactName:    contactName,
+		MatchedKeyword: hitKw,
+		Messages:       scraped.Messages,
+		ContactNotes:   contactNotes,
+		MemoryArchive:  memText,
+		ExtraPrompt:    cfg.AIReplyExtraPrompt,
+		SplitSegments:  cfg.AIReplySplitSegments,
+	})
+	if aiErr != nil {
+		item.Status = "error"
+		item.ErrorMsg = aiErr.Error()
+		item.Reason = "AI 生成话术失败，可点击「重新生成」重试或检查模型 Key"
+		s.mu.Lock()
+		s.status.DetectedCount++
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("error", "🤖 为客户「%s」生成话术失败: %v", contactName, aiErr)
+		return item
+	}
+
+	item.MatchedProfile = aiRes.MatchedProfile
+	item.IntentSummary = aiRes.IntentSummary
+	item.Segments = aiRes.Segments
+	item.Reason = aiRes.Reason
+	item.UsedChannel = aiRes.UsedChannel
+	item.UsedModel = aiRes.UsedModel
+	item.LatencyMs = aiRes.LatencyMs
+	item.FallbackNote = aiRes.FallbackNote
+	if aiRes.FallbackNote != "" {
+		s.bot.Log("warn", "🤖 %s", aiRes.FallbackNote)
+	}
+
+	// Guard 3: Account check / quota increase / special approval / unknown archive details -> Zero-reply Yellow Human Escalation!
+	if aiRes.NeedsHuman || !aiRes.ShouldReply || len(aiRes.Segments) == 0 {
+		item.Status = "needs_human"
+		item.Segments = []string{}
+		if strings.TrimSpace(item.Reason) == "" {
+			item.Reason = "涉及具体查账/加仓/特批或档案未覆盖事项，AI 已留空不盲回，请人工核实后亲手回复"
+		}
+		s.mu.Lock()
+		if !isDryRun {
+			s.status.DetectedCount++
+			s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+			s.persistSeenLocked()
+		}
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("warn", "🟡 客户「%s」涉及查账/特批或档案未覆盖事项，AI 已留空不盲回并标黄待人工手写（原因：%s）", contactName, item.Reason)
+		return item
+	}
+
+	// Decide: Auto-Send vs Human Draft Review
+	shouldAutoSend := !isDryRun && cfg.AIReplyMode == "auto" && !item.RiskAlert && aiRes.ShouldReply && !aiRes.NeedsHuman && len(aiRes.Segments) > 0
+	if shouldAutoSend {
+		// Safety caps: per-contact cooldown & hourly max auto-sends
+		s.mu.Lock()
+		s.recomputeCountersLocked()
+		lastSent, hasCD := s.cooldown[chatID]
+		overHourCap := len(s.sentTimes) >= cfg.AIReplyMaxPerHour
+		inCooldown := hasCD && time.Since(lastSent) < time.Duration(cfg.AIReplyCooldownSec)*time.Second
+		s.mu.Unlock()
+
+		if overHourCap {
+			shouldAutoSend = false
+			item.Reason = fmt.Sprintf("已达每小时自动回复上限（%d 次），自动降级为人工草稿审核", cfg.AIReplyMaxPerHour)
+		} else if inCooldown {
+			shouldAutoSend = false
+			item.Reason = fmt.Sprintf("该客户仍在 %d 秒冷却期内，自动降级为人工草稿审核", cfg.AIReplyCooldownSec)
+		}
+	}
+
+	if item.RiskAlert {
+		item.Reason = fmt.Sprintf("⚠️ 命中高敏熔断词「%s」：已按档案生成安抚草稿，强制人工确认后方可发送", item.RiskKeyword)
+	}
+
+	if !shouldAutoSend {
+		item.Status = "needs_review"
+		s.mu.Lock()
+		if !isDryRun {
+			s.status.DetectedCount++
+			s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+			s.persistSeenLocked()
+		}
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		if item.RiskAlert {
+			s.bot.Log("warn", "🛡️ 客户「%s」触发高敏词「%s」熔断，已生成 %d 段安抚草稿等待人工确认（模型 %s · %dms）",
+				contactName, item.RiskKeyword, len(item.Segments), item.UsedModel, item.LatencyMs)
+		} else {
+			s.bot.Log("ok", "📝 已为客户「%s」生成 %d 段草稿（匹配：%s · 模型 %s · %dms），待右侧审核发送",
+				contactName, len(item.Segments), item.MatchedProfile, item.UsedModel, item.LatencyMs)
+		}
+		return item
+	}
+
+	// Execute full-auto segmented sending
+	item.Status = "sending"
+	s.mu.Lock()
+	s.status.DetectedCount++
+	s.upsertDraftLocked(item)
+	s.mu.Unlock()
+
+	if sendErr := s.sendSegmentsToChatLocked(runCtx, browserCtx, chatID, contactName, item.Segments); sendErr != nil {
+		item.Status = "error"
+		item.ErrorMsg = sendErr.Error()
+		s.mu.Lock()
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("error", "🤖 自动回复客户「%s」发送失败: %v", contactName, sendErr)
+		return item
+	}
+
+	item.Status = "sent"
+	item.SentAt = time.Now().Format("2006-01-02 15:04:05")
+	s.mu.Lock()
+	s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+	s.persistSeenLocked()
+	s.cooldown[chatID] = time.Now()
+	s.sentTimes = append(s.sentTimes, time.Now())
+	s.status.SentCount++
+	s.upsertDraftLocked(item)
+	s.mu.Unlock()
+
+	AppendContactNote(s.appDir, chatID, contactName, ContactNoteEntry{
+		CustomerMsg:   truncateRunes(latestCustText, 80),
+		IntentSummary: item.IntentSummary,
+		ReplySummary:  truncateRunes(strings.Join(item.Segments, " / "), 100),
+		MatchedTarget: item.MatchedProfile,
+	})
+	s.bot.Log("ok", "✅ 已全自动分段回复客户「%s」（共 %d 句 · 模型 %s · %dms）", contactName, len(item.Segments), item.UsedModel, item.LatencyMs)
+	return item
+}
+
+func (s *AutoReplyService) recordChatLastMidAsAISent(browserCtx context.Context, chatID string) {
+	if chatID == "" {
+		return
+	}
+	c, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+	mid, _ := chromedp.Run(c, chromedp.Evaluate[string](fmt.Sprintf(`((cid) => {
+		const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+		const ws = appVue && appVue.$store && appVue.$store.state && appVue.$store.state.Ws;
+		if (!ws || !Array.isArray(ws.chatList)) return '';
+		const item = ws.chatList.find(x => String(x.id || x.chatlinkid || '') === cid);
+		return item ? String(item.lastmsgid || '') : '';
+	})(%q)`, chatID)))
+	cancel()
+	if strings.TrimSpace(mid) == "" {
+		return
+	}
+	s.mu.Lock()
+	s.aiSentMids[s.seenKey(chatID, mid)] = time.Now().Unix()
+	s.knownSelfMid[chatID] = mid
+	s.mu.Unlock()
+}
+
+func (s *AutoReplyService) sendSegmentsToChatLocked(runCtx, browserCtx context.Context, chatID, contactName string, segments []string) error {
+	if len(segments) == 0 {
+		return errors.New("回复内容为空")
+	}
+	// Ensure target chat is active right before sending so we NEVER send to the wrong person!
+	if chatID != "" || contactName != "" {
+		if _, err := openChatByIDInBrowser(runCtx, browserCtx, chatID, contactName); err != nil {
+			return fmt.Errorf("切回目标会话失败（已取消发送防发错人）: %w", err)
+		}
+	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	for i, seg := range segments {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if err := s.bot.sendSingleMessage(runCtx, browserCtx, seg); err != nil {
+			return fmt.Errorf("发送第 %d 句失败: %w", i+1, err)
+		}
+		if i+1 < len(segments) {
+			// Natural human-like pause between segmented sentences (1.5 ~ 3.5s)
+			pauseMs := 1500 + rng.Intn(2000)
+			if !sleepCtx(runCtx, time.Duration(pauseMs)*time.Millisecond) {
+				return context.Canceled
+			}
+		}
+	}
+	s.recordChatLastMidAsAISent(browserCtx, chatID)
+	s.bot.Viewport.PushSnapshotFrame(browserCtx)
+	return nil
+}
+
+// TestActiveChatDraft scrapes the currently open conversation in the left browser and generates
+// a preview draft using V3 memory + Gemini/LLM WITHOUT ever auto-sending.
+func (s *AutoReplyService) TestActiveChatDraft(ctx context.Context, cfg Config) (ReplyDraftItem, error) {
+	cfg.Normalize()
+	if strings.TrimSpace(cfg.AIReplyPrimaryKey) == "" && (!cfg.AIReplyFallbackEnabled || strings.TrimSpace(cfg.AIReplyFallbackKey) == "") {
+		return ReplyDraftItem{}, errors.New("请先在「④ AI 大模型引擎」填写 API Key")
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	browserCtx, err := s.ensureLoggedInBrowser(ctx, cfg)
+	if err != nil {
+		return ReplyDraftItem{}, err
+	}
+	scraped, err := scrapeActiveChatMessages(browserCtx, cfg.AIReplyHistoryCount)
+	if err != nil {
+		return ReplyDraftItem{}, fmt.Errorf("读取当前会话失败: %w", err)
+	}
+	if strings.TrimSpace(scraped.ContactName) == "" && len(scraped.Messages) == 0 {
+		return ReplyDraftItem{}, errors.New("左侧浏览器尚未点开任何聊天窗口，请先在左屏点击一个好友会话后再试跑")
+	}
+	chat := UnreadChatItem{
+		ID:           scraped.ChatID,
+		Name:         scraped.ContactName,
+		ChatMode:     1,
+		NotReadCount: 0,
+	}
+	if len(scraped.Messages) > 0 {
+		chat.LastMsgID = scraped.Messages[len(scraped.Messages)-1].Mid
+	}
+	item := s.processMatchedChatLocked(ctx, browserCtx, cfg, chat, "当前会话试跑", true, "")
+	s.broadcastUpdate()
+	if item.Status == "error" {
+		return item, errors.New(item.ErrorMsg)
+	}
+	return item, nil
+}
+
+// FetchUnreadDraft manually opens a preserved "unread_pending" chat, scrapes its context, and drafts a reply.
+func (s *AutoReplyService) FetchUnreadDraft(ctx context.Context, cfg Config, draftID string) (ReplyDraftItem, error) {
+	cfg.Normalize()
+	s.mu.Lock()
+	var target *ReplyDraftItem
+	for i := range s.drafts {
+		if s.drafts[i].ID == draftID {
+			cp := s.drafts[i]
+			target = &cp
+			break
+		}
+	}
+	s.mu.Unlock()
+	if target == nil {
+		return ReplyDraftItem{}, errors.New("未找到该待处理记录")
+	}
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	browserCtx, err := s.ensureLoggedInBrowser(ctx, cfg)
+	if err != nil {
+		return ReplyDraftItem{}, err
+	}
+	chat := UnreadChatItem{
+		ID:           target.ChatID,
+		Name:         target.ContactName,
+		ChatMode:     1,
+		NotReadCount: target.UnreadCount,
+		LastMsgID:    target.LastMsgID,
+	}
+	// Force draft mode during manual fetch so user always reviews before sending
+	draftCfg := cfg
+	draftCfg.AIReplyMode = "draft"
+	item := s.processMatchedChatLocked(ctx, browserCtx, draftCfg, chat, target.MatchedKeyword, false, target.ID)
+	s.broadcastUpdate()
+	if item.ID == "" {
+		return ReplyDraftItem{}, errors.New("未能生成草稿，请查看运行日志")
+	}
+	return item, nil
+}
+
+// FocusDraftChat switches the left Chrome browser directly to that customer's conversation.
+func (s *AutoReplyService) FocusDraftChat(ctx context.Context, cfg Config, draftID string) (string, error) {
+	s.mu.Lock()
+	var chatID, contactName string
+	for _, d := range s.drafts {
+		if d.ID == draftID {
+			chatID = d.ChatID
+			contactName = d.ContactName
+			break
+		}
+	}
+	s.mu.Unlock()
+	if chatID == "" && contactName == "" {
+		return "", errors.New("未找到该客户记录")
+	}
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	browserCtx, err := s.ensureLoggedInBrowser(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
+	s.bot.Viewport.SetIdleMode(false)
+	opened, err := openChatByIDInBrowser(ctx, browserCtx, chatID, contactName)
+	if err != nil {
+		return "", err
+	}
+	s.bot.Viewport.PushSnapshotFrame(browserCtx)
+	return opened, nil
+}
+
+// ConfirmSendDraft sends the approved (or user-edited) segmented reply to that exact customer.
+func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, draftID, editedText string) (ReplyDraftItem, error) {
+	cfg.Normalize()
+	s.mu.Lock()
+	idx := -1
+	for i := range s.drafts {
+		if s.drafts[i].ID == draftID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		return ReplyDraftItem{}, errors.New("未找到该草稿记录")
+	}
+	item := s.drafts[idx]
+	s.mu.Unlock()
+
+	origStatus := item.Status
+	origSegsText := strings.TrimSpace(strings.Join(item.Segments, "\n"))
+
+	segs := item.Segments
+	if strings.TrimSpace(editedText) != "" {
+		rawLines := strings.Split(strings.ReplaceAll(editedText, "\r\n", "\n"), "\n")
+		segs = cleanReplySegments(rawLines, cfg.AIReplySplitSegments)
+	}
+	if len(segs) == 0 {
+		return item, errors.New("发送内容不能为空")
+	}
+	finalSegsText := strings.TrimSpace(strings.Join(segs, "\n"))
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	browserCtx, err := s.ensureLoggedInBrowser(ctx, cfg)
+	if err != nil {
+		return item, err
+	}
+
+	item.Segments = segs
+	item.Status = "sending"
+	item.ErrorMsg = ""
+	s.mu.Lock()
+	s.upsertDraftLocked(item)
+	s.mu.Unlock()
+	s.broadcastUpdate()
+
+	s.bot.Viewport.SetIdleMode(false)
+	if err := s.sendSegmentsToChatLocked(ctx, browserCtx, item.ChatID, item.ContactName, segs); err != nil {
+		item.Status = "error"
+		item.ErrorMsg = err.Error()
+		s.mu.Lock()
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.broadcastUpdate()
+		return item, err
+	}
+
+	item.Status = "sent"
+	item.SentAt = time.Now().Format("2006-01-02 15:04:05")
+	s.mu.Lock()
+	if item.ChatID != "" && item.LastMsgID != "" {
+		s.seen[s.seenKey(item.ChatID, item.LastMsgID)] = time.Now().Unix()
+		s.persistSeenLocked()
+	}
+	s.cooldown[item.ChatID] = time.Now()
+	s.sentTimes = append(s.sentTimes, time.Now())
+	s.status.SentCount++
+	s.upsertDraftLocked(item)
+	s.mu.Unlock()
+
+	AppendContactNote(s.appDir, item.ChatID, item.ContactName, ContactNoteEntry{
+		CustomerMsg:   truncateRunes(item.LatestCustomerText, 80),
+		IntentSummary: item.IntentSummary,
+		ReplySummary:  truncateRunes(strings.Join(segs, " / "), 100),
+		MatchedTarget: item.MatchedProfile,
+	})
+
+	// Channel A: Capture human-handwritten (needs_human) or human-edited AI drafts for hourly learning!
+	if cfg.AIReplyLearnEnabled && s.Learning != nil {
+		if origStatus == "needs_human" {
+			s.Learning.RecordManualSample(ManualReplySample{
+				ChatID:         item.ChatID,
+				ContactName:    item.ContactName,
+				MatchedKeyword: item.MatchedKeyword,
+				Source:         "manual_card",
+				CustomerText:   item.LatestCustomerText,
+				HumanReplyText: finalSegsText,
+			})
+		} else if strings.TrimSpace(editedText) != "" && finalSegsText != origSegsText {
+			s.Learning.RecordManualSample(ManualReplySample{
+				ChatID:         item.ChatID,
+				ContactName:    item.ContactName,
+				MatchedKeyword: item.MatchedKeyword,
+				Source:         "draft_edited",
+				CustomerText:   item.LatestCustomerText,
+				AIOriginalText: origSegsText,
+				HumanReplyText: finalSegsText,
+			})
+		}
+	}
+
+	s.bot.Log("ok", "✅ 人工审核确认：已分段发送 %d 句回复给「%s」", len(segs), item.ContactName)
+	s.broadcastUpdate()
+	return item, nil
+}
+
+// RegenerateDraft re-invokes AI for an existing draft (optionally with a human refinement hint).
+func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draftID, hint string) (ReplyDraftItem, error) {
+	cfg.Normalize()
+	s.mu.Lock()
+	var item ReplyDraftItem
+	found := false
+	for _, d := range s.drafts {
+		if d.ID == draftID {
+			item = d
+			found = true
+			break
+		}
+	}
+	s.mu.Unlock()
+	if !found {
+		return ReplyDraftItem{}, errors.New("未找到该草稿记录")
+	}
+
+	memText, _ := LoadCombinedMemoryArchive(s.appDir)
+	contactNotes := GetContactNotes(s.appDir, item.ChatID)
+	aiRes, err := GenerateAIReply(ctx, cfg, AIReplyRequest{
+		ContactName:    item.ContactName,
+		MatchedKeyword: item.MatchedKeyword,
+		Messages:       item.ContextMessages,
+		ContactNotes:   contactNotes,
+		MemoryArchive:  memText,
+		ExtraPrompt:    cfg.AIReplyExtraPrompt,
+		RegenerateHint: strings.TrimSpace(hint),
+		SplitSegments:  cfg.AIReplySplitSegments,
+	})
+	if err != nil {
+		return item, err
+	}
+	item.MatchedProfile = aiRes.MatchedProfile
+	item.IntentSummary = aiRes.IntentSummary
+	item.Segments = aiRes.Segments
+	item.Reason = aiRes.Reason
+	item.UsedChannel = aiRes.UsedChannel
+	item.UsedModel = aiRes.UsedModel
+	item.LatencyMs = aiRes.LatencyMs
+	item.FallbackNote = aiRes.FallbackNote
+	item.ErrorMsg = ""
+	if aiRes.NeedsHuman || !aiRes.ShouldReply || len(aiRes.Segments) == 0 {
+		item.Status = "needs_human"
+		item.Segments = []string{}
+	} else if item.Status == "error" || item.Status == "needs_human" || item.Status == "unread_pending" {
+		item.Status = "needs_review"
+	}
+
+	s.mu.Lock()
+	s.upsertDraftLocked(item)
+	s.mu.Unlock()
+	s.bot.Log("ok", "🔄 已重新为「%s」生成 %d 段话术草稿（模型 %s · %dms）", item.ContactName, len(item.Segments), item.UsedModel, item.LatencyMs)
+	s.broadcastUpdate()
+	return item, nil
+}
+
+// DismissDraft marks a draft ignored so it leaves the pending review queue and won't re-trigger.
+func (s *AutoReplyService) DismissDraft(draftID string) error {
+	s.mu.Lock()
+	found := false
+	for i := range s.drafts {
+		if s.drafts[i].ID == draftID {
+			s.drafts[i].Status = "dismissed"
+			s.drafts[i].UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+			if s.drafts[i].ChatID != "" && s.drafts[i].LastMsgID != "" {
+				s.seen[s.seenKey(s.drafts[i].ChatID, s.drafts[i].LastMsgID)] = time.Now().Unix()
+				s.persistSeenLocked()
+			}
+			found = true
+			break
+		}
+	}
+	if found {
+		s.recomputeCountersLocked()
+		s.persistDraftsLocked()
+	}
+	s.mu.Unlock()
+	if !found {
+		return errors.New("未找到该草稿记录")
+	}
+	s.broadcastUpdate()
+	return nil
+}
+
+// ClearCompletedDrafts removes sent/dismissed history cards from the queue.
+func (s *AutoReplyService) ClearCompletedDrafts() {
+	s.mu.Lock()
+	kept := make([]ReplyDraftItem, 0, len(s.drafts))
+	for _, d := range s.drafts {
+		if isActiveDraftStatus(d.Status) {
+			kept = append(kept, d)
+		}
+	}
+	s.drafts = kept
+	s.recomputeCountersLocked()
+	s.persistDraftsLocked()
+	s.mu.Unlock()
+	s.broadcastUpdate()
+}

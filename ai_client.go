@@ -1,0 +1,739 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// AIProviderPreset describes one built-in LLM provider template shown in the UI dropdown.
+type AIProviderPreset struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Tag      string `json:"tag"`      // e.g. "免费额度", "国内免费", "主力付费"
+	Proto    string `json:"proto"`    // "gemini" or "openai"
+	BaseURL  string `json:"base_url"`
+	Model    string `json:"model"`
+	Hint     string `json:"hint"`
+}
+
+// AIProviderPresets lists free-tier providers first, followed by mainstream paid / relay models.
+func AIProviderPresets() []AIProviderPreset {
+	return []AIProviderPreset{
+		{
+			ID:      "gemini_free",
+			Label:   "Google Gemini（免费额度 · 推荐主力）",
+			Tag:     "免费优先",
+			Proto:   "gemini",
+			BaseURL: "https://generativelanguage.googleapis.com",
+			Model:   "gemini-flash-lite-latest",
+			Hint:    "100万上下文轻松吃下完整 V3 档案，海外云服务器直连极速，自动防 503/404 级联切换",
+		},
+		{
+			ID:      "zhipu_free",
+			Label:   "智谱 GLM-4-Flash（国内官方免费）",
+			Tag:     "国内免费",
+			Proto:   "openai",
+			BaseURL: "https://open.bigmodel.cn/api/paas/v4",
+			Model:   "glm-4-flash",
+			Hint:    "国内直连免翻墙、128K 上下文，非常适合作为国内电脑或备用免费通道",
+		},
+		{
+			ID:      "siliconflow_free",
+			Label:   "硅基流动 SiliconFlow（免费开源模型）",
+			Tag:     "国内免费",
+			Proto:   "openai",
+			BaseURL: "https://api.siliconflow.cn/v1",
+			Model:   "Qwen/Qwen2.5-7B-Instruct",
+			Hint:    "国内直连，支持免费开源 Qwen / GLM 系列模型",
+		},
+		{
+			ID:      "groq_free",
+			Label:   "Groq Cloud（免费极速额度）",
+			Tag:     "免费额度",
+			Proto:   "openai",
+			BaseURL: "https://api.groq.com/openai/v1",
+			Model:   "llama-3.3-70b-versatile",
+			Hint:    "海外服务器毫秒级响应，适合作为免费备用通道",
+		},
+		{
+			ID:      "openrouter_free",
+			Label:   "OpenRouter（:free 免费模型池）",
+			Tag:     "免费额度",
+			Proto:   "openai",
+			BaseURL: "https://openrouter.ai/api/v1",
+			Model:   "deepseek/deepseek-chat:free",
+			Hint:    "聚合多款 :free 免费模型，海外直连稳定",
+		},
+		{
+			ID:      "deepseek",
+			Label:   "DeepSeek 官方（高性价比主力）",
+			Tag:     "中文极佳",
+			Proto:   "openai",
+			BaseURL: "https://api.deepseek.com/v1",
+			Model:   "deepseek-chat",
+			Hint:    "国内直连，中文口语与高情商对话理解力出色",
+		},
+		{
+			ID:      "qwen",
+			Label:   "阿里云通义千问 DashScope",
+			Tag:     "国内直连",
+			Proto:   "openai",
+			BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			Model:   "qwen-plus",
+			Hint:    "阿里云官方 OpenAI 兼容接口，国内稳定高速",
+		},
+		{
+			ID:      "doubao",
+			Label:   "火山引擎豆包 Ark",
+			Tag:     "国内直连",
+			Proto:   "openai",
+			BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
+			Model:   "doubao-1-5-pro-32k-250115",
+			Hint:    "模型栏填写火山引擎推理接入点 ID（ep-...）或模型名",
+		},
+		{
+			ID:      "custom_openai",
+			Label:   "自定义 OpenAI 兼容中转站",
+			Tag:     "自定义",
+			Proto:   "openai",
+			BaseURL: "https://api.openai.com/v1",
+			Model:   "gpt-4o-mini",
+			Hint:    "支持任意第三方中转站，填 Base URL（含 /v1）、模型名和 Key",
+		},
+	}
+}
+
+// LLMChannelConfig defines one provider channel (Primary or Fallback).
+type LLMChannelConfig struct {
+	Name        string
+	Proto       string // "gemini" or "openai"
+	BaseURL     string
+	Model       string
+	APIKey      string
+	Temperature float64
+}
+
+// ChatMessageContext represents one recent message scraped from Tio-IM.
+type ChatMessageContext struct {
+	Mid         string `json:"mid"`
+	Role        string `json:"role"`         // "customer", "self", "system"
+	Sender      string `json:"sender"`
+	ContentType int    `json:"content_type"` // 1=text, 4=voice, 5=video, 6=image, 8=mixed, 9=file, 12=redpacket
+	Text        string `json:"text"`
+	Time        string `json:"time"`
+}
+
+// AIReplyRequest carries all context needed to draft a contextual customer reply.
+type AIReplyRequest struct {
+	ContactName    string
+	MatchedKeyword string
+	Messages       []ChatMessageContext
+	ContactNotes   []ContactNoteEntry
+	MemoryArchive  string
+	ExtraPrompt    string
+	RegenerateHint string
+	SplitSegments  bool
+}
+
+// AIReplyResult holds the parsed AI reply segments and diagnostic metadata.
+type AIReplyResult struct {
+	ShouldReply    bool     `json:"should_reply"`
+	NeedsHuman     bool     `json:"needs_human,omitempty"`
+	MatchedProfile string   `json:"matched_profile"`
+	IntentSummary  string   `json:"intent_summary"`
+	Segments       []string `json:"segments"`
+	Reason         string   `json:"reason"`
+	UsedChannel    string   `json:"used_channel"` // "primary" or "fallback"
+	UsedModel      string   `json:"used_model"`
+	LatencyMs      int64    `json:"latency_ms"`
+	FallbackNote   string   `json:"fallback_note,omitempty"`
+}
+
+type llmHTTPError struct {
+	StatusCode int
+	Body       string
+	Model      string
+}
+
+func (e *llmHTTPError) Error() string {
+	return fmt.Sprintf("模型 %s 返回 HTTP %d: %s", e.Model, e.StatusCode, truncateRunes(e.Body, 220))
+}
+
+func (e *llmHTTPError) isCascadeable() bool {
+	return e.StatusCode == 404 || e.StatusCode == 429 || e.StatusCode == 500 || e.StatusCode == 502 || e.StatusCode == 503 || e.StatusCode == 504
+}
+
+func (e *llmHTTPError) isFallbackable() bool {
+	return e.StatusCode == 402 || e.StatusCode == 403 || e.StatusCode == 404 || e.StatusCode == 429 || e.StatusCode >= 500
+}
+
+// geminiCascadeModels builds the same-key resilience chain for Google Gemini free/preview endpoints.
+func geminiCascadeModels(primaryModel string) []string {
+	primary := strings.TrimSpace(primaryModel)
+	if primary == "" {
+		primary = "gemini-flash-lite-latest"
+	}
+	candidates := []string{
+		primary,
+		"gemini-flash-lite-latest",
+		"gemini-3.5-flash-lite",
+		"gemini-3.5-flash",
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, m := range candidates {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if _, ok := seen[m]; ok {
+			continue
+		}
+		seen[m] = struct{}{}
+		out = append(out, m)
+	}
+	return out
+}
+
+func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = "https://generativelanguage.googleapis.com"
+	}
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", base, url.PathEscape(model), url.QueryEscape(apiKey))
+
+	payload := map[string]any{
+		"contents": []map[string]any{
+			{
+				"role":  "user",
+				"parts": []map[string]string{{"text": userPrompt}},
+			},
+		},
+		"generationConfig": map[string]any{
+			"temperature":     temp,
+			"maxOutputTokens": 1024,
+		},
+	}
+	if strings.TrimSpace(systemPrompt) != "" {
+		payload["system_instruction"] = map[string]any{
+			"parts": []map[string]string{{"text": systemPrompt}},
+		}
+	}
+
+	rawReq, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: 35 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("Gemini 请求异常 (%s): %w", model, err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", &llmHTTPError{StatusCode: resp.StatusCode, Body: string(bodyBytes), Model: model}
+	}
+
+	var parsed struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return "", fmt.Errorf("解析 Gemini 响应失败: %w", err)
+	}
+	var sb strings.Builder
+	if len(parsed.Candidates) > 0 {
+		for _, p := range parsed.Candidates[0].Content.Parts {
+			sb.WriteString(p.Text)
+		}
+	}
+	out := strings.TrimSpace(sb.String())
+	if out == "" {
+		return "", errors.New("Gemini 返回内容为空")
+	}
+	return out, nil
+}
+
+func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "", errors.New("未填写 API Base URL")
+	}
+	endpoint := base
+	if !strings.HasSuffix(endpoint, "/chat/completions") {
+		endpoint += "/chat/completions"
+	}
+
+	msgs := make([]map[string]string, 0, 2)
+	if strings.TrimSpace(systemPrompt) != "" {
+		msgs = append(msgs, map[string]string{"role": "system", "content": systemPrompt})
+	}
+	msgs = append(msgs, map[string]string{"role": "user", "content": userPrompt})
+
+	payload := map[string]any{
+		"model":       strings.TrimSpace(model),
+		"messages":    msgs,
+		"temperature": temp,
+		"max_tokens":  1024,
+		"stream":      false,
+	}
+	rawReq, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(apiKey) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
+
+	client := &http.Client{Timeout: 40 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("接口请求异常 (%s): %w", model, err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", &llmHTTPError{StatusCode: resp.StatusCode, Body: string(bodyBytes), Model: model}
+	}
+
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return "", fmt.Errorf("解析模型响应失败: %w", err)
+	}
+	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
+		return "", errors.New("模型返回内容为空")
+	}
+	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+}
+
+func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, userPrompt string) (string, string, error) {
+	if strings.TrimSpace(ch.APIKey) == "" {
+		return "", ch.Model, errors.New("尚未填写 API Key")
+	}
+	temp := ch.Temperature
+	if temp < 0 || temp > 1.5 {
+		temp = 0.55
+	}
+	if strings.EqualFold(strings.TrimSpace(ch.Proto), "gemini") {
+		models := geminiCascadeModels(ch.Model)
+		var lastErr error
+		for i, m := range models {
+			txt, err := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp)
+			if err == nil {
+				return txt, m, nil
+			}
+			lastErr = err
+			var httpErr *llmHTTPError
+			if errors.As(err, &httpErr) && !httpErr.isCascadeable() {
+				// 400/401 invalid key etc. — no point cascading to another Gemini model with same key
+				return "", m, err
+			}
+			if i+1 < len(models) && ctx.Err() == nil {
+				continue
+			}
+		}
+		return "", ch.Model, lastErr
+	}
+	txt, err := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp)
+	return txt, ch.Model, err
+}
+
+// TestLLMChannel verifies one configured provider channel with a tiny ping prompt.
+func TestLLMChannel(ctx context.Context, ch LLMChannelConfig) (usedModel string, reply string, latencyMs int64, err error) {
+	t0 := time.Now()
+	txt, model, err := invokeLLMChannel(ctx, ch, "你是一个连通性测试助手。", "请只回复两个字：正常")
+	return model, truncateRunes(txt, 60), time.Since(t0).Milliseconds(), err
+}
+
+func buildReplyPrompts(req AIReplyRequest) (string, string) {
+	var sys strings.Builder
+	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】中的角色设定、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
+	if mem := BuildEffectiveMemoryPrompt(req.MemoryArchive, req.ContactName, 48000); mem != "" {
+		sys.WriteString("========== 【前置记忆与话术标准档案】 ==========\n")
+		sys.WriteString(mem)
+		sys.WriteString("\n========== 【档案结束】 ==========\n\n")
+	} else {
+		sys.WriteString("（当前尚未载入专属记忆档案，请以自然接地气、温和有共情力的中文日常口语回复。）\n\n")
+	}
+	if strings.TrimSpace(req.ExtraPrompt) != "" {
+		sys.WriteString("【专属私聊风格与附加指令（高优先级）】\n")
+		sys.WriteString(strings.TrimSpace(req.ExtraPrompt))
+		sys.WriteString("\n\n")
+	}
+	sys.WriteString("【1 对 1 私聊口吻与篇幅硬约束】\n")
+	sys.WriteString("1. 场景隔离：这是 1 对 1 私聊日常聊天，切忌把档案里大群开会/演讲的长篇大论、说教或制度清单照搬进来。\n")
+	sys.WriteString("2. 极其接地气、温和、共情力强：用熟人唠家常的大白话，先真正接住对方当下的情绪和现实处境，语气柔和踏实，绝不端架子、不生硬催促、不说官方客服套话。\n")
+	sys.WriteString("3. 标点与表情：基本纯文字大白话，偶尔顺着语气用逗号或空格断句，极少用表情（情绪特别暖时最多偶尔 1 个 😊 或 👍，不要每句都发表情）。\n")
+	sys.WriteString("4. 共情与业务分寸：客户只是聊日常、分享生活或倾诉辛苦时，就纯共情暖心接话，绝不生硬硬拐业务；只有对方主动问到或话题自然搭上边时，才轻柔顺嘴带一句。\n")
+	sys.WriteString("5. 简短就能把问题讲清楚：一次只回应客户当下最关心的这 1 件事，绝不长篇大论，不一次性堆砌多条数字和规则；日常总字数尽量控制在 20~85 字以内。\n")
+	if req.SplitSegments {
+		sys.WriteString("6. 按真人习惯拆成 1~2 句短消息（复杂问题最多 3 句，每句约 8~35 字，禁止出现“1. 2. 3.”条列或大段落），放入 segments 数组。\n")
+	} else {
+		sys.WriteString("6. 合并为 1 条精炼温和的大白话短回复放入 segments 数组（仅 1 个元素）。\n")
+	}
+	sys.WriteString("7. 未知与核查类事项【严禁盲回】：如果客户询问具体的个人账目/提现到账查询、申请加仓/特批/报销审批，或问到档案里根本没写过的细节，严禁编造或客套敷衍，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
+	sys.WriteString("8. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔或括号舞台说明。\n")
+	sys.WriteString("9. 必须严格输出一个合法 JSON 对象（不要加多余解释），字段格式如下：\n")
+	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一句简短大白话","第二句自然接话"],"reason":"简短说明依据"}`)
+
+	var usr strings.Builder
+	usr.WriteString(fmt.Sprintf("【客户完整备注名】：%s\n", strings.TrimSpace(req.ContactName)))
+	if strings.TrimSpace(req.MatchedKeyword) != "" {
+		usr.WriteString(fmt.Sprintf("【命中监控关键词】：%s\n", strings.TrimSpace(req.MatchedKeyword)))
+	}
+	if len(req.ContactNotes) > 0 {
+		usr.WriteString("\n【本机沉淀的该客户近期交互备忘】：\n")
+		for _, n := range req.ContactNotes {
+			usr.WriteString(fmt.Sprintf("- [%s] 客户曾说「%s」｜意图：%s｜我方曾回：%s\n", n.Time, n.CustomerMsg, n.IntentSummary, n.ReplySummary))
+		}
+	}
+	usr.WriteString("\n【近期私聊记录（按时间从旧到新）】：\n")
+	if len(req.Messages) == 0 {
+		usr.WriteString("（暂无历史文本记录）\n")
+	} else {
+		for _, m := range req.Messages {
+			who := "客户"
+			if m.Role == "self" {
+				who = "我方"
+			} else if m.Role == "system" {
+				who = "系统"
+			}
+			ts := strings.TrimSpace(m.Time)
+			if ts != "" {
+				usr.WriteString(fmt.Sprintf("[%s] %s: %s\n", ts, who, m.Text))
+			} else {
+				usr.WriteString(fmt.Sprintf("%s: %s\n", who, m.Text))
+			}
+		}
+	}
+	if strings.TrimSpace(req.RegenerateHint) != "" {
+		usr.WriteString("\n【人工微调重写要求】：" + strings.TrimSpace(req.RegenerateHint) + "\n")
+	}
+	usr.WriteString("\n请结合档案和上述最新上下文，输出严格 JSON 格式的结果。")
+	return sys.String(), usr.String()
+}
+
+var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
+
+// ParseAIReplyOutput extracts the structured JSON reply or falls back cleanly to plain lines.
+func ParseAIReplyOutput(raw string, splitSegments bool) AIReplyResult {
+	s := strings.TrimSpace(raw)
+	jsonText := s
+	if m := jsonFenceRe.FindStringSubmatch(s); len(m) == 2 {
+		jsonText = strings.TrimSpace(m[1])
+	} else if start := strings.Index(s, "{"); start >= 0 {
+		if end := strings.LastIndex(s, "}"); end > start {
+			jsonText = strings.TrimSpace(s[start : end+1])
+		}
+	}
+
+	var dto struct {
+		ShouldReply    *bool    `json:"should_reply"`
+		NeedsHuman     *bool    `json:"needs_human"`
+		MatchedProfile string   `json:"matched_profile"`
+		IntentSummary  string   `json:"intent_summary"`
+		Segments       []string `json:"segments"`
+		Reply          string   `json:"reply"`
+		Reason         string   `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(jsonText), &dto); err == nil && (len(dto.Segments) > 0 || strings.TrimSpace(dto.Reply) != "" || dto.ShouldReply != nil || dto.NeedsHuman != nil) {
+		res := AIReplyResult{
+			ShouldReply:    true,
+			NeedsHuman:     dto.NeedsHuman != nil && *dto.NeedsHuman,
+			MatchedProfile: strings.TrimSpace(dto.MatchedProfile),
+			IntentSummary:  strings.TrimSpace(dto.IntentSummary),
+			Reason:         strings.TrimSpace(dto.Reason),
+		}
+		if dto.ShouldReply != nil {
+			res.ShouldReply = *dto.ShouldReply
+		}
+		if res.NeedsHuman || !res.ShouldReply {
+			res.ShouldReply = false
+			res.NeedsHuman = true
+			res.Segments = []string{}
+			return res
+		}
+		segs := dto.Segments
+		if len(segs) == 0 && strings.TrimSpace(dto.Reply) != "" {
+			segs = strings.Split(strings.TrimSpace(dto.Reply), "\n")
+		}
+		res.Segments = cleanReplySegments(segs, splitSegments)
+		if len(res.Segments) == 0 {
+			res.ShouldReply = false
+			res.NeedsHuman = true
+		}
+		return res
+	}
+
+	// Plain-text resilient fallback when a lightweight model ignores JSON formatting.
+	cleaned := strings.ReplaceAll(s, "```json", "")
+	cleaned = strings.ReplaceAll(cleaned, "```", "")
+	lines := strings.Split(cleaned, "\n")
+	segs := cleanReplySegments(lines, splitSegments)
+	return AIReplyResult{
+		ShouldReply:    len(segs) > 0,
+		NeedsHuman:     len(segs) == 0,
+		MatchedProfile: "常规跟进",
+		IntentSummary:  "已结合记忆档案生成回复",
+		Segments:       segs,
+		Reason:         "模型以纯文本返回，已自动规整为分段短句",
+	}
+}
+
+func cleanReplySegments(lines []string, splitSegments bool) []string {
+	out := make([]string, 0, 3)
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		// Strip leading bullet markers like "1. " or "- "
+		l = strings.TrimLeft(l, "•-* ")
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		out = append(out, l)
+		if len(out) >= 3 {
+			break
+		}
+	}
+	if !splitSegments && len(out) > 1 {
+		return []string{strings.Join(out, "\n")}
+	}
+	return out
+}
+
+// GenerateAIReply runs Primary channel (with Gemini same-key cascade) and automatically fails over
+// to Fallback channel on 429/402/5xx/timeout errors.
+func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIReplyResult, error) {
+	primary := LLMChannelConfig{
+		Name:        "primary",
+		Proto:       cfg.AIReplyPrimaryProto,
+		BaseURL:     cfg.AIReplyPrimaryURL,
+		Model:       cfg.AIReplyPrimaryModel,
+		APIKey:      cfg.AIReplyPrimaryKey,
+		Temperature: cfg.AIReplyTemperature,
+	}
+	fallback := LLMChannelConfig{
+		Name:        "fallback",
+		Proto:       cfg.AIReplyFallbackProto,
+		BaseURL:     cfg.AIReplyFallbackURL,
+		Model:       cfg.AIReplyFallbackModel,
+		APIKey:      cfg.AIReplyFallbackKey,
+		Temperature: cfg.AIReplyTemperature,
+	}
+
+	sysPrompt, userPrompt := buildReplyPrompts(req)
+	t0 := time.Now()
+
+	raw, usedModel, err := invokeLLMChannel(ctx, primary, sysPrompt, userPrompt)
+	if err == nil {
+		res := ParseAIReplyOutput(raw, req.SplitSegments)
+		res.UsedChannel = "primary"
+		res.UsedModel = usedModel
+		res.LatencyMs = time.Since(t0).Milliseconds()
+		return res, nil
+	}
+
+	primaryErr := err
+	canFallback := cfg.AIReplyFallbackEnabled && strings.TrimSpace(fallback.APIKey) != ""
+	var httpErr *llmHTTPError
+	if errors.As(primaryErr, &httpErr) && !httpErr.isFallbackable() {
+		// Even on 401/400 on primary, fallback still uses a different key/provider, so allow failover!
+		canFallback = canFallback && true
+	}
+	if !canFallback {
+		return AIReplyResult{}, fmt.Errorf("主模型通道调用失败: %w", primaryErr)
+	}
+
+	t1 := time.Now()
+	rawFB, fbModel, fbErr := invokeLLMChannel(ctx, fallback, sysPrompt, userPrompt)
+	if fbErr != nil {
+		return AIReplyResult{}, fmt.Errorf("主通道失败(%v)，备用通道也失败(%v)", primaryErr, fbErr)
+	}
+	res := ParseAIReplyOutput(rawFB, req.SplitSegments)
+	res.UsedChannel = "fallback"
+	res.UsedModel = fbModel
+	res.LatencyMs = time.Since(t1).Milliseconds()
+	res.FallbackNote = fmt.Sprintf("主通道异常已自动切换至备用模型 %s", fbModel)
+	return res, nil
+}
+
+// LearningDigestResult holds the structured Markdown addendum distilled from human replies.
+type LearningDigestResult struct {
+	Heading     string `json:"heading"`
+	Summary     string `json:"summary"`
+	Markdown    string `json:"markdown"`
+	UsedChannel string `json:"used_channel"`
+	UsedModel   string `json:"used_model"`
+	LatencyMs   int64  `json:"latency_ms"`
+}
+
+// GenerateLearningDigest distills recent manual human replies into a clean Markdown update proposal
+// ready for human review before committing to the memory archive.
+func GenerateLearningDigest(ctx context.Context, cfg Config, samples []ManualReplySample, archiveOutline string) (LearningDigestResult, error) {
+	if len(samples) == 0 {
+		return LearningDigestResult{}, errors.New("暂无可整理的人工回复样本")
+	}
+
+	var sys strings.Builder
+	sys.WriteString("你是一名沟通档案整理助手。请仔细学习下方【人工亲手回复客户的真实样本】，对照【现有档案结构】，提炼出结构清晰、精炼实用的 Markdown 增量更新内容，供人工审核后追加到沟通记忆档案中。\n\n")
+	sys.WriteString("【整理硬要求】\n")
+	sys.WriteString("1. 原汁原味保留人工回复的真实大白话表达、共情切入点与简洁节奏，绝不要把人工简短自然的话扩写成官话套话。\n")
+	sys.WriteString("2. 按以下 3 个清晰小节整理（没有内容的某小节可省略，不要凑字数）：\n")
+	sys.WriteString("   - **一、客户跟进进展更新**：记录对应客户的最新状态、关心点与后续应对要点。\n")
+	sys.WriteString("   - **二、人工实战话术范例沉淀**：提炼「遇到什么场景/问题 → 人工真实怎么说（保留原句范例）」便于后续复用。\n")
+	sys.WriteString("   - **三、AI 语气与策略修正要点**：如果样本包含「AI 原草稿 vs 人工修改后」对比，总结 AI 下次应避免什么、改成什么语气。\n")
+	sys.WriteString("3. 严禁编造样本里没出现的数字、承诺或事实。\n")
+	sys.WriteString("4. 必须严格输出一个合法 JSON 对象：\n")
+	sys.WriteString(`{"heading":"人工回复学习归档（YYYY-MM-DD HH:MM）","summary":"一句话概括本次学到的核心收获","markdown":"整理好的完整 Markdown 正文（不含最外层大标题）"}`)
+
+	var usr strings.Builder
+	if strings.TrimSpace(archiveOutline) != "" {
+		usr.WriteString("【现有记忆档案目录大纲】：\n")
+		usr.WriteString(strings.TrimSpace(archiveOutline))
+		usr.WriteString("\n\n")
+	}
+	usr.WriteString(fmt.Sprintf("【本次新增的 %d 条人工真实回复样本】：\n", len(samples)))
+	for i, sp := range samples {
+		usr.WriteString(fmt.Sprintf("\n--- 样本 #%d（时间：%s｜来源：%s｜客户：%s）---\n", i+1, sp.CapturedAt, sp.SourceLabel(), sp.ContactName))
+		if strings.TrimSpace(sp.ContextSnippet) != "" {
+			usr.WriteString("近期上下文：\n" + strings.TrimSpace(sp.ContextSnippet) + "\n")
+		}
+		if strings.TrimSpace(sp.CustomerText) != "" {
+			usr.WriteString("客户提问/消息：" + strings.TrimSpace(sp.CustomerText) + "\n")
+		}
+		if strings.TrimSpace(sp.AIOriginalText) != "" {
+			usr.WriteString("AI 原生成草稿：" + strings.TrimSpace(sp.AIOriginalText) + "\n")
+		}
+		usr.WriteString("人工最终真实回复：" + strings.TrimSpace(sp.HumanReplyText) + "\n")
+	}
+	usr.WriteString("\n请提炼出可直接审阅并追加进记忆档案的严格 JSON 结果。")
+
+	primary := LLMChannelConfig{
+		Name:        "primary",
+		Proto:       cfg.AIReplyPrimaryProto,
+		BaseURL:     cfg.AIReplyPrimaryURL,
+		Model:       cfg.AIReplyPrimaryModel,
+		APIKey:      cfg.AIReplyPrimaryKey,
+		Temperature: 0.35,
+	}
+	fallback := LLMChannelConfig{
+		Name:        "fallback",
+		Proto:       cfg.AIReplyFallbackProto,
+		BaseURL:     cfg.AIReplyFallbackURL,
+		Model:       cfg.AIReplyFallbackModel,
+		APIKey:      cfg.AIReplyFallbackKey,
+		Temperature: 0.35,
+	}
+
+	t0 := time.Now()
+	usedCh := "primary"
+	raw, usedModel, err := invokeLLMChannel(ctx, primary, sys.String(), usr.String())
+	if err != nil {
+		if cfg.AIReplyFallbackEnabled && strings.TrimSpace(fallback.APIKey) != "" {
+			t0 = time.Now()
+			usedCh = "fallback"
+			raw, usedModel, err = invokeLLMChannel(ctx, fallback, sys.String(), usr.String())
+		}
+		if err != nil {
+			return LearningDigestResult{}, fmt.Errorf("AI 整理人工学习样本失败: %w", err)
+		}
+	}
+
+	res := parseLearningDigestOutput(raw)
+	res.UsedChannel = usedCh
+	res.UsedModel = usedModel
+	res.LatencyMs = time.Since(t0).Milliseconds()
+	return res, nil
+}
+
+func parseLearningDigestOutput(raw string) LearningDigestResult {
+	s := strings.TrimSpace(raw)
+	jsonText := s
+	if m := jsonFenceRe.FindStringSubmatch(s); len(m) == 2 {
+		jsonText = strings.TrimSpace(m[1])
+	} else if start := strings.Index(s, "{"); start >= 0 {
+		if end := strings.LastIndex(s, "}"); end > start {
+			jsonText = strings.TrimSpace(s[start : end+1])
+		}
+	}
+
+	var dto struct {
+		Heading  string `json:"heading"`
+		Summary  string `json:"summary"`
+		Markdown string `json:"markdown"`
+	}
+	defaultHeading := "人工回复学习归档（" + time.Now().Format("2006-01-02 15:04") + "）"
+	if json.Unmarshal([]byte(jsonText), &dto) == nil && strings.TrimSpace(dto.Markdown) != "" {
+		hd := strings.TrimSpace(dto.Heading)
+		if hd == "" {
+			hd = defaultHeading
+		}
+		sum := strings.TrimSpace(dto.Summary)
+		if sum == "" {
+			sum = "已从最新人工回复中提炼出客户进展与实战话术范例"
+		}
+		return LearningDigestResult{
+			Heading:  hd,
+			Summary:  sum,
+			Markdown: strings.TrimSpace(dto.Markdown),
+		}
+	}
+	// Plain Markdown fallback
+	cleaned := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "```markdown", ""), "```", ""))
+	return LearningDigestResult{
+		Heading:  defaultHeading,
+		Summary:  "已从最新人工回复中提炼出可审核的学习增量",
+		Markdown: cleaned,
+	}
+}

@@ -131,7 +131,8 @@ type Bot struct {
 	browserRecycler   func(cfg Config, reason string) (context.Context, error) // optional test hook
 	singleAcctTimeout time.Duration                                            // defaults to 3 * time.Minute
 
-	Viewport *ViewportBridge
+	Viewport  *ViewportBridge
+	AutoReply *AutoReplyService
 
 	status BotStatus
 	logs   []LogEntry
@@ -168,6 +169,7 @@ func NewBot(appDir string, embeddedView bool) *Bot {
 		skipWaitCh:  make(chan struct{}, 1),
 	}
 	b.Viewport = NewViewportBridge(b)
+	b.AutoReply = NewAutoReplyService(b, appDir)
 	return b
 }
 
@@ -398,6 +400,9 @@ func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
 
 func (b *Bot) Start(cfg Config) error {
 	cfg.Normalize()
+	if b.AutoReply != nil && b.AutoReply.IsRunning() {
+		return errors.New("请先停止「AI 客服」红点监听，再启动批量自动切号任务（避免争抢同一个浏览器）")
+	}
 	accounts := ParseAccounts(cfg.AccountsText)
 	if len(accounts) == 0 {
 		return errors.New("请先在「账号与切号」页签粘贴至少一个账号密码（每行格式：账号 密码 或 账号----密码）")
@@ -586,6 +591,9 @@ func (b *Bot) stopAndWait(timeout time.Duration) {
 }
 
 func (b *Bot) CloseBrowser() {
+	if b.AutoReply != nil {
+		b.AutoReply.Stop()
+	}
 	b.stopAndWait(2 * time.Second)
 	b.mu.Lock()
 	b.closeBrowserLocked()
@@ -3123,6 +3131,9 @@ func (b *Bot) SendDiningPhotosToGroup(ctx context.Context, cfg Config, targetGro
 
 	if state == "running" || state == "waiting_verify" || state == "stopping" {
 		return res, errors.New("当前正在执行批量自动发言，请先点击底部「暂停」后再手动发聚餐图，避免争抢同一个浏览器")
+	}
+	if b.AutoReply != nil && b.AutoReply.IsRunning() {
+		return res, errors.New("当前「AI 客服」红点监听正在运行，请先停止监听后再发聚餐图，避免争抢同一个浏览器")
 	}
 
 	var picked []DiningPhotoInfo
