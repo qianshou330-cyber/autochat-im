@@ -1790,6 +1790,14 @@ func (s *AutoReplyService) sendSegmentsToChatLocked(runCtx, browserCtx context.C
 	if len(segments) == 0 {
 		return errors.New("回复内容为空")
 	}
+	// Layer 5 Physical Outbound Firewall: strictly forbid raw JSON / internal AI protocol fields
+	// from EVER being typed or sent into the IM window (protects both auto-send and draft confirm-send).
+	if err := validateOutboundChatSegments(segments); err != nil {
+		if s.bot != nil {
+			s.bot.Log("error", "🛑 安全防火墙拦截（客户「%s」）：%v", contactName, err)
+		}
+		return err
+	}
 	// Ensure target chat is active right before sending so we NEVER send to the wrong person!
 	if chatID != "" || contactName != "" {
 		if _, err := openChatByIDInBrowser(runCtx, browserCtx, chatID, contactName); err != nil {

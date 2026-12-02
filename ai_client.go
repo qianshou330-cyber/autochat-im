@@ -158,6 +158,7 @@ type AIReplyResult struct {
 	LatencyMs       int64    `json:"latency_ms"`
 	FallbackNote    string   `json:"fallback_note,omitempty"`
 	GuardRewritten  bool     `json:"guard_rewritten,omitempty"`
+	ParseError      bool     `json:"parse_error,omitempty"`
 }
 
 type llmHTTPError struct {
@@ -206,12 +207,20 @@ func geminiCascadeModels(primaryModel string) []string {
 	return out
 }
 
-func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64) (string, error) {
+func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
 	}
 	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", base, url.PathEscape(model), url.QueryEscape(apiKey))
+
+	genCfg := map[string]any{
+		"temperature":     temp,
+		"maxOutputTokens": 1536,
+	}
+	if forceJSON {
+		genCfg["responseMimeType"] = "application/json"
+	}
 
 	payload := map[string]any{
 		"contents": []map[string]any{
@@ -220,10 +229,7 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 				"parts": []map[string]string{{"text": userPrompt}},
 			},
 		},
-		"generationConfig": map[string]any{
-			"temperature":     temp,
-			"maxOutputTokens": 1024,
-		},
+		"generationConfig": genCfg,
 	}
 	if strings.TrimSpace(systemPrompt) != "" {
 		payload["system_instruction"] = map[string]any{
@@ -305,7 +311,7 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 		"model":       strings.TrimSpace(model),
 		"messages":    msgs,
 		"temperature": temp,
-		"max_tokens":  1024,
+		"max_tokens":  1536,
 		"stream":      false,
 	}
 	rawReq, err := json.Marshal(payload)
@@ -356,7 +362,7 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 }
 
-func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, userPrompt string) (string, string, error) {
+func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, userPrompt string, forceJSON bool) (string, string, error) {
 	if strings.TrimSpace(ch.APIKey) == "" {
 		return "", ch.Model, errors.New("尚未填写 API Key")
 	}
@@ -368,12 +374,21 @@ func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, us
 		models := geminiCascadeModels(ch.Model)
 		var lastErr error
 		for i, m := range models {
-			txt, err := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp)
+			txt, err := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON)
 			if err == nil {
 				return txt, m, nil
 			}
-			lastErr = err
+			// Graceful downgrade if an older Gemini proxy/model rejects responseMimeType with HTTP 400
 			var httpErr *llmHTTPError
+			if forceJSON && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
+				lowBody := strings.ToLower(httpErr.Body)
+				if strings.Contains(lowBody, "responsemimetype") || strings.Contains(lowBody, "response_mime_type") || strings.Contains(lowBody, "json mode") {
+					if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false); err2 == nil {
+						return txt2, m, nil
+					}
+				}
+			}
+			lastErr = err
 			if errors.As(err, &httpErr) && !httpErr.isCascadeable() {
 				// 400/401 invalid key etc. — no point cascading to another Gemini model with same key
 				return "", m, err
@@ -391,7 +406,7 @@ func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, us
 // TestLLMChannel verifies one configured provider channel with a tiny ping prompt.
 func TestLLMChannel(ctx context.Context, ch LLMChannelConfig) (usedModel string, reply string, latencyMs int64, err error) {
 	t0 := time.Now()
-	txt, model, err := invokeLLMChannel(ctx, ch, "你是一个连通性测试助手。", "请只回复两个字：正常")
+	txt, model, err := invokeLLMChannel(ctx, ch, "你是一个连通性测试助手。", "请只回复两个字：正常", false)
 	return model, truncateRunes(txt, 60), time.Since(t0).Milliseconds(), err
 }
 
@@ -542,9 +557,253 @@ func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryC
 	return "", false
 }
 
-var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
+var (
+	jsonFenceRe         = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
+	jsonTrailingJunkRe  = regexp.MustCompile(`"\s*[^",}\]\s][^",}\]]{0,24}\s*\}$`)
+	jsonTrailingCommaRe = regexp.MustCompile(`,\s*([}\]])`)
+	shouldReplyFieldRe  = regexp.MustCompile(`"should_reply"\s*:\s*(true|false)`)
+	needsHumanFieldRe   = regexp.MustCompile(`"needs_human"\s*:\s*(true|false)`)
+	matchedProfFieldRe  = regexp.MustCompile(`"matched_profile"\s*:\s*"([^"\\]{0,120})"`)
+	intentSummFieldRe   = regexp.MustCompile(`"intent_summary"\s*:\s*"([^"\\]{0,200})"`)
+	jsonKeyValLeakRe    = regexp.MustCompile(`"[a-z_]{3,24}"\s*:\s*(?:true|false|\[|"|\d)`)
+)
 
-// ParseAIReplyOutput extracts the structured JSON reply or falls back cleanly to plain lines.
+// looksLikeRawAIProtocolOrJSON detects raw AI JSON objects, internal schema keys,
+// markdown JSON fences, or AI self-exposure phrases so they can NEVER be sent to a customer.
+func looksLikeRawAIProtocolOrJSON(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	// 1) Internal AI JSON schema field names
+	for _, marker := range []string{
+		`"should_reply"`, `"needs_human"`, `"matched_profile"`, `"intent_summary"`,
+		`"segments"`, `"reason":`, `"reason" :`,
+		"should_reply", "needs_human", "matched_profile", "intent_summary",
+		"```json",
+		"作为ai", "作为一个ai", "作为人工智能", "根据记忆档案", "以下是回复建议",
+		"精准命中的档案情景原条", "自动质检拦截", "【前置记忆",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	// 2) Any raw JSON object wrapper containing key:value pairs
+	if (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "```")) && jsonKeyValLeakRe.MatchString(low) {
+		return true
+	}
+	return false
+}
+
+// validateOutboundChatSegments is the final zero-trust firewall executed immediately before
+// typing into Tio-IM (protecting BOTH full-auto sends and manual draft confirm-sends).
+func validateOutboundChatSegments(segments []string) error {
+	if len(segments) == 0 {
+		return errors.New("回复内容为空")
+	}
+	for i, seg := range segments {
+		if looksLikeRawAIProtocolOrJSON(seg) {
+			return fmt.Errorf("第 %d 条待发内容疑似原始 JSON 或内部 AI 协议字段，安全防火墙已强制拦截阻断发送", i+1)
+		}
+	}
+	return nil
+}
+
+// escapeRawNewlinesInJSONStrings fixes literal unescaped CR/LF inside quoted JSON strings.
+func escapeRawNewlinesInJSONStrings(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s) + 16)
+	inStr := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			sb.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && inStr {
+			sb.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			inStr = !inStr
+			sb.WriteByte(c)
+			continue
+		}
+		if inStr && c == '\n' {
+			sb.WriteString(`\n`)
+			continue
+		}
+		if inStr && c == '\r' {
+			continue
+		}
+		sb.WriteByte(c)
+	}
+	return sb.String()
+}
+
+// repairJSONText safely repairs common lightweight-LLM JSON syntax glitches such as
+// stray trailing tokens before "}" (e.g. `"-1}` -> `"}`), trailing commas, and unescaped newlines.
+func repairJSONText(s string) string {
+	out := strings.TrimSpace(s)
+	out = escapeRawNewlinesInJSONStrings(out)
+	out = jsonTrailingJunkRe.ReplaceAllString(out, `"}`)
+	out = jsonTrailingCommaRe.ReplaceAllString(out, `$1`)
+	return strings.TrimSpace(out)
+}
+
+// extractBalancedJSONArray locates `"<key>" : [ ... ]` inside a possibly truncated or corrupted
+// JSON blob using a quote- and escape-aware bracket scanner.
+func extractBalancedJSONArray(raw, key string) (string, bool) {
+	needle := `"` + key + `"`
+	idx := strings.Index(raw, needle)
+	if idx < 0 {
+		return "", false
+	}
+	i := idx + len(needle)
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+		i++
+	}
+	if i >= len(raw) || raw[i] != ':' {
+		return "", false
+	}
+	i++
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+		i++
+	}
+	if i >= len(raw) || raw[i] != '[' {
+		return "", false
+	}
+	start := i
+	depth := 0
+	inStr := false
+	escaped := false
+	for ; i < len(raw); i++ {
+		c := raw[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && inStr {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			inStr = !inStr
+			continue
+		}
+		if inStr {
+			continue
+		}
+		if c == '[' {
+			depth++
+		} else if c == ']' {
+			depth--
+			if depth == 0 {
+				return raw[start : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+type aiReplyJSONDTO struct {
+	ShouldReply    *bool    `json:"should_reply"`
+	NeedsHuman     *bool    `json:"needs_human"`
+	MatchedProfile string   `json:"matched_profile"`
+	IntentSummary  string   `json:"intent_summary"`
+	Segments       []string `json:"segments"`
+	Reply          string   `json:"reply"`
+	Reason         string   `json:"reason"`
+}
+
+func finalizeAIReplyFromDTO(dto aiReplyJSONDTO, splitSegments bool) AIReplyResult {
+	res := AIReplyResult{
+		ShouldReply:    true,
+		NeedsHuman:     dto.NeedsHuman != nil && *dto.NeedsHuman,
+		MatchedProfile: strings.TrimSpace(dto.MatchedProfile),
+		IntentSummary:  strings.TrimSpace(dto.IntentSummary),
+		Reason:         strings.TrimSpace(dto.Reason),
+	}
+	if dto.ShouldReply != nil {
+		res.ShouldReply = *dto.ShouldReply
+	}
+	if res.NeedsHuman || !res.ShouldReply {
+		res.ShouldReply = false
+		res.NeedsHuman = true
+		res.Segments = []string{}
+		return res
+	}
+	segs := dto.Segments
+	if len(segs) == 0 && strings.TrimSpace(dto.Reply) != "" {
+		segs = strings.Split(strings.TrimSpace(dto.Reply), "\n")
+	}
+	res.Segments = cleanReplySegments(segs, splitSegments)
+	if len(res.Segments) == 0 {
+		res.ShouldReply = false
+		res.NeedsHuman = true
+		return res
+	}
+	if err := validateOutboundChatSegments(res.Segments); err != nil {
+		return AIReplyResult{
+			ShouldReply: false,
+			NeedsHuman:  true,
+			ParseError:  true,
+			Segments:    []string{},
+			Reason:      err.Error(),
+		}
+	}
+	return res
+}
+
+func rescueAIReplyFromBrokenJSON(s string, splitSegments bool) (AIReplyResult, bool) {
+	var dto aiReplyJSONDTO
+	hasMeta := false
+	if m := shouldReplyFieldRe.FindStringSubmatch(s); len(m) == 2 {
+		v := m[1] == "true"
+		dto.ShouldReply = &v
+		hasMeta = true
+	}
+	if m := needsHumanFieldRe.FindStringSubmatch(s); len(m) == 2 {
+		v := m[1] == "true"
+		dto.NeedsHuman = &v
+		hasMeta = true
+	}
+	if m := matchedProfFieldRe.FindStringSubmatch(s); len(m) == 2 {
+		dto.MatchedProfile = m[1]
+	}
+	if m := intentSummFieldRe.FindStringSubmatch(s); len(m) == 2 {
+		dto.IntentSummary = m[1]
+	}
+
+	if arrRaw, ok := extractBalancedJSONArray(s, "segments"); ok {
+		var segs []string
+		if json.Unmarshal([]byte(arrRaw), &segs) != nil {
+			_ = json.Unmarshal([]byte(repairJSONText(arrRaw)), &segs)
+		}
+		if len(segs) > 0 {
+			dto.Segments = segs
+			dto.Reason = "已从轻度损坏 JSON 中精准抢救出完整回复气泡"
+			res := finalizeAIReplyFromDTO(dto, splitSegments)
+			if !res.ParseError {
+				return res, true
+			}
+		}
+	}
+
+	// If the model explicitly flagged needs_human=true or should_reply=false even in broken JSON, honor zero-reply safely.
+	if hasMeta && ((dto.NeedsHuman != nil && *dto.NeedsHuman) || (dto.ShouldReply != nil && !*dto.ShouldReply)) {
+		dto.Reason = "模型标记需人工核实（已安全留空不盲回）"
+		return finalizeAIReplyFromDTO(dto, splitSegments), true
+	}
+	return AIReplyResult{}, false
+}
+
+// ParseAIReplyOutput extracts the structured JSON reply with resilient broken-JSON repair &
+// segments rescue, and strictly blocks raw JSON/internal protocol leakage from ever falling back to plain text.
 func ParseAIReplyOutput(raw string, splitSegments bool) AIReplyResult {
 	s := strings.TrimSpace(raw)
 	jsonText := s
@@ -553,52 +812,56 @@ func ParseAIReplyOutput(raw string, splitSegments bool) AIReplyResult {
 	} else if start := strings.Index(s, "{"); start >= 0 {
 		if end := strings.LastIndex(s, "}"); end > start {
 			jsonText = strings.TrimSpace(s[start : end+1])
+		} else {
+			jsonText = strings.TrimSpace(s[start:])
 		}
 	}
 
-	var dto struct {
-		ShouldReply    *bool    `json:"should_reply"`
-		NeedsHuman     *bool    `json:"needs_human"`
-		MatchedProfile string   `json:"matched_profile"`
-		IntentSummary  string   `json:"intent_summary"`
-		Segments       []string `json:"segments"`
-		Reply          string   `json:"reply"`
-		Reason         string   `json:"reason"`
-	}
+	// Attempt 1: strict JSON unmarshal
+	var dto aiReplyJSONDTO
 	if err := json.Unmarshal([]byte(jsonText), &dto); err == nil && (len(dto.Segments) > 0 || strings.TrimSpace(dto.Reply) != "" || dto.ShouldReply != nil || dto.NeedsHuman != nil) {
-		res := AIReplyResult{
-			ShouldReply:    true,
-			NeedsHuman:     dto.NeedsHuman != nil && *dto.NeedsHuman,
-			MatchedProfile: strings.TrimSpace(dto.MatchedProfile),
-			IntentSummary:  strings.TrimSpace(dto.IntentSummary),
-			Reason:         strings.TrimSpace(dto.Reason),
-		}
-		if dto.ShouldReply != nil {
-			res.ShouldReply = *dto.ShouldReply
-		}
-		if res.NeedsHuman || !res.ShouldReply {
-			res.ShouldReply = false
-			res.NeedsHuman = true
-			res.Segments = []string{}
-			return res
-		}
-		segs := dto.Segments
-		if len(segs) == 0 && strings.TrimSpace(dto.Reply) != "" {
-			segs = strings.Split(strings.TrimSpace(dto.Reply), "\n")
-		}
-		res.Segments = cleanReplySegments(segs, splitSegments)
-		if len(res.Segments) == 0 {
-			res.ShouldReply = false
-			res.NeedsHuman = true
-		}
-		return res
+		return finalizeAIReplyFromDTO(dto, splitSegments)
 	}
 
-	// Plain-text resilient fallback when a lightweight model ignores JSON formatting.
+	// Attempt 2: repaired JSON unmarshal (fixes stray "-1}", trailing commas, raw newlines)
+	repaired := repairJSONText(jsonText)
+	if repaired != jsonText {
+		var dto2 aiReplyJSONDTO
+		if err := json.Unmarshal([]byte(repaired), &dto2); err == nil && (len(dto2.Segments) > 0 || strings.TrimSpace(dto2.Reply) != "" || dto2.ShouldReply != nil || dto2.NeedsHuman != nil) {
+			return finalizeAIReplyFromDTO(dto2, splitSegments)
+		}
+	}
+
+	// Attempt 3: balanced "segments":[...] array rescue when e.g. "reason" was truncated or corrupted
+	if rescued, ok := rescueAIReplyFromBrokenJSON(s, splitSegments); ok {
+		return rescued
+	}
+
+	// Layer 3 Firewall: NEVER treat a broken JSON / internal protocol blob as plain chat text!
+	if looksLikeRawAIProtocolOrJSON(s) || looksLikeRawAIProtocolOrJSON(jsonText) {
+		return AIReplyResult{
+			ShouldReply: false,
+			NeedsHuman:  true,
+			ParseError:  true,
+			Segments:    []string{},
+			Reason:      "模型返回了损坏的 JSON/内部协议报文，已强制拦截防泄露",
+		}
+	}
+
+	// Plain-text fallback ONLY for genuinely clean non-JSON responses
 	cleaned := strings.ReplaceAll(s, "```json", "")
 	cleaned = strings.ReplaceAll(cleaned, "```", "")
 	lines := strings.Split(cleaned, "\n")
 	segs := cleanReplySegments(lines, splitSegments)
+	if len(segs) > 0 && validateOutboundChatSegments(segs) != nil {
+		return AIReplyResult{
+			ShouldReply: false,
+			NeedsHuman:  true,
+			ParseError:  true,
+			Segments:    []string{},
+			Reason:      "模型纯文本输出命中内部协议拦截规则，已强制阻断",
+		}
+	}
 	return AIReplyResult{
 		ShouldReply:    len(segs) > 0,
 		NeedsHuman:     len(segs) == 0,
@@ -657,11 +920,26 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 
 	invokeAndGuard := func(ch LLMChannelConfig, channelName string) (AIReplyResult, error) {
 		t0 := time.Now()
-		raw, usedModel, err := invokeLLMChannel(ctx, ch, sysPrompt, userPrompt)
+		raw, usedModel, err := invokeLLMChannel(ctx, ch, sysPrompt, userPrompt, true)
 		if err != nil {
 			return AIReplyResult{}, err
 		}
 		res := ParseAIReplyOutput(raw, req.SplitSegments)
+
+		// Layer 4: If JSON was unrecoverably corrupted (ParseError), retry once with strict JSON reminder.
+		if res.ParseError && ctx.Err() == nil {
+			retryJSONPrompt := userPrompt + "\n\n【🚨 格式修复重试】上一次输出因为 JSON 语法损坏或包含多余字符被系统安全拦截。请严格只输出一个合法 JSON 对象（不要加 markdown 代码块，不要在字符串引号外或结尾加任何多余数字/符号），确保 segments 里全是干净的自然中文私聊短句！"
+			if rawRetry, modelRetry, errRetry := invokeLLMChannel(ctx, ch, sysPrompt, retryJSONPrompt, true); errRetry == nil {
+				res = ParseAIReplyOutput(rawRetry, req.SplitSegments)
+				if modelRetry != "" {
+					usedModel = modelRetry
+				}
+			}
+		}
+		if res.ParseError {
+			return AIReplyResult{}, errors.New("AI 返回了损坏的 JSON 报文，安全防火墙已强制拦截（未向客户发送任何原始报文）")
+		}
+
 		if issue, needRewrite := detectStallingOrHollowReply(res, retrieved, req.Messages); needRewrite && ctx.Err() == nil {
 			rewritePrompt := userPrompt + fmt.Sprintf(
 				"\n\n【🚨 自动质检拦截 · 请立即纠偏重写（最高优先级）】\n"+
@@ -674,9 +952,9 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 				strings.Join(res.Segments, " / "),
 				issue,
 			)
-			if raw2, model2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt); err2 == nil {
+			if raw2, model2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt, true); err2 == nil {
 				res2 := ParseAIReplyOutput(raw2, req.SplitSegments)
-				if res2.ShouldReply && !res2.NeedsHuman && len(res2.Segments) > 0 {
+				if !res2.ParseError && res2.ShouldReply && !res2.NeedsHuman && len(res2.Segments) > 0 {
 					res = res2
 					res.GuardRewritten = true
 					if model2 != "" {
@@ -685,6 +963,14 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 				}
 			}
 		}
+
+		// Final output sanity check before returning segments to autoreply queue
+		if res.ShouldReply && len(res.Segments) > 0 {
+			if verr := validateOutboundChatSegments(res.Segments); verr != nil {
+				return AIReplyResult{}, verr
+			}
+		}
+
 		res.MatchedSections = matchedSections
 		res.UsedChannel = channelName
 		res.UsedModel = usedModel
@@ -786,12 +1072,12 @@ func GenerateLearningDigest(ctx context.Context, cfg Config, samples []ManualRep
 
 	t0 := time.Now()
 	usedCh := "primary"
-	raw, usedModel, err := invokeLLMChannel(ctx, primary, sys.String(), usr.String())
+	raw, usedModel, err := invokeLLMChannel(ctx, primary, sys.String(), usr.String(), true)
 	if err != nil {
 		if cfg.AIReplyFallbackEnabled && strings.TrimSpace(fallback.APIKey) != "" {
 			t0 = time.Now()
 			usedCh = "fallback"
-			raw, usedModel, err = invokeLLMChannel(ctx, fallback, sys.String(), usr.String())
+			raw, usedModel, err = invokeLLMChannel(ctx, fallback, sys.String(), usr.String(), true)
 		}
 		if err != nil {
 			return LearningDigestResult{}, fmt.Errorf("AI 整理人工学习样本失败: %w", err)

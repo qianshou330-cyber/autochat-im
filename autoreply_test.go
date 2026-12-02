@@ -1452,6 +1452,131 @@ func readAllLimit(r interface{ Read([]byte) (int, error) }, max int64) ([]byte, 
 	return buf.Bytes(), nil
 }
 
+func TestJSONLeak5LayerFirewallAndBrokenJSONRescue(t *testing.T) {
+	// 1) Exact incident reproduction: trailing garbage `"-1}` after reason closing quote
+	brokenTrailing := `{"should_reply":true,"needs_human":false,"matched_profile":"业务制度答疑","intent_summary":"客户追问全部奖励明细","segments":["哈哈，这回账给你盘得明明白白了吧？","直推 5 位伙伴的推广补助加上餐补一共 1 万块，再加 600 元晋升支持金和 3000 元阶梯成长奖，到手直接 13600 块！","还不算每月 1 号、11 号、21 号发三次的长期绩效奖，还有啥不清楚的尽管问！"],"reason":"把全部奖励明细当场算清楚。"-1}`
+	res1 := ParseAIReplyOutput(brokenTrailing, true)
+	if res1.ParseError || !res1.ShouldReply || len(res1.Segments) != 3 {
+		t.Fatalf("expected broken `-1}` JSON to rescue all 3 clean bubbles, got: %+v", res1)
+	}
+	for _, seg := range res1.Segments {
+		if looksLikeRawAIProtocolOrJSON(seg) || strings.Contains(seg, "should_reply") || strings.Contains(seg, "-1}") {
+			t.Fatalf("rescued segment leaked raw JSON: %q", seg)
+		}
+	}
+
+	// 2) Truncated JSON cut off mid-"reason" with intact "segments":[...] array
+	truncated := `{"should_reply":true,"needs_human":false,"matched_profile":"答疑","segments":["第一句：请朋友吃饭提前报备公司给报销。","第二句：每天 7:30、11:50、17:50、21:30 滚动发圈发新删旧。"],"reason":"正准备写依据但被截断`
+	res2 := ParseAIReplyOutput(truncated, true)
+	if res2.ParseError || !res2.ShouldReply || len(res2.Segments) != 2 {
+		t.Fatalf("expected truncated JSON to rescue 2 clean bubbles, got: %+v", res2)
+	}
+
+	// 3) Unrecoverably garbled JSON blob MUST NEVER fall back to plain-text sending!
+	garbled := `{"should_reply":true,"needs_human":false,"matched_profile":"测试档","intent_summary":"问规则","segments":["未闭合的字符串`
+	res3 := ParseAIReplyOutput(garbled, true)
+	if !res3.ParseError || res3.ShouldReply || !res3.NeedsHuman || len(res3.Segments) != 0 {
+		t.Fatalf("Layer 3 FAILED: unrecoverable JSON must set ParseError=true & empty segments, got: %+v", res3)
+	}
+
+	// 4) Layer 4: GenerateAIReply auto-retries once on ParseError, and hard-errors if retry still garbled
+	var retryCalls atomic.Int32
+	mockRetrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := retryCalls.Add(1)
+		content := garbled
+		if n == 2 {
+			content = `{"should_reply":true,"needs_human":false,"matched_profile":"测试","intent_summary":"问候","segments":["好的没问题，随时沟通！"],"reason":"重试恢复"}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": content}}},
+		})
+	}))
+	defer mockRetrySrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.AIReplyPrimaryProto = "openai"
+	cfg.AIReplyPrimaryURL = mockRetrySrv.URL
+	cfg.AIReplyPrimaryModel = "mock-json"
+	cfg.AIReplyPrimaryKey = "sk-test"
+	resRetry, err := GenerateAIReply(context.Background(), cfg, AIReplyRequest{
+		ContactName:   "测试客户",
+		SplitSegments: true,
+		Messages:      []ChatMessageContext{{Role: "customer", Text: "在吗"}},
+	})
+	if err != nil || retryCalls.Load() != 2 || len(resRetry.Segments) != 1 || resRetry.Segments[0] != "好的没问题，随时沟通！" {
+		t.Fatalf("Layer 4 retry recovery failed: err=%v calls=%d res=%+v", err, retryCalls.Load(), resRetry)
+	}
+
+	// Always-garbled LLM must return a hard error and NEVER produce sendable segments
+	alwaysBadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": garbled}}},
+		})
+	}))
+	defer alwaysBadSrv.Close()
+	cfgBad := cfg
+	cfgBad.AIReplyPrimaryURL = alwaysBadSrv.URL
+	if resBad, berr := GenerateAIReply(context.Background(), cfgBad, AIReplyRequest{
+		ContactName: "测试客户",
+		Messages:    []ChatMessageContext{{Role: "customer", Text: "在吗"}},
+	}); berr == nil || len(resBad.Segments) > 0 {
+		t.Fatalf("Layer 4 FAILED: always-garbled JSON must return hard error & zero segments, got err=%v res=%+v", berr, resBad)
+	}
+
+	// 5) Layer 5 Physical Outbound Firewall blocks raw JSON & AI self-leaks before typing into IM
+	svc := NewAutoReplyService(NewBot(t.TempDir(), false), t.TempDir())
+	for _, evil := range []string{
+		brokenTrailing,
+		`{"should_reply":true,"segments":["hello"]}`,
+		`根据记忆档案，我作为AI建议您这样做`,
+		"```json\n{\"reply\":\"hi\"}\n```",
+	} {
+		if err := svc.sendSegmentsToChatLocked(context.Background(), nil, "c1", "测试客户", []string{evil}); err == nil {
+			t.Fatalf("Layer 5 FAILED: outbound firewall did NOT block raw protocol payload: %q", evil)
+		}
+	}
+	// Legitimate natural Chinese chat with numbers, colons, quotes must NOT be falsely blocked
+	for _, okMsg := range []string{
+		"每天 7:30、11:50、17:50、21:30 四个时段滚动发圈，发新删旧。",
+		"哈哈，按规矩提前报备就行，有啥不懂随时问我！",
+		"直推 5 个人到手 13600 元，每月 1 号、11 号、21 号发绩效。",
+	} {
+		if err := validateOutboundChatSegments([]string{okMsg}); err != nil {
+			t.Fatalf("Layer 5 false positive on clean human chat %q: %v", okMsg, err)
+		}
+	}
+
+	// 6) Verify Gemini native JSON mode sends responseMimeType: application/json
+	var sawJSONMode atomic.Bool
+	mockGemSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := readAllLimit(r.Body, 256*1024)
+		if strings.Contains(string(b), `"responseMimeType":"application/json"`) {
+			sawJSONMode.Store(true)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{
+				{"content": map[string]any{"parts": []map[string]string{{"text": `{"should_reply":true,"needs_human":false,"matched_profile":"测试","intent_summary":"问候","segments":["在的，你说！"],"reason":"正常"}`}}}},
+			},
+		})
+	}))
+	defer mockGemSrv.Close()
+	cfgGem := DefaultConfig()
+	cfgGem.AIReplyPrimaryProto = "gemini"
+	cfgGem.AIReplyPrimaryURL = mockGemSrv.URL
+	cfgGem.AIReplyPrimaryModel = "gemini-flash-lite-latest"
+	cfgGem.AIReplyPrimaryKey = "test-key"
+	if _, err := GenerateAIReply(context.Background(), cfgGem, AIReplyRequest{
+		ContactName: "测试客户",
+		Messages:    []ChatMessageContext{{Role: "customer", Text: "在吗"}},
+	}); err != nil {
+		t.Fatalf("Gemini JSON mode mock failed: %v", err)
+	}
+	if !sawJSONMode.Load() {
+		t.Fatalf("Layer 1 FAILED: Gemini GenerateAIReply did not send responseMimeType=application/json")
+	}
+}
+
+
 
 
 
