@@ -134,6 +134,7 @@ type Config struct {
 	AIReplyPrimaryURL        string        `json:"ai_reply_primary_url"`        // base API URL
 	AIReplyPrimaryModel      string        `json:"ai_reply_primary_model"`      // model identifier
 	AIReplyPrimaryKey        string        `json:"ai_reply_primary_key,omitempty"`
+	AIReplyVisionModel       string        `json:"ai_reply_vision_model,omitempty"` // optional vision model override (blank = auto-route e.g. glm-4-flash -> glm-4v-flash)
 	AIReplyFallbackEnabled   bool          `json:"ai_reply_fallback_enabled"`
 	AIReplyFallbackPreset    string        `json:"ai_reply_fallback_preset"`
 	AIReplyFallbackProto     string        `json:"ai_reply_fallback_proto"`
@@ -516,6 +517,7 @@ func (c *Config) Normalize() {
 		}
 	}
 	c.AIReplyPrimaryKey = strings.TrimSpace(c.AIReplyPrimaryKey)
+	c.AIReplyVisionModel = strings.TrimSpace(c.AIReplyVisionModel)
 
 	c.AIReplyFallbackPreset = strings.TrimSpace(c.AIReplyFallbackPreset)
 	if c.AIReplyFallbackPreset == "" {

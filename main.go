@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -1846,6 +1847,115 @@ func main() {
 			"elapsed_us":   time.Since(t0).Microseconds(),
 			"labels":       RetrievedChunkLabels(hits),
 			"chunks":       items,
+		})
+	})
+
+	mux.HandleFunc("/api/ai/vision/test", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ImageBase64 string `json:"image_base64"`
+			MimeType    string `json:"mime_type"`
+			Query       string `json:"query"`
+			ContactName string `json:"contact_name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 12*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "解析请求失败: " + err.Error()})
+			return
+		}
+		rawB64 := strings.TrimSpace(req.ImageBase64)
+		mimeHint := strings.TrimSpace(req.MimeType)
+		if strings.HasPrefix(strings.ToLower(rawB64), "data:") {
+			if comma := strings.Index(rawB64, ","); comma > 0 {
+				meta := rawB64[5:comma]
+				if m := strings.SplitN(meta, ";", 2)[0]; m != "" {
+					mimeHint = m
+				}
+				rawB64 = strings.TrimSpace(rawB64[comma+1:])
+			}
+		}
+		if rawB64 == "" {
+			writeJSON(w, map[string]any{"ok": false, "error": "请先选择一张测试截图"})
+			return
+		}
+		rawBytes, err := base64.StdEncoding.DecodeString(rawB64)
+		if err != nil || len(rawBytes) < 128 {
+			writeJSON(w, map[string]any{"ok": false, "error": "图片 Base64 数据无效"})
+			return
+		}
+		detectedMime := http.DetectContentType(rawBytes)
+		switch detectedMime {
+		case "image/jpeg", "image/png", "image/webp", "image/gif":
+			mimeHint = detectedMime
+		default:
+			if !strings.HasPrefix(strings.ToLower(mimeHint), "image/") {
+				writeJSON(w, map[string]any{"ok": false, "error": "不支持的文件格式，请上传 PNG / JPG / WebP 截图"})
+				return
+			}
+		}
+		normMime, normBytes, imgW, imgH := normalizeImageBytesForVision(rawBytes, mimeHint)
+		att := AIImageAttachment{
+			MimeType:      normMime,
+			DataBase64:    base64.StdEncoding.EncodeToString(normBytes),
+			SourceURL:     "local-vision-test",
+			Width:         imgW,
+			Height:        imgH,
+			ByteSize:      len(normBytes),
+			CaptureMethod: "local-upload",
+		}
+
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		c.Normalize()
+		if strings.TrimSpace(c.AIReplyPrimaryKey) == "" && (!c.AIReplyFallbackEnabled || strings.TrimSpace(c.AIReplyFallbackKey) == "") {
+			writeJSON(w, map[string]any{"ok": false, "error": "请先在「④ AI 大模型通道」填写 API Key 并保存"})
+			return
+		}
+
+		memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(appDir, c.AIReplyQuickQAs)
+		qText := strings.TrimSpace(req.Query)
+		msgCT := 6
+		msgText := "[图片消息]"
+		if qText != "" {
+			msgCT = 8
+			msgText = "[图文消息] " + qText
+		}
+		contact := strings.TrimSpace(req.ContactName)
+		if contact == "" {
+			contact = "测试客户"
+		}
+		aiRes, aiErr := GenerateAIReply(r.Context(), c, AIReplyRequest{
+			ContactName:   contact,
+			Messages:      []ChatMessageContext{{Role: "customer", ContentType: msgCT, Text: msgText}},
+			Images:        []AIImageAttachment{att},
+			MemoryArchive: memText,
+			QuickQAs:      c.AIReplyQuickQAs,
+			HardRedlines:  c.AIReplyHardRedlines,
+			ExtraPrompt:   c.AIReplyExtraPrompt,
+			SplitSegments: c.AIReplySplitSegments,
+		})
+		if aiErr != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": aiErr.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ok":                true,
+			"vision_used":       aiRes.VisionUsed,
+			"vision_downgraded": aiRes.VisionDowngraded,
+			"used_channel":      aiRes.UsedChannel,
+			"used_model":        aiRes.UsedModel,
+			"latency_ms":        aiRes.LatencyMs,
+			"fallback_note":     aiRes.FallbackNote,
+			"should_reply":      aiRes.ShouldReply,
+			"needs_human":       aiRes.NeedsHuman,
+			"matched_sections":  aiRes.MatchedSections,
+			"intent_summary":    aiRes.IntentSummary,
+			"segments":          aiRes.Segments,
+			"reason":            aiRes.Reason,
+			"image_info":        formatCapturedImagesDiag([]AIImageAttachment{att}),
 		})
 	})
 

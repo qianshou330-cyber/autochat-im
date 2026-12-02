@@ -119,6 +119,7 @@ type LLMChannelConfig struct {
 	Proto       string // "gemini" or "openai"
 	BaseURL     string
 	Model       string
+	VisionModel string // optional vision override; blank = auto-route known providers (e.g. glm-4-flash -> glm-4v-flash)
 	APIKey      string
 	Temperature float64
 }
@@ -128,7 +129,7 @@ type ChatMessageContext struct {
 	Mid         string   `json:"mid"`
 	Role        string   `json:"role"`         // "customer", "self", "system"
 	Sender      string   `json:"sender"`
-	ContentType int      `json:"content_type"` // 1=text, 4=voice, 5=video, 6=image, 8=mixed, 9=file, 12=redpacket
+	ContentType int      `json:"content_type"` // 1=text, 4=voice, 5=video, 6=image, 8=mixed, 9=file, 12=redpacket, 15=image
 	Text        string   `json:"text"`
 	ImageURLs   []string `json:"image_urls,omitempty"`
 	Time        string   `json:"time"`
@@ -136,9 +137,13 @@ type ChatMessageContext struct {
 
 // AIImageAttachment carries one base64-encoded chat image/screenshot for multimodal LLM vision in draft mode.
 type AIImageAttachment struct {
-	MimeType   string `json:"mime_type"`
-	DataBase64 string `json:"data_base64"`
-	SourceURL  string `json:"source_url,omitempty"`
+	MimeType      string `json:"mime_type"`
+	DataBase64    string `json:"data_base64"`
+	SourceURL     string `json:"source_url,omitempty"`
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
+	ByteSize      int    `json:"byte_size,omitempty"`
+	CaptureMethod string `json:"capture_method,omitempty"`
 }
 
 // AIReplyRequest carries all context needed to draft a contextual customer reply.
@@ -158,19 +163,21 @@ type AIReplyRequest struct {
 
 // AIReplyResult holds the parsed AI reply segments and diagnostic metadata.
 type AIReplyResult struct {
-	ShouldReply     bool     `json:"should_reply"`
-	NeedsHuman      bool     `json:"needs_human,omitempty"`
-	MatchedProfile  string   `json:"matched_profile"`
-	MatchedSections []string `json:"matched_sections,omitempty"`
-	IntentSummary   string   `json:"intent_summary"`
-	Segments        []string `json:"segments"`
-	Reason          string   `json:"reason"`
-	UsedChannel     string   `json:"used_channel"` // "primary" or "fallback"
-	UsedModel       string   `json:"used_model"`
-	LatencyMs       int64    `json:"latency_ms"`
-	FallbackNote    string   `json:"fallback_note,omitempty"`
-	GuardRewritten  bool     `json:"guard_rewritten,omitempty"`
-	ParseError      bool     `json:"parse_error,omitempty"`
+	ShouldReply      bool     `json:"should_reply"`
+	NeedsHuman       bool     `json:"needs_human,omitempty"`
+	MatchedProfile   string   `json:"matched_profile"`
+	MatchedSections  []string `json:"matched_sections,omitempty"`
+	IntentSummary    string   `json:"intent_summary"`
+	Segments         []string `json:"segments"`
+	Reason           string   `json:"reason"`
+	UsedChannel      string   `json:"used_channel"` // "primary" or "fallback"
+	UsedModel        string   `json:"used_model"`
+	LatencyMs        int64    `json:"latency_ms"`
+	FallbackNote     string   `json:"fallback_note,omitempty"`
+	GuardRewritten   bool     `json:"guard_rewritten,omitempty"`
+	ParseError       bool     `json:"parse_error,omitempty"`
+	VisionUsed       bool     `json:"vision_used,omitempty"`
+	VisionDowngraded bool     `json:"vision_downgraded,omitempty"`
 }
 
 type llmHTTPError struct {
@@ -426,83 +433,142 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 }
 
-func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, userPrompt string, forceJSON bool, images ...AIImageAttachment) (string, string, error) {
+// resolveVisionModelForChannel selects the effective multimodal model when images are attached.
+// Known domestic text-only presets are automatically mapped to their same-key vision sibling
+// (e.g. Zhipu free glm-4-flash -> glm-4v-flash, DashScope qwen-plus -> qwen-vl-plus, SiliconFlow -> Qwen2.5-VL-7B).
+func resolveVisionModelForChannel(ch LLMChannelConfig) string {
+	if ov := strings.TrimSpace(ch.VisionModel); ov != "" {
+		return ov
+	}
+	model := strings.TrimSpace(ch.Model)
+	if strings.EqualFold(strings.TrimSpace(ch.Proto), "gemini") {
+		return model
+	}
+	lowURL := strings.ToLower(strings.TrimSpace(ch.BaseURL))
+	lowModel := strings.ToLower(model)
+	switch {
+	case strings.Contains(lowURL, "bigmodel.cn"):
+		if !strings.Contains(lowModel, "4v") && !strings.Contains(lowModel, "vision") && !strings.Contains(lowModel, "vl") {
+			return "glm-4v-flash"
+		}
+	case strings.Contains(lowURL, "dashscope"):
+		if !strings.Contains(lowModel, "vl") && !strings.Contains(lowModel, "vision") {
+			return "qwen-vl-plus"
+		}
+	case strings.Contains(lowURL, "siliconflow"):
+		if !strings.Contains(lowModel, "vl") && !strings.Contains(lowModel, "vision") {
+			return "Qwen/Qwen2.5-VL-7B-Instruct"
+		}
+	}
+	return model
+}
+
+func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, userPrompt string, forceJSON bool, images ...AIImageAttachment) (string, string, bool, error) {
 	if strings.TrimSpace(ch.APIKey) == "" {
-		return "", ch.Model, errors.New("尚未填写 API Key")
+		return "", ch.Model, false, errors.New("尚未填写 API Key")
 	}
 	temp := ch.Temperature
 	if temp < 0 || temp > 1.5 {
 		temp = 0.55
 	}
+	hasImgs := len(images) > 0
 	if strings.EqualFold(strings.TrimSpace(ch.Proto), "gemini") {
-		models := geminiCascadeModels(ch.Model)
+		baseModel := ch.Model
+		if hasImgs && strings.TrimSpace(ch.VisionModel) != "" {
+			baseModel = strings.TrimSpace(ch.VisionModel)
+		}
+		models := geminiCascadeModels(baseModel)
 		var lastErr error
 		for i, m := range models {
 			txt, err := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, images)
 			if err == nil {
-				return txt, m, nil
+				return txt, m, hasImgs, nil
 			}
-			// Graceful downgrade if an older Gemini proxy/model rejects responseMimeType or inline_data with HTTP 400
+			// Graceful downgrade on HTTP 400: ALWAYS try keeping images with forceJSON=false FIRST before dropping images!
 			var httpErr *llmHTTPError
 			if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
 				lowBody := strings.ToLower(httpErr.Body)
-				if forceJSON && (strings.Contains(lowBody, "responsemimetype") || strings.Contains(lowBody, "response_mime_type") || strings.Contains(lowBody, "json mode")) {
-					if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false, images); err2 == nil {
-						return txt2, m, nil
-					}
-				}
-				if len(images) > 0 && (strings.Contains(lowBody, "inline_data") || strings.Contains(lowBody, "image") || strings.Contains(lowBody, "multimodal") || strings.Contains(lowBody, "unsupported")) {
-					if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, nil); err2 == nil {
-						return txt2, m, nil
-					}
+				isGeoOrKey := strings.Contains(lowBody, "user location is not supported") || strings.Contains(lowBody, "api key not valid") || strings.Contains(lowBody, "api_key_invalid")
+				if !isGeoOrKey {
 					if forceJSON {
-						if txt3, err3 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false, nil); err3 == nil {
-							return txt3, m, nil
+						if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false, images); err2 == nil {
+							return txt2, m, hasImgs, nil
+						}
+					}
+					if hasImgs && (strings.Contains(lowBody, "inline_data") || strings.Contains(lowBody, "image") || strings.Contains(lowBody, "multimodal") || strings.Contains(lowBody, "unsupported")) {
+						if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, nil); err2 == nil {
+							return txt2, m, false, nil
+						}
+						if forceJSON {
+							if txt3, err3 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false, nil); err3 == nil {
+								return txt3, m, false, nil
+							}
 						}
 					}
 				}
 			}
 			lastErr = err
 			if errors.As(err, &httpErr) && !httpErr.isCascadeable() {
-				// 400/401 invalid key etc. — no point cascading to another Gemini model with same key
-				return "", m, err
+				// 400/401 invalid key or geo-block — no point cascading to another Gemini model with same key
+				return "", m, false, err
 			}
 			if i+1 < len(models) && ctx.Err() == nil {
 				continue
 			}
 		}
-		return "", ch.Model, lastErr
+		return "", baseModel, false, lastErr
 	}
-	txt, err := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, images)
-	if err != nil {
-		// Graceful downgrade if a 3rd-party OpenAI-compatible proxy/model rejects image_url or response_format with HTTP 400
-		var httpErr *llmHTTPError
-		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
-			lowBody := strings.ToLower(httpErr.Body)
-			if len(images) > 0 && (strings.Contains(lowBody, "image") || strings.Contains(lowBody, "vision") || strings.Contains(lowBody, "multimodal") || strings.Contains(lowBody, "content") || strings.Contains(lowBody, "array") || strings.Contains(lowBody, "unsupported")) {
-				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, nil); err2 == nil {
-					return txt2, ch.Model, nil
-				}
-				if forceJSON {
-					if txt3, err3 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, false, nil); err3 == nil {
-						return txt3, ch.Model, nil
-					}
+
+	targetModel := strings.TrimSpace(ch.Model)
+	if hasImgs {
+		targetModel = resolveVisionModelForChannel(ch)
+	}
+	txt, err := callOpenAICompatOnce(ctx, ch.BaseURL, targetModel, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, images)
+	if err == nil {
+		return txt, targetModel, hasImgs, nil
+	}
+	// Graceful downgrade on HTTP 400/404:
+	// 1) ALWAYS try keeping images with forceJSON=false FIRST (many OpenAI-compat vision models like glm-4v-flash/qwen-vl reject json_object with image_url!)
+	// 2) If auto-routed vision model failed (e.g. 404/400), try the original model WITH images before giving up on vision
+	// 3) ONLY as last resort drop images to text-only and honestly return visionUsed=false
+	var httpErr *llmHTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusBadRequest || httpErr.StatusCode == http.StatusNotFound) {
+		if hasImgs {
+			if forceJSON && httpErr.StatusCode == http.StatusBadRequest {
+				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, targetModel, ch.APIKey, systemPrompt, userPrompt, temp, false, images); err2 == nil {
+					return txt2, targetModel, true, nil
 				}
 			}
-			if forceJSON && (strings.Contains(lowBody, "response_format") || strings.Contains(lowBody, "json_object") || strings.Contains(lowBody, "json mode") || strings.Contains(lowBody, "unsupported")) {
+			if targetModel != strings.TrimSpace(ch.Model) && strings.TrimSpace(ch.Model) != "" {
 				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, false, images); err2 == nil {
-					return txt2, ch.Model, nil
+					return txt2, ch.Model, true, nil
+				}
+			}
+			// Last resort: text-only fallback on original model (honestly reports visionUsed=false!)
+			if txt3, err3 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, nil); err3 == nil {
+				return txt3, ch.Model, false, nil
+			}
+			if forceJSON {
+				if txt4, err4 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, false, nil); err4 == nil {
+					return txt4, ch.Model, false, nil
+				}
+			}
+		} else if forceJSON && httpErr.StatusCode == http.StatusBadRequest {
+			lowBody := strings.ToLower(httpErr.Body)
+			if strings.Contains(lowBody, "response_format") || strings.Contains(lowBody, "json_object") || strings.Contains(lowBody, "json mode") || strings.Contains(lowBody, "unsupported") {
+				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, targetModel, ch.APIKey, systemPrompt, userPrompt, temp, false, nil); err2 == nil {
+					return txt2, targetModel, false, nil
 				}
 			}
 		}
 	}
-	return txt, ch.Model, err
+	return "", targetModel, false, err
 }
 
 // TestLLMChannel verifies one configured provider channel with a tiny ping prompt.
 func TestLLMChannel(ctx context.Context, ch LLMChannelConfig) (usedModel string, reply string, latencyMs int64, err error) {
 	t0 := time.Now()
-	txt, model, err := invokeLLMChannel(ctx, ch, "你是一个连通性测试助手。", "请只回复两个字：正常", false)
+	txt, model, _, err := invokeLLMChannel(ctx, ch, "你是一个连通性测试助手。", "请只回复两个字：正常", false)
 	return model, truncateRunes(txt, 60), time.Since(t0).Milliseconds(), err
 }
 
@@ -910,7 +976,10 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	}
 	if len(req.Images) > 0 {
 		usr.WriteString(fmt.Sprintf("\n【🖼️ 本次附带客户发来的 %d 张聊天截图/图片（草稿模式多模态识图）】：\n", len(req.Images)))
-		usr.WriteString("请仔细识别图片中的页面标题、报错弹窗提示、操作时间、余额/金额说明等关键信息，优先对照【快捷标准 Q&A】、【硬性业务红线】与【精准命中原条】直接简短解答；若图片属于私人转账核验/个人账单查账/无法确认的凭证，或你无法确定原因，则输出 should_reply=false、needs_human=true 并留空 segments 交人工处理。\n")
+		usr.WriteString("请仔细识别图片中的页面标题、报错弹窗提示、操作时间、金额说明或照片画面，严格按以下 3 类精准分流：\n")
+		usr.WriteString("1) 【操作报错 / 规则页面疑问截图】（如弹窗提示资金不足、可提现金额不足、操作失败、按钮看不懂）：优先对照【快捷标准 Q&A】、【硬性业务红线】与【精准命中原条】，直接简短给出核心原因与解决办法（should_reply=true, needs_human=false）；\n")
+		usr.WriteString("2) 【日常/生活/美食/风景随手拍照片】：简短温暖地自然互动 1 句（10~35 字，绝不硬拐业务）；\n")
+		usr.WriteString("3) 【转账回执 / 个人账户余额明细 / 需查后台账单核验的凭证 / 模糊无法辨认或不确定原因的图】：严格输出 should_reply=false、needs_human=true 且 segments=[]，在 reason 写明需人工核对的事项，绝不瞎猜！\n")
 		// Even on image-only messages (zero text tokens), surface up to 6 Quick Q&As directly so multimodal vision can match screenshot errors reliably!
 		alreadyHasQA := make(map[string]struct{}, len(retrieved))
 		for _, r := range retrieved {
@@ -1579,6 +1648,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		Proto:       cfg.AIReplyPrimaryProto,
 		BaseURL:     cfg.AIReplyPrimaryURL,
 		Model:       cfg.AIReplyPrimaryModel,
+		VisionModel: cfg.AIReplyVisionModel,
 		APIKey:      cfg.AIReplyPrimaryKey,
 		Temperature: cfg.AIReplyTemperature,
 	}
@@ -1587,6 +1657,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		Proto:       cfg.AIReplyFallbackProto,
 		BaseURL:     cfg.AIReplyFallbackURL,
 		Model:       cfg.AIReplyFallbackModel,
+		VisionModel: cfg.AIReplyVisionModel,
 		APIKey:      cfg.AIReplyFallbackKey,
 		Temperature: cfg.AIReplyTemperature,
 	}
@@ -1596,7 +1667,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 
 	invokeAndGuard := func(ch LLMChannelConfig, channelName string) (AIReplyResult, error) {
 		t0 := time.Now()
-		raw, usedModel, err := invokeLLMChannel(ctx, ch, sysPrompt, userPrompt, true, req.Images...)
+		raw, usedModel, visionUsed, err := invokeLLMChannel(ctx, ch, sysPrompt, userPrompt, true, req.Images...)
 		if err != nil {
 			return AIReplyResult{}, err
 		}
@@ -1605,11 +1676,12 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		// Layer 4: If JSON was unrecoverably corrupted (ParseError), retry once with strict JSON reminder.
 		if res.ParseError && ctx.Err() == nil {
 			retryJSONPrompt := userPrompt + "\n\n【🚨 格式修复重试】上一次输出因为 JSON 语法损坏或包含多余字符被系统安全拦截。请严格只输出一个合法 JSON 对象（不要加 markdown 代码块，不要在字符串引号外或结尾加任何多余数字/符号），确保 segments 里全是干净的自然中文私聊短句！"
-			if rawRetry, modelRetry, errRetry := invokeLLMChannel(ctx, ch, sysPrompt, retryJSONPrompt, true, req.Images...); errRetry == nil {
+			if rawRetry, modelRetry, visRetry, errRetry := invokeLLMChannel(ctx, ch, sysPrompt, retryJSONPrompt, true, req.Images...); errRetry == nil {
 				res = ParseAIReplyOutput(rawRetry, req.SplitSegments)
 				if modelRetry != "" {
 					usedModel = modelRetry
 				}
+				visionUsed = visRetry
 			}
 		}
 		if res.ParseError {
@@ -1630,7 +1702,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 				strings.Join(res.Segments, " / "),
 				strings.Join(issues, "\n- "),
 			)
-			if raw2, model2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt, true, req.Images...); err2 == nil {
+			if raw2, model2, vis2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt, true, req.Images...); err2 == nil {
 				res2 := ParseAIReplyOutput(raw2, req.SplitSegments)
 				if !res2.ParseError && res2.ShouldReply && !res2.NeedsHuman && len(res2.Segments) > 0 {
 					res = res2
@@ -1638,6 +1710,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 					if model2 != "" {
 						usedModel = model2
 					}
+					visionUsed = vis2
 				}
 			}
 		}
@@ -1653,11 +1726,21 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		res.UsedChannel = channelName
 		res.UsedModel = usedModel
 		res.LatencyMs = time.Since(t0).Milliseconds()
+		res.VisionUsed = len(req.Images) > 0 && visionUsed
+		res.VisionDowngraded = len(req.Images) > 0 && !visionUsed
 		return res, nil
 	}
 
 	res, err := invokeAndGuard(primary, "primary")
 	if err == nil {
+		// If images were attached, primary downgraded to text-only, and a fallback channel is configured,
+		// try the fallback channel so e.g. text-only primary can seamlessly leverage a vision-capable fallback!
+		if res.VisionDowngraded && cfg.AIReplyFallbackEnabled && strings.TrimSpace(fallback.APIKey) != "" {
+			if resFB, fbErr := invokeAndGuard(fallback, "fallback"); fbErr == nil && resFB.VisionUsed {
+				resFB.FallbackNote = fmt.Sprintf("主通道不支持识图，已自动切换至备用多模态模型 %s", resFB.UsedModel)
+				return resFB, nil
+			}
+		}
 		return res, nil
 	}
 
@@ -1750,12 +1833,12 @@ func GenerateLearningDigest(ctx context.Context, cfg Config, samples []ManualRep
 
 	t0 := time.Now()
 	usedCh := "primary"
-	raw, usedModel, err := invokeLLMChannel(ctx, primary, sys.String(), usr.String(), true)
+	raw, usedModel, _, err := invokeLLMChannel(ctx, primary, sys.String(), usr.String(), true)
 	if err != nil {
 		if cfg.AIReplyFallbackEnabled && strings.TrimSpace(fallback.APIKey) != "" {
 			t0 = time.Now()
 			usedCh = "fallback"
-			raw, usedModel, err = invokeLLMChannel(ctx, fallback, sys.String(), usr.String(), true)
+			raw, usedModel, _, err = invokeLLMChannel(ctx, fallback, sys.String(), usr.String(), true)
 		}
 		if err != nil {
 			return LearningDigestResult{}, fmt.Errorf("AI 整理人工学习样本失败: %w", err)

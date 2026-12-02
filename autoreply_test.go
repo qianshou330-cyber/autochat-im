@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2049,7 +2052,7 @@ func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
 	var oaSawImageURL bool
 	var oaSawTextDowngrade bool
 	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := oaCalls.Add(1)
+		oaCalls.Add(1)
 		var body struct {
 			Messages []struct {
 				Role    string `json:"role"`
@@ -2057,6 +2060,7 @@ func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		hasImgArr := false
 		for _, m := range body.Messages {
 			if m.Role != "user" {
 				continue
@@ -2064,13 +2068,14 @@ func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
 			switch v := m.Content.(type) {
 			case []any:
 				oaSawImageURL = true
+				hasImgArr = true
 			case string:
 				if strings.Contains(v, "资金不足") {
 					oaSawTextDowngrade = true
 				}
 			}
 		}
-		if n == 1 {
+		if hasImgArr {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"This model does not support image_url multimodal content"}}`))
 			return
@@ -2099,13 +2104,245 @@ func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenAI multimodal HTTP 400 downgrade failed: %v", err)
 	}
-	if !oaSawImageURL || !oaSawTextDowngrade || oaCalls.Load() != 2 {
-		t.Fatalf("expected OpenAI vision attempt + text-only HTTP 400 downgrade (calls=2, img=%v, text=%v)", oaSawImageURL, oaSawTextDowngrade)
+	if !oaSawImageURL || !oaSawTextDowngrade || oaCalls.Load() < 2 {
+		t.Fatalf("expected OpenAI vision attempt + text-only HTTP 400 downgrade (calls=%d, img=%v, text=%v)", oaCalls.Load(), oaSawImageURL, oaSawTextDowngrade)
 	}
 	if len(resOA.Segments) == 0 || !strings.Contains(resOA.Segments[0], "20点10分") {
 		t.Fatalf("unexpected OpenAI downgraded reply: %+v", resOA)
 	}
+	if resOA.VisionUsed || !resOA.VisionDowngraded {
+		t.Fatalf("text-only HTTP 400 fallback MUST honestly report VisionUsed=false, VisionDowngraded=true; got %+v", resOA)
+	}
 }
+
+func TestV1510TioIMResServerVisionExtractionAndSmartRouting(t *testing.T) {
+	// 1) Smart same-key vision model routing
+	if m := resolveVisionModelForChannel(LLMChannelConfig{Proto: "openai", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-4-flash"}); m != "glm-4v-flash" {
+		t.Fatalf("expected Zhipu glm-4-flash -> glm-4v-flash, got %q", m)
+	}
+	if m := resolveVisionModelForChannel(LLMChannelConfig{Proto: "openai", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", Model: "qwen-plus"}); m != "qwen-vl-plus" {
+		t.Fatalf("expected DashScope qwen-plus -> qwen-vl-plus, got %q", m)
+	}
+	if m := resolveVisionModelForChannel(LLMChannelConfig{Proto: "openai", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen2.5-7B-Instruct"}); m != "Qwen/Qwen2.5-VL-7B-Instruct" {
+		t.Fatalf("expected SiliconFlow Qwen2.5-7B -> Qwen2.5-VL-7B, got %q", m)
+	}
+	if m := resolveVisionModelForChannel(LLMChannelConfig{Proto: "openai", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-4-flash", VisionModel: "custom-vl-pro"}); m != "custom-vl-pro" {
+		t.Fatalf("expected explicit VisionModel override to win, got %q", m)
+	}
+
+	// 2) HTTP 400 retry order: vision model rejecting response_format=json_object MUST drop forceJSON FIRST while KEEPING images!
+	var reqCount atomic.Int32
+	var secondKeptImage bool
+	var secondDroppedRespFmt bool
+	visionJSONErrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqCount.Add(1)
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		_, hasRespFmt := payload["response_format"]
+		hasImagePart := false
+		if msgs, ok := payload["messages"].([]any); ok {
+			for _, rawM := range msgs {
+				if m, ok := rawM.(map[string]any); ok && m["role"] == "user" {
+					if arr, ok := m["content"].([]any); ok {
+						for _, p := range arr {
+							if pm, ok := p.(map[string]any); ok && pm["type"] == "image_url" {
+								hasImagePart = true
+							}
+						}
+					}
+				}
+			}
+		}
+		if n == 1 {
+			if !hasRespFmt || !hasImagePart {
+				t.Errorf("attempt 1 expected response_format + image_url, got respFmt=%v img=%v", hasRespFmt, hasImagePart)
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"response_format json_object is unsupported with image_url"}}`))
+			return
+		}
+		secondKeptImage = hasImagePart
+		secondDroppedRespFmt = !hasRespFmt
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": `{"should_reply":true,"needs_human":false,"matched_profile":"识图","intent_summary":"截图报错","segments":["截图看到了，等20点10分跟单结算完就能提现"],"reason":"视觉模型保留图片重试成功"}`}},
+			},
+		})
+	}))
+	defer visionJSONErrSrv.Close()
+
+	cfgVis := DefaultConfig()
+	cfgVis.AIReplyPrimaryProto = "openai"
+	cfgVis.AIReplyPrimaryURL = visionJSONErrSrv.URL
+	cfgVis.AIReplyPrimaryModel = "glm-4v-flash"
+	cfgVis.AIReplyPrimaryKey = "sk-vision-test"
+	resVis, err := GenerateAIReply(context.Background(), cfgVis, AIReplyRequest{
+		ContactName:   "张哥",
+		Messages:      []ChatMessageContext{{Role: "customer", ContentType: 6, Text: "[图片消息]"}},
+		Images:        []AIImageAttachment{{MimeType: "image/png", DataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP8z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC"}},
+		SplitSegments: true,
+	})
+	if err != nil {
+		t.Fatalf("expected vision model to succeed after dropping forceJSON while keeping image, err=%v", err)
+	}
+	if !secondKeptImage || !secondDroppedRespFmt || !resVis.VisionUsed || resVis.VisionDowngraded {
+		t.Fatalf("expected attempt 2 to keep image & drop response_format (keptImg=%v droppedFmt=%v VisionUsed=%v Downgraded=%v)",
+			secondKeptImage, secondDroppedRespFmt, resVis.VisionUsed, resVis.VisionDowngraded)
+	}
+
+	// 3) Real headless Chrome reproduction of exact Tio-IM res_server + ws.imgList + m.bodyData + ct=8 fileList + ct=15 + v-lazy placeholder trap
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 180, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 180; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x % 255), G: uint8(y % 255), B: 200, A: 255})
+		}
+	}
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("encode test png failed: %v", err)
+	}
+	pngBytes := pngBuf.Bytes()
+
+	// Cross-origin res_server CDN (wildcard ACAO without Allow-Credentials -> credentials:'include' fails CORS, credentials:'omit' / Go Referer succeeds!)
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer cdnSrv.Close()
+
+	imHTML := fmt.Sprintf(`<!doctype html><html><body>
+<div id="app"></div>
+<div id="tioim-chat-list"><div class="chat-col active" data-id="chat_vis_1"><span class="chat-name">张哥-测试</span></div></div>
+<ul id="msgcontainer">
+  <li class="msg-col msg-left-col" mid="m_img6" data-ct="6">
+    <div class="msg-bot"><div class="imgcol"><img id="copyImgm_img6" lazy="loading" src="data:image/png;base64,iVBORw0KGgo=" /></div></div>
+  </li>
+  <li class="msg-col msg-left-col" mid="m_mix8" data-ct="8">
+    <div class="msg-bot"><div class="imgcol"><img lazy="loading" src="/static/img/placeholder.png" /></div><div class="text">帮看下报错</div></div>
+  </li>
+  <li class="msg-col msg-left-col" mid="m_img15" data-ct="15">
+    <div class="msg-bot"><div class="imgcol"><img lazy="loading" src="/static/img/loading.gif" /></div></div>
+  </li>
+</ul>
+<script>
+sessionStorage.setItem('tiocomconfig', JSON.stringify({ res_server: %q }));
+document.getElementById('app').__vue__ = {
+  $store: {
+    state: {
+      User: { currUid: 'self_1' },
+      Ws: {
+        chatOn: 'chat_vis_1',
+        chatInfo: { name: '张哥-测试' },
+        imgList: [
+          { mid: 'm_img6', imgsrc: %q }
+        ],
+        MessageList: [
+          {
+            mid: 'm_img6', type: 2, uid: 'cust_1', ct: 6,
+            c: JSON.stringify({ url: '/wx/upload/hd_err.png', coverurl: '/wx/upload/thumb_small.png' }),
+            bodyData: { url: '/wx/upload/hd_err.png', coverurl: %q },
+            t: '19:30'
+          },
+          {
+            mid: 'm_mix8', type: 2, uid: 'cust_1', ct: 8,
+            c: JSON.stringify({ text: '帮看下报错', fileList: [{ fps: 30, url: '/wx/upload/clip.mp4' }, { url: '/wx/upload/mixed_img.png' }] }),
+            bodyData: {
+              text: '帮看下报错',
+              fileList: [
+                { fps: 30, url: %q, coverurl: %q },
+                { url: %q, imgsrc: %q, coverurl: %q }
+              ]
+            },
+            t: '19:31'
+          },
+          {
+            mid: 'm_img15', type: 2, uid: 'cust_1', ct: 15,
+            c: JSON.stringify({ url: '/wx/upload/ct15_img.png' }),
+            bodyData: { url: '/wx/upload/ct15_img.png' },
+            t: '19:32'
+          }
+        ]
+      }
+    }
+  }
+};
+</script>
+</body></html>`,
+		cdnSrv.URL,
+		cdnSrv.URL+"/wx/upload/hd_err.png",
+		cdnSrv.URL+"/wx/upload/thumb_small.png",
+		cdnSrv.URL+"/wx/upload/clip.mp4",
+		cdnSrv.URL+"/wx/upload/clip_cover.png",
+		cdnSrv.URL+"/wx/upload/mixed_img.png",
+		cdnSrv.URL+"/wx/upload/mixed_img.png",
+		cdnSrv.URL+"/wx/upload/mixed_thumb.png",
+	)
+	imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(imHTML))
+	}))
+	defer imSrv.Close()
+
+	appDir := t.TempDir()
+	bot := NewBot(appDir, false)
+	defer bot.CloseBrowser()
+	cfgB := DefaultConfig()
+	cfgB.URL = imSrv.URL
+	browserCtx, _, err := bot.ensureBrowser(cfgB, false)
+	if err != nil {
+		t.Fatalf("ensureBrowser failed: %v", err)
+	}
+	navCtx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+	defer cancel()
+	if _, err := chromedp.Run(navCtx, chromedp.Navigate(imSrv.URL)); err != nil {
+		t.Fatalf("navigate failed: %v", err)
+	}
+	if _, err := chromedp.Run(navCtx, chromedp.WaitReady("#msgcontainer")); err != nil {
+		t.Fatalf("wait msgcontainer failed: %v", err)
+	}
+
+	scraped, err := scrapeActiveChatMessages(browserCtx, 20)
+	if err != nil {
+		t.Fatalf("scrapeActiveChatMessages failed: %v", err)
+	}
+	if len(scraped.Messages) != 3 {
+		t.Fatalf("expected 3 scraped messages, got %d: %+v", len(scraped.Messages), scraped.Messages)
+	}
+	// Verify ct=6 picked HD ws.imgList URL (NOT placeholder data-URI, NOT thumb_small!)
+	if len(scraped.Messages[0].ImageURLs) != 1 || scraped.Messages[0].ImageURLs[0] != cdnSrv.URL+"/wx/upload/hd_err.png" {
+		t.Fatalf("ct=6 expected HD ws.imgList URL %s, got %+v", cdnSrv.URL+"/wx/upload/hd_err.png", scraped.Messages[0].ImageURLs)
+	}
+	// Verify ct=8 picked fileList image (skipping fps video!) and extracted bodyData.text
+	if len(scraped.Messages[1].ImageURLs) != 1 || scraped.Messages[1].ImageURLs[0] != cdnSrv.URL+"/wx/upload/mixed_img.png" || !strings.Contains(scraped.Messages[1].Text, "帮看下报错") {
+		t.Fatalf("ct=8 expected fileList image + caption text, got msg=%+v", scraped.Messages[1])
+	}
+	// Verify ct=15 resolved relative /wx/upload/ct15_img.png via tiocomconfig.res_server (NOT imSrv.URL 404!)
+	if len(scraped.Messages[2].ImageURLs) != 1 || scraped.Messages[2].ImageURLs[0] != cdnSrv.URL+"/wx/upload/ct15_img.png" {
+		t.Fatalf("ct=15 expected res_server URL %s, got %+v", cdnSrv.URL+"/wx/upload/ct15_img.png", scraped.Messages[2].ImageURLs)
+	}
+
+	// Capture images via 4-tier zero-CORS pipeline inside live Chrome
+	burst, _, mediaTypes := extractLatestCustomerBurst(scraped.Messages)
+	hasImg, hasNonImg, urls := classifyMediaBurst(burst)
+	if !hasImg || hasNonImg || len(urls) != 2 || len(mediaTypes) < 2 {
+		t.Fatalf("unexpected burst classification: hasImg=%v hasNonImg=%v urls=%v mediaTypes=%v", hasImg, hasNonImg, urls, mediaTypes)
+	}
+	atts := captureChatImagesWithMids(browserCtx, urls, extractBurstImageMids(burst), imSrv.URL, 2)
+	if len(atts) != 2 {
+		t.Fatalf("expected 2 real captured images from cross-origin res_server CDN, got %d: %+v", len(atts), atts)
+	}
+	for i, a := range atts {
+		if a.DataBase64 == "" || a.Width != 180 || a.Height != 120 {
+			t.Fatalf("captured image #%d invalid dimensions/data: w=%d h=%d method=%s", i, a.Width, a.Height, a.CaptureMethod)
+		}
+	}
+}
+
 
 
 
