@@ -509,6 +509,7 @@ document.getElementById("sendBtn").addEventListener("click", () => {
 	cfgAuto := cfg
 	cfgAuto.AIReplyMode = "auto"
 	cfgAuto.AIReplyAutoOpenInDraft = true
+	cfgAuto.AIReplyExitChatAfterReply = false
 	snapAuto, err := bot.AutoReply.ScanNow(context.Background(), cfgAuto)
 	if err != nil {
 		t.Fatalf("ScanNow auto mode failed: %v", err)
@@ -964,5 +965,259 @@ try {
 		t.Fatalf("3-strike circuit breaker failed to stop login hits: %d -> %d", hitsAfter3, loginHits.Load())
 	}
 }
+
+func TestAIReplyContinuousConversationActiveChatAndAutoExit(t *testing.T) {
+	if env := InspectBrowserEnv(t.TempDir(), ""); !env.Ready {
+		t.Skip("no Chromium browser installed in test environment")
+	}
+
+	var pageLoads atomic.Int32
+	var sentCount atomic.Int32
+	var llmCalls atomic.Int32
+
+	// Mock LLM server returning single concise auto-reply segment
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := llmCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		replyJSON := `{"should_reply":true,"needs_human":false,"matched_profile":"连续测试","intent_summary":"多轮追问","segments":["收到第` + string(rune('0'+n)) + `轮消息啦，没问题"],"reason":"ok"}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": replyJSON}},
+			},
+		})
+	}))
+	defer llmSrv.Close()
+
+	// Stateful Mock Tio-IM: first load starts WITH chat_A ALREADY OPEN & READ (m_old from customer),
+	// whereas subsequent reloads (from exitActiveChatWindowLocked) start in clean idle state (chatOn='')!
+	const mockHTML = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Mock MultiTurn IM</title></head>
+<body>
+<div id="app">
+  <div class="navbar">在线: 客服测试</div>
+  <div id="tioim-chat-list"></div>
+  <div class="chat-header"><span id="activeTitle"></span></div>
+  <ul id="msgcontainer"></ul>
+  <div id="chat-editor" contenteditable="true" style="display:none;width:300px;height:60px;border:1px solid #ccc;"></div>
+  <div class="chat-send-bot"><button class="primarybtn" id="sendBtn" type="button">发送</button></div>
+</div>
+<script>
+const bootOpen = __BOOT_OPEN__;
+const chatMessages = {
+  "chat_A": [
+    { mid: "m_old", type: 2, ct: 1, uid: "cust_1", nick: "关键词A-连续客户", c: "昨天已读的老消息", t: "09:00" }
+  ]
+};
+const chatList = [
+  { id: "chat_A", name: "关键词A-连续客户", chatmode: 1, notreadcount: 0, msgfreeflag: 2, lastmsgid: "m_old", lastmsguid: "cust_1", msgresume: "昨天已读的老消息" }
+];
+const store = {
+  state: {
+    User: { currUid: "me_1", currUser: { id: "me_1", loginname: "cs_1", nick: "客服测试" } },
+    Ws: { chatOn: "", chatList: chatList, MessageList: [] }
+  }
+};
+function renderChatList() {
+  const ul = document.getElementById('tioim-chat-list');
+  ul.innerHTML = '';
+  for (const c of chatList) {
+    const div = document.createElement('div');
+    div.className = 'chat-col';
+    div.dataset.chatId = c.id;
+    div.innerHTML = '<span class="chat-name">' + c.name + '</span>' + (c.notreadcount > 0 ? '<span class="chat-notread">' + c.notreadcount + '</span>' : '');
+    div.onclick = () => openChat(c);
+    ul.appendChild(div);
+  }
+}
+function renderMessages(cid) {
+  const ul = document.getElementById('msgcontainer');
+  ul.innerHTML = '';
+  const list = chatMessages[cid] || [];
+  store.state.Ws.MessageList = list;
+  for (const m of list) {
+    const li = document.createElement('li');
+    li.className = 'msg-col ' + (m.type === 1 ? 'msg-right-col' : 'msg-left-col');
+    li.dataset.mid = m.mid;
+    li.innerText = m.c;
+    ul.appendChild(li);
+  }
+}
+function openChat(c) {
+  store.state.Ws.chatOn = c.id;
+  c.notreadcount = 0;
+  document.getElementById('activeTitle').innerText = c.name;
+  document.getElementById('chat-editor').style.display = 'block';
+  renderChatList();
+  renderMessages(c.id);
+}
+window.__pushCustomerMsg = function(mid, text, unreadIfClosed) {
+  const c = chatList[0];
+  const m = { mid, type: 2, ct: 1, uid: "cust_1", nick: c.name, c: text, t: "10:00" };
+  chatMessages.chat_A.push(m);
+  c.lastmsgid = mid;
+  c.lastmsguid = "cust_1";
+  c.msgresume = text;
+  // Mirrors real Tio-IM: if chat_A is currently open, server suppresses red dot (notreadcount stays 0)!
+  if (store.state.Ws.chatOn === "chat_A") {
+    c.notreadcount = 0;
+    renderMessages("chat_A");
+  } else {
+    c.notreadcount = unreadIfClosed ? 1 : 0;
+  }
+  renderChatList();
+};
+let selfSeq = 0;
+document.getElementById('sendBtn').addEventListener('click', () => {
+  const ed = document.getElementById('chat-editor');
+  const txt = (ed.innerText || ed.textContent || '').trim();
+  if (!txt || !store.state.Ws.chatOn) return;
+  selfSeq++;
+  const mid = 'self_' + selfSeq;
+  const c = chatList[0];
+  chatMessages.chat_A.push({ mid, type: 1, ct: 1, uid: 'me_1', nick: '我', c: txt, t: '10:01' });
+  c.lastmsgid = mid;
+  c.lastmsguid = 'me_1';
+  c.msgresume = txt;
+  ed.innerText = '';
+  renderMessages(c.id);
+  renderChatList();
+  fetch('/mock/sent', { method: 'POST', body: txt });
+});
+document.getElementById('app').__vue__ = {
+  $store: store,
+  $children: [{ chatList: chatList, chatColClick: (item) => openChat(item) }]
+};
+renderChatList();
+if (bootOpen) {
+  openChat(chatList[0]);
+}
+</script>
+</body>
+</html>`
+
+	imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mock/sent":
+			sentCount.Add(1)
+			w.WriteHeader(http.StatusOK)
+		case "/favicon.ico":
+			w.WriteHeader(http.StatusNoContent)
+		case "/home":
+			n := pageLoads.Add(1)
+			bootOpen := "false"
+			if n == 1 {
+				bootOpen = "true"
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(strings.ReplaceAll(mockHTML, "__BOOT_OPEN__", bootOpen)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer imSrv.Close()
+
+	appDir := t.TempDir()
+	bot := NewBot(appDir, false)
+	defer bot.CloseBrowser()
+
+	cfg := DefaultConfig()
+	cfg.URL = imSrv.URL + "/home"
+	cfg.AIReplyMode = "auto"
+	cfg.AIReplyKeywords = "关键词A"
+	cfg.AIReplyExitChatAfterReply = false // Phase 1: test staying inside open zero-red-dot window!
+	cfg.AIReplyDebounceSec = 2
+	cfg.AIReplyCooldownSec = 2
+	cfg.AIReplyPrimaryProto = "openai"
+	cfg.AIReplyPrimaryURL = llmSrv.URL
+	cfg.AIReplyPrimaryModel = "mock-model"
+	cfg.AIReplyPrimaryKey = "mock-key"
+	cfg.Normalize()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	browserCtx, _, err := bot.ensureBrowser(cfg, false)
+	if err != nil {
+		t.Fatalf("ensureBrowser: %v", err)
+	}
+	if err := chromedp.Do(browserCtx, chromedp.Navigate(cfg.URL)); err != nil {
+		t.Fatalf("navigate: %v", err)
+	}
+	if _, err := bot.waitPageState(ctx, browserCtx, 10*time.Second); err != nil {
+		t.Fatalf("waitPageState: %v", err)
+	}
+
+	// 1. Baseline scan: chat_A is ALREADY open with read old message m_old -> MUST NOT auto-reply!
+	if err := bot.AutoReply.runScanCycle(ctx, cfg, false); err != nil {
+		t.Fatalf("baseline scan: %v", err)
+	}
+	if sentCount.Load() != 0 {
+		t.Fatalf("BASELINE BUG: replied to ancient already-read open chat message! sent=%d", sentCount.Load())
+	}
+
+	// 2. Layer 2: Customer sends m_turn1 while chat_A is STILL OPEN (notreadcount == 0, NO red dot!)
+	if err := chromedp.Do(browserCtx, chromedp.Evaluate[chromedp.Void](`window.__pushCustomerMsg("m_turn1", "第一句新追问", true)`)); err != nil {
+		t.Fatalf("push m_turn1: %v", err)
+	}
+	// First scan registers debounce; wait debounce (2.1s) then scan -> MUST auto-reply!
+	if err := bot.AutoReply.runScanCycle(ctx, cfg, false); err != nil {
+		t.Fatalf("turn1 debounce scan: %v", err)
+	}
+	time.Sleep(2150 * time.Millisecond)
+	if err := bot.AutoReply.runScanCycle(ctx, cfg, false); err != nil {
+		t.Fatalf("turn1 send scan: %v", err)
+	}
+	if sentCount.Load() != 1 {
+		t.Fatalf("Layer 2 FAILED: expected 1 auto-reply inside open zero-red-dot window, got %d", sentCount.Load())
+	}
+
+	// 3. Layer 3: Customer IMMEDIATELY sends m_turn2 inside the 2s cooldown window (still open, notreadcount == 0!)
+	if err := chromedp.Do(browserCtx, chromedp.Evaluate[chromedp.Void](`window.__pushCustomerMsg("m_turn2", "紧接着第二句追问", true)`)); err != nil {
+		t.Fatalf("push m_turn2: %v", err)
+	}
+	// Scan DURING cooldown -> MUST defer (sent stays 1, NO needs_review downgrade!)
+	if err := bot.AutoReply.runScanCycle(ctx, cfg, false); err != nil {
+		t.Fatalf("turn2 in-cooldown scan: %v", err)
+	}
+	if sentCount.Load() != 1 {
+		t.Fatalf("expected cooldown deferral, got sentCount=%d", sentCount.Load())
+	}
+	snapCD := bot.AutoReply.Snapshot()
+	if snapCD.Status.PendingReview != 0 {
+		t.Fatalf("Layer 3 BUG: quick follow-up in cooldown was downgraded to draft review! pending=%d", snapCD.Status.PendingReview)
+	}
+	// Wait until cooldown + debounce elapse -> next scan MUST auto-reply m_turn2!
+	time.Sleep(2200 * time.Millisecond)
+	if err := bot.AutoReply.runScanCycle(ctx, cfg, false); err != nil {
+		t.Fatalf("turn2 post-cooldown scan: %v", err)
+	}
+	if sentCount.Load() != 2 {
+		t.Fatalf("Layer 3 FAILED: expected 2nd auto-reply after cooldown elapsed, got %d", sentCount.Load())
+	}
+
+	// 4. Layer 1: Enable AIReplyExitChatAfterReply=true -> after replying m_turn3, MUST auto-reload back to idle (chatOn=='')!
+	cfgExit := cfg
+	cfgExit.AIReplyExitChatAfterReply = true
+	cfgExit.AIReplyCooldownSec = 0
+	loadsBefore := pageLoads.Load()
+	if err := chromedp.Do(browserCtx, chromedp.Evaluate[chromedp.Void](`window.__pushCustomerMsg("m_turn3", "第三句测试自动退窗", true)`)); err != nil {
+		t.Fatalf("push m_turn3: %v", err)
+	}
+	if err := bot.AutoReply.runScanCycle(ctx, cfgExit, true); err != nil {
+		t.Fatalf("turn3 auto-exit scan: %v", err)
+	}
+	if sentCount.Load() != 3 {
+		t.Fatalf("expected 3rd auto-reply, got %d", sentCount.Load())
+	}
+	if pageLoads.Load() != loadsBefore+1 {
+		t.Fatalf("Layer 1 FAILED: expected page reload to exit active chat window (loads %d -> %d)", loadsBefore, pageLoads.Load())
+	}
+	chatOnAfter, _ := chromedp.Run(browserCtx, chromedp.Evaluate[string](`String(document.getElementById('app').__vue__.$store.state.Ws.chatOn || '')`))
+	if chatOnAfter != "" {
+		t.Fatalf("Layer 1 FAILED: expected clean idle state (chatOn=='') after auto-exit reload, got %q", chatOnAfter)
+	}
+}
+
 
 

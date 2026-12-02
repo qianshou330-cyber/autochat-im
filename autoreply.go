@@ -115,6 +115,7 @@ type AutoReplyService struct {
 	seen               map[string]int64
 	aiSentMids         map[string]int64
 	knownSelfMid       map[string]string
+	knownOpenCustMid   map[string]string
 	baselineCaptured   bool
 	debounce           map[string]*debounceEntry
 	cooldown           map[string]time.Time
@@ -136,6 +137,7 @@ func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
 		seen:               make(map[string]int64),
 		aiSentMids:         make(map[string]int64),
 		knownSelfMid:       make(map[string]string),
+		knownOpenCustMid:   make(map[string]string),
 		debounce:           make(map[string]*debounceEntry),
 		cooldown:           make(map[string]time.Time),
 		reloginCooldown:    30 * time.Second,
@@ -309,6 +311,7 @@ func aiModeLabel(mode string) string {
 
 func (s *AutoReplyService) resetAccountSessionBaselineLocked() {
 	s.knownSelfMid = make(map[string]string)
+	s.knownOpenCustMid = make(map[string]string)
 	s.debounce = make(map[string]*debounceEntry)
 	s.baselineCaptured = false
 }
@@ -738,11 +741,15 @@ func (s *AutoReplyService) ensureLoggedInBrowser(ctx context.Context, cfg Config
 }
 
 type chatListScanResult struct {
-	CurrUID string           `json:"curruid"`
-	ChatOn  string           `json:"chat_on"`
-	Total   int              `json:"total"`
-	Source  string           `json:"source"`
-	Items   []UnreadChatItem `json:"items"`
+	CurrUID        string           `json:"curruid"`
+	ChatOn         string           `json:"chat_on"`
+	ActiveLastMid  string           `json:"active_last_mid"`
+	ActiveLastUID  string           `json:"active_last_uid"`
+	ActiveLastRole string           `json:"active_last_role"` // "customer" | "self" | ""
+	ActiveLastText string           `json:"active_last_text"`
+	Total          int              `json:"total"`
+	Source         string           `json:"source"`
+	Items          []UnreadChatItem `json:"items"`
 }
 
 func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, error) {
@@ -771,12 +778,54 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 			(store && store.state && store.state.User && (store.state.User.currUid || (store.state.User.currUser && store.state.User.currUser.id)))
 			|| ''
 		);
-		const chatOn = String((store && store.state && store.state.Ws && store.state.Ws.chatOn) || '');
+		const wsState = store && store.state && store.state.Ws;
+		const chatOn = String((wsState && wsState.chatOn) || '');
+
+		// Inspect the currently open chat's trailing non-system message so incoming customer messages
+		// are detected even when Tio-IM suppresses the red dot (notreadcount == 0) while the chat is open!
+		let activeLastMid = '';
+		let activeLastUid = '';
+		let activeLastRole = '';
+		let activeLastText = '';
+		const stripHtml = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+		const msgList = wsState && Array.isArray(wsState.MessageList) ? wsState.MessageList : null;
+		if (chatOn && Array.isArray(msgList) && msgList.length > 0) {
+			for (let i = msgList.length - 1; i >= 0; i--) {
+				const m = msgList[i];
+				if (!m) continue;
+				const mType = Number(m.type || 0);
+				if (mType === 3 || mType === 4 || Number(m.sendbysys || 0) === 1) continue;
+				const mid = String(m.mid || m.id || '');
+				const uid = String(m.uid || m.f || '');
+				let role = '';
+				if (mType === 1 || (currUid && uid && uid === currUid)) role = 'self';
+				else if (mType === 2 || (currUid && uid && uid !== currUid)) role = 'customer';
+				activeLastMid = mid;
+				activeLastUid = uid;
+				activeLastRole = role;
+				activeLastText = stripHtml(m.html || m.c || m.text || '');
+				break;
+			}
+		} else if (chatOn) {
+			const nodes = Array.from(document.querySelectorAll('#msgcontainer li.msg-col'));
+			for (let i = nodes.length - 1; i >= 0; i--) {
+				const n = nodes[i];
+				if (n.classList.contains('msg-center-col')) continue;
+				activeLastMid = String(n.dataset.mid || n.id || '');
+				activeLastRole = n.classList.contains('msg-right-col') ? 'self' : 'customer';
+				activeLastText = (n.innerText || n.textContent || '').trim();
+				break;
+			}
+		}
 
 		if (Array.isArray(chatList) && chatList.length > 0) {
 			return {
 				curruid: currUid,
 				chat_on: chatOn,
+				active_last_mid: activeLastMid,
+				active_last_uid: activeLastUid,
+				active_last_role: activeLastRole,
+				active_last_text: activeLastText,
 				total: chatList.length,
 				source: 'vuex',
 				items: chatList.map(c => ({
@@ -816,7 +865,17 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 				msgresume: resume
 			};
 		});
-		return { curruid: currUid, chat_on: chatOn, total: items.length, source: 'dom', items };
+		return {
+			curruid: currUid,
+			chat_on: chatOn,
+			active_last_mid: activeLastMid,
+			active_last_uid: activeLastUid,
+			active_last_role: activeLastRole,
+			active_last_text: activeLastText,
+			total: items.length,
+			source: 'dom',
+			items
+		};
 	})()`
 	return chromedp.Run(ctx, chromedp.Evaluate[chatListScanResult](js))
 }
@@ -1141,8 +1200,26 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 			continue
 		}
 
+		isActiveOpen := scanRes.ChatOn != "" && c.ID == scanRes.ChatOn
+		// Synchronize active open-chat trailing message metadata from ws.MessageList (Tio-IM does not
+		// show a red dot while a chat window is open, and may lag updating chatList.lastmsguid).
+		if isActiveOpen && scanRes.ActiveLastMid != "" {
+			c.LastMsgID = scanRes.ActiveLastMid
+			if scanRes.ActiveLastUID != "" {
+				c.LastMsgUID = scanRes.ActiveLastUID
+			}
+			if strings.TrimSpace(scanRes.ActiveLastText) != "" && strings.TrimSpace(c.MsgResume) == "" {
+				c.MsgResume = scanRes.ActiveLastText
+			}
+		}
+
+		isSelfLast := (scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID) ||
+			(isActiveOpen && scanRes.ActiveLastRole == "self")
+		isCustLast := !isSelfLast && ((isActiveOpen && scanRes.ActiveLastRole == "customer") ||
+			(scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID != scanRes.CurrUID))
+
 		// Channel B: Detect manual human reply typed directly in the left IM browser!
-		if c.NotReadCount == 0 && scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID && c.LastMsgID != "" {
+		if c.NotReadCount == 0 && isSelfLast && c.LastMsgID != "" {
 			prevSelfMid, known := s.knownSelfMid[c.ID]
 			// Check whether there was an active pending draft for this chat (human just answered it manually!)
 			hasActiveDraft := false
@@ -1169,10 +1246,23 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 			continue
 		}
 
+		// Layer 2: Active open-chat zero-red-dot penetration!
+		// When a customer replies while left Chrome is still inside their chat window, Tio-IM keeps
+		// notreadcount == 0 (no red dot). Detect brand-new post-baseline customer messages seamlessly.
 		if c.NotReadCount <= 0 {
-			continue
+			if !(isActiveOpen && isCustLast && c.LastMsgID != "") {
+				continue
+			}
+			if !s.baselineCaptured {
+				// Protect against replying to ancient already-read messages sitting open on startup.
+				s.knownOpenCustMid[c.ID] = c.LastMsgID
+				continue
+			}
+			if prevOpenMid, ok := s.knownOpenCustMid[c.ID]; ok && prevOpenMid == c.LastMsgID {
+				continue
+			}
 		}
-		if scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID {
+		if isSelfLast {
 			continue
 		}
 		sk := s.seenKey(c.ID, c.LastMsgID)
@@ -1221,6 +1311,16 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 			deb.LastChanged = now
 		}
 
+		// Layer 3: In full-auto mode, if the customer sends a quick follow-up inside the per-contact
+		// cooldown window, defer cleanly until cooldown expires instead of downgrading to a draft!
+		if cfg.AIReplyMode == "auto" && !bypassDebounce && cfg.AIReplyCooldownSec > 0 {
+			if lastSent, hasCD := s.cooldown[c.ID]; hasCD {
+				if now.Sub(lastSent) < time.Duration(cfg.AIReplyCooldownSec)*time.Second {
+					continue
+				}
+			}
+		}
+
 		debounceDur := time.Duration(cfg.AIReplyDebounceSec) * time.Second
 		if bypassDebounce || now.Sub(deb.LastChanged) >= debounceDur || now.Sub(deb.FirstSeen) >= 20*time.Second {
 			delete(s.debounce, c.ID)
@@ -1256,8 +1356,57 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 		}
 		s.processMatchedChatLocked(runCtx, browserCtx, cfg, cand.chat, cand.kw, false, "")
 	}
+
+	// Layer 1: Auto-exit the active chat window back to idle ("请选择一个会话") once all matched chats
+	// in this cycle have been processed, releasing Tio-IM server-side chat focus so follow-ups show red dots!
+	if cfg.AIReplyExitChatAfterReply && runCtx.Err() == nil {
+		s.exitActiveChatWindowLocked(runCtx, browserCtx, cfg)
+	}
+
 	s.broadcastUpdate()
 	return nil
+}
+
+// exitActiveChatWindowLocked refreshes the Tio-IM page while holding s.opMu so the server releases
+// active-chat focus and subsequent messages from the same customer show a fresh red dot.
+// Because s.opMu is held until #tioim-chat-list is back, background polling never mistakes the reload for a disconnect.
+func (s *AutoReplyService) exitActiveChatWindowLocked(runCtx, browserCtx context.Context, cfg Config) {
+	if !cfg.AIReplyExitChatAfterReply || runCtx.Err() != nil {
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+	hasOpenChat, _ := chromedp.Run(checkCtx, chromedp.Evaluate[bool](`(() => {
+		const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+		const ws = appVue && appVue.$store && appVue.$store.state && appVue.$store.state.Ws;
+		if (ws && String(ws.chatOn || '').trim() !== '') return true;
+		const ed = document.querySelector('#chat-editor');
+		return !!(ed && ed.offsetParent !== null);
+	})()`))
+	cancel()
+	if !hasOpenChat {
+		return
+	}
+
+	s.bot.Log("info", "🔄 回复/读稿完成，自动刷新退出当前聊天窗口以恢复红点提示...")
+	relCtx, relCancel := context.WithTimeout(browserCtx, 15*time.Second)
+	stopWatch := context.AfterFunc(runCtx, relCancel)
+	err := chromedp.Do(relCtx, chromedp.Reload())
+	stopWatch()
+	relCancel()
+	if err != nil {
+		if runCtx.Err() == nil {
+			s.bot.Log("warn", "🔄 自动刷新退出窗口提示（已由当前窗口穿透扫描兜底）: %v", err)
+		}
+		return
+	}
+	if state, werr := s.bot.waitPageState(runCtx, browserCtx, 15*time.Second); werr != nil || state != "home" {
+		if runCtx.Err() == nil {
+			s.bot.Log("warn", "🔄 刷新后等待会话列表就绪提示（state=%q err=%v）", state, werr)
+		}
+		return
+	}
+	_ = sleepCtx(runCtx, 450*time.Millisecond)
+	s.bot.Viewport.PushSnapshotFrame(browserCtx)
 }
 
 // captureManualLeftIMReplyLocked scrapes a chat where the human just typed a direct reply in the left IM,
@@ -1597,10 +1746,27 @@ func (s *AutoReplyService) recordChatLastMidAsAISent(browserCtx context.Context,
 	c, cancel := context.WithTimeout(browserCtx, 3*time.Second)
 	mid, _ := chromedp.Run(c, chromedp.Evaluate[string](fmt.Sprintf(`((cid) => {
 		const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
-		const ws = appVue && appVue.$store && appVue.$store.state && appVue.$store.state.Ws;
-		if (!ws || !Array.isArray(ws.chatList)) return '';
-		const item = ws.chatList.find(x => String(x.id || x.chatlinkid || '') === cid);
-		return item ? String(item.lastmsgid || '') : '';
+		const store = appVue && appVue.$store;
+		const ws = store && store.state && store.state.Ws;
+		if (!ws) return '';
+		const currUid = String((store.state.User && (store.state.User.currUid || (store.state.User.currUser && store.state.User.currUser.id))) || '');
+		if (String(ws.chatOn || '') === cid && Array.isArray(ws.MessageList)) {
+			for (let i = ws.MessageList.length - 1; i >= 0; i--) {
+				const m = ws.MessageList[i];
+				if (!m) continue;
+				const t = Number(m.type || 0);
+				const u = String(m.uid || m.f || '');
+				if (t === 1 || (currUid && u && u === currUid)) {
+					const id = String(m.mid || m.id || '');
+					if (id) return id;
+				}
+			}
+		}
+		if (Array.isArray(ws.chatList)) {
+			const item = ws.chatList.find(x => String(x.id || x.chatlinkid || '') === cid);
+			if (item && item.lastmsgid) return String(item.lastmsgid);
+		}
+		return '';
 	})(%q)`, chatID)))
 	cancel()
 	if strings.TrimSpace(mid) == "" {
@@ -1639,6 +1805,8 @@ func (s *AutoReplyService) sendSegmentsToChatLocked(runCtx, browserCtx context.C
 			}
 		}
 	}
+	// Allow brief WebSocket send echo to land in Vuex chatList/MessageList before recording mid or refreshing.
+	_ = sleepCtx(runCtx, 550*time.Millisecond)
 	s.recordChatLastMidAsAISent(browserCtx, chatID)
 	s.bot.Viewport.PushSnapshotFrame(browserCtx)
 	return nil
@@ -1856,6 +2024,9 @@ func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, dra
 	}
 
 	s.bot.Log("ok", "✅ 人工审核确认：已分段发送 %d 句回复给「%s」", len(segs), item.ContactName)
+	if cfg.AIReplyExitChatAfterReply && s.IsRunning() {
+		s.exitActiveChatWindowLocked(ctx, browserCtx, cfg)
+	}
 	s.broadcastUpdate()
 	return item, nil
 }

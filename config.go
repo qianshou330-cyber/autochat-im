@@ -104,12 +104,13 @@ type Config struct {
 	AIReplySensitiveKeywords string  `json:"ai_reply_sensitive_keywords"` // force human review in auto mode when customer mentions any of these
 	AIReplyPrivateOnly       bool    `json:"ai_reply_private_only"`       // monitor private chats (chatmode==1) only
 	AIReplyAlertOnMedia      bool    `json:"ai_reply_alert_on_media"`     // flag image/mixed/voice/video/file/redpacket for human review
-	AIReplyAutoOpenInDraft   bool    `json:"ai_reply_auto_open_in_draft"` // true: auto-open & pre-generate draft; false: preserve red dot until manual click
-	AIReplySplitSegments     bool    `json:"ai_reply_split_segments"`     // send segmented short lines with natural 1.5~3.5s pause
-	AIReplyPollSec           int     `json:"ai_reply_poll_sec"`           // unread scan interval in seconds (3~60, default 5)
-	AIReplyDebounceSec       int     `json:"ai_reply_debounce_sec"`       // burst wait before replying (2~30, default 6)
-	AIReplyHistoryCount      int     `json:"ai_reply_history_count"`      // recent messages to scrape per chat (5~40, default 20)
-	AIReplyCooldownSec       int     `json:"ai_reply_cooldown_sec"`       // per-contact auto-reply cooldown (5~600, default 30)
+	AIReplyAutoOpenInDraft    bool    `json:"ai_reply_auto_open_in_draft"`  // true: auto-open & pre-generate draft; false: preserve red dot until manual click
+	AIReplyExitChatAfterReply bool    `json:"ai_reply_exit_chat_after_reply"` // auto-refresh to exit chat window after replying/drafting so Tio-IM restores red-dot alerts (default true)
+	AIReplySplitSegments      bool    `json:"ai_reply_split_segments"`      // send segmented short lines with natural 1.5~3.5s pause
+	AIReplyPollSec            int     `json:"ai_reply_poll_sec"`            // unread scan interval in seconds (3~60, default 5)
+	AIReplyDebounceSec        int     `json:"ai_reply_debounce_sec"`        // burst wait before replying (2~30, default 6)
+	AIReplyHistoryCount       int     `json:"ai_reply_history_count"`       // recent messages to scrape per chat (5~40, default 20)
+	AIReplyCooldownSec        int     `json:"ai_reply_cooldown_sec"`        // per-contact auto-reply cooldown (0~600, default 10)
 	AIReplyMaxPerHour        int     `json:"ai_reply_max_per_hour"`       // hourly auto-send safety cap (1~300, default 60)
 	AIReplyMemorySyncURL     string  `json:"ai_reply_memory_sync_url"`    // Google Docs share/export URL or private Apps Script URL
 	AIReplyMemorySyncMin     int     `json:"ai_reply_memory_sync_min"`    // auto-refresh interval in minutes (0=manual, default 10)
@@ -202,12 +203,13 @@ func DefaultConfig() Config {
 		AIReplySensitiveKeywords: DefaultAIReplySensitiveKeywords,
 		AIReplyPrivateOnly:       true,
 		AIReplyAlertOnMedia:      true,
-		AIReplyAutoOpenInDraft:   true,
-		AIReplySplitSegments:     true,
-		AIReplyPollSec:           5,
-		AIReplyDebounceSec:       6,
-		AIReplyHistoryCount:      20,
-		AIReplyCooldownSec:       30,
+		AIReplyAutoOpenInDraft:    true,
+		AIReplyExitChatAfterReply: true,
+		AIReplySplitSegments:      true,
+		AIReplyPollSec:            5,
+		AIReplyDebounceSec:        6,
+		AIReplyHistoryCount:       20,
+		AIReplyCooldownSec:        10,
 		AIReplyMaxPerHour:        60,
 		AIReplyMemorySyncURL:     "",
 		AIReplyMemorySyncMin:     10,
@@ -416,8 +418,8 @@ func (c *Config) Normalize() {
 	if c.AIReplyHistoryCount > 40 {
 		c.AIReplyHistoryCount = 40
 	}
-	if c.AIReplyCooldownSec < 5 {
-		c.AIReplyCooldownSec = 30
+	if c.AIReplyCooldownSec < 0 {
+		c.AIReplyCooldownSec = 10
 	}
 	if c.AIReplyCooldownSec > 600 {
 		c.AIReplyCooldownSec = 600
