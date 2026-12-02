@@ -70,6 +70,9 @@ type AutoReplyStatus struct {
 	Running         bool   `json:"running"`
 	Mode            string `json:"mode"` // "draft" or "auto"
 	StateText       string `json:"state_text"`
+	LoggedInAccount string `json:"logged_in_account,omitempty"`
+	LoggedInNick    string `json:"logged_in_nick,omitempty"`
+	WaitingVerify   bool   `json:"waiting_verify,omitempty"`
 	LastScanAt      string `json:"last_scan_at"`
 	TotalChatsSeen  int    `json:"total_chats_seen"`
 	DetectedCount   int    `json:"detected_count"`
@@ -102,35 +105,41 @@ type AutoReplyService struct {
 	Learning *LearningService
 
 	mu   sync.Mutex
-	opMu sync.Mutex // serializes Chrome DOM/Vue actions (scan, open, send)
+	opMu sync.Mutex // serializes Chrome DOM/Vue actions (scan, open, send, login)
 
-	running          bool
-	runCancel        context.CancelFunc
-	runDone          chan struct{}
-	status           AutoReplyStatus
-	drafts           []ReplyDraftItem
-	seen             map[string]int64
-	aiSentMids       map[string]int64
-	knownSelfMid     map[string]string
-	baselineCaptured bool
-	debounce         map[string]*debounceEntry
-	cooldown         map[string]time.Time
-	sentTimes        []time.Time
-	lastMemAt        time.Time
+	running            bool
+	runCancel          context.CancelFunc
+	runDone            chan struct{}
+	status             AutoReplyStatus
+	drafts             []ReplyDraftItem
+	seen               map[string]int64
+	aiSentMids         map[string]int64
+	knownSelfMid       map[string]string
+	baselineCaptured   bool
+	debounce           map[string]*debounceEntry
+	cooldown           map[string]time.Time
+	sentTimes          []time.Time
+	lastMemAt          time.Time
+	lastReloginAt      time.Time
+	reloginFailures    int
+	reloginCooldown    time.Duration
+	maxReloginFailures int
 }
 
 func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
 	svc := &AutoReplyService{
-		bot:          bot,
-		appDir:       appDir,
-		Learning:     NewLearningService(bot, appDir),
-		status:       AutoReplyStatus{Mode: "draft", StateText: "未启动（需人工点击启动监听）"},
-		drafts:       []ReplyDraftItem{},
-		seen:         make(map[string]int64),
-		aiSentMids:   make(map[string]int64),
-		knownSelfMid: make(map[string]string),
-		debounce:     make(map[string]*debounceEntry),
-		cooldown:     make(map[string]time.Time),
+		bot:                bot,
+		appDir:             appDir,
+		Learning:           NewLearningService(bot, appDir),
+		status:             AutoReplyStatus{Mode: "draft", StateText: "未启动（需人工点击启动监听）"},
+		drafts:             []ReplyDraftItem{},
+		seen:               make(map[string]int64),
+		aiSentMids:         make(map[string]int64),
+		knownSelfMid:       make(map[string]string),
+		debounce:           make(map[string]*debounceEntry),
+		cooldown:           make(map[string]time.Time),
+		reloginCooldown:    30 * time.Second,
+		maxReloginFailures: 3,
 	}
 	svc.loadPersistedState()
 	svc.recomputeCountersLocked()
@@ -291,22 +300,175 @@ func (s *AutoReplyService) seenKey(chatID, lastMsgID string) string {
 	return strings.TrimSpace(chatID) + ":" + strings.TrimSpace(lastMsgID)
 }
 
+func aiModeLabel(mode string) string {
+	if mode == "auto" {
+		return "全自动分段回复模式"
+	}
+	return "草稿审核模式"
+}
+
+func (s *AutoReplyService) resetAccountSessionBaselineLocked() {
+	s.knownSelfMid = make(map[string]string)
+	s.debounce = make(map[string]*debounceEntry)
+	s.baselineCaptured = false
+}
+
+func (s *AutoReplyService) updateOnlineIdentity(ident CurrentUserIdentity, fallbackAcc string) {
+	acc := ident.DisplayAccount(fallbackAcc)
+	nick := strings.TrimSpace(ident.Nick)
+	s.mu.Lock()
+	if acc != "" {
+		s.status.LoggedInAccount = acc
+	}
+	if nick != "" {
+		s.status.LoggedInNick = nick
+	}
+	s.status.WaitingVerify = false
+	s.mu.Unlock()
+}
+
+func formatAccountDisplay(acc, nick string) string {
+	acc = strings.TrimSpace(acc)
+	nick = strings.TrimSpace(nick)
+	if acc != "" && nick != "" {
+		return fmt.Sprintf("%s（%s）", acc, nick)
+	}
+	if acc != "" {
+		return acc
+	}
+	return nick
+}
+
+func (s *AutoReplyService) checkBatchMutualExclusion() error {
+	s.bot.mu.Lock()
+	batchState := s.bot.status.State
+	s.bot.mu.Unlock()
+	if batchState == "running" || batchState == "waiting_verify" || batchState == "paused" || batchState == "stopping" {
+		return errors.New("当前正在执行批量切号任务，请先点击底部「停止」后再操作「AI 客服」")
+	}
+	return nil
+}
+
+// loginOrReuseSessionLocked must be called while holding s.opMu.
+func (s *AutoReplyService) loginOrReuseSessionLocked(
+	ctx context.Context,
+	cfg Config,
+	allowSwitch bool,
+	isRelogin bool,
+) (context.Context, CurrentUserIdentity, bool, error) {
+	onProgress := func(msg string) {
+		s.mu.Lock()
+		s.status.StateText = msg
+		s.status.WaitingVerify = false
+		s.mu.Unlock()
+		s.broadcastUpdate()
+	}
+	onVerifyOpen := func() {
+		s.mu.Lock()
+		s.status.WaitingVerify = true
+		s.status.StateText = "请在左屏手动完成安全验证，完成后自动继续..."
+		s.mu.Unlock()
+		s.bot.Log("warn", "🤖 检测到安全验证弹窗，请直接在左侧可视化浏览器中手动完成验证，完成后将自动继续...")
+		s.broadcastUpdate()
+	}
+
+	acc := AccountCred{
+		Account:  strings.TrimSpace(cfg.AIReplyAccount),
+		Password: cfg.AIReplyPassword,
+	}
+	browserCtx, ident, switched, err := s.bot.EnsureAccountLoggedIn(ctx, cfg, acc, allowSwitch, onProgress, onVerifyOpen)
+	if err != nil {
+		s.mu.Lock()
+		s.status.WaitingVerify = false
+		s.mu.Unlock()
+		return nil, CurrentUserIdentity{}, false, err
+	}
+
+	s.updateOnlineIdentity(ident, acc.Account)
+	s.mu.Lock()
+	s.reloginFailures = 0
+	s.status.LastError = ""
+	if switched {
+		s.resetAccountSessionBaselineLocked()
+	}
+	if s.running {
+		s.status.StateText = "监听中（" + aiModeLabel(cfg.AIReplyMode) + "）"
+	}
+	s.mu.Unlock()
+
+	if switched {
+		disp := formatAccountDisplay(ident.DisplayAccount(acc.Account), ident.Nick)
+		if isRelogin {
+			s.bot.Log("ok", "🔄 检测到客服号掉线，已自动重登 %s 并恢复红点监听！", disp)
+		} else {
+			s.bot.Log("ok", "🤖 已自动登录指定客服号：%s（已重置本号学习基线）", disp)
+		}
+	}
+	s.broadcastUpdate()
+	return browserCtx, ident, switched, nil
+}
+
+// LoginDesignatedAccount manually logs into (or verifies/reuses) the configured AI customer-service account without starting the watcher.
+func (s *AutoReplyService) LoginDesignatedAccount(ctx context.Context, cfg Config) (AutoReplySnapshot, error) {
+	cfg.Normalize()
+	if err := s.checkBatchMutualExclusion(); err != nil {
+		return s.Snapshot(), err
+	}
+	if strings.TrimSpace(cfg.AIReplyAccount) == "" {
+		return s.Snapshot(), errors.New("请先填写「指定客服账号」后再点击立即登录")
+	}
+	if cfg.AIReplyPassword == "" {
+		return s.Snapshot(), errors.New("请先填写指定客服账号对应的「登录密码」")
+	}
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	_, ident, switched, err := s.loginOrReuseSessionLocked(ctx, cfg, true, false)
+	if err != nil {
+		s.mu.Lock()
+		s.status.LastError = err.Error()
+		if !s.running {
+			s.status.StateText = "登录失败：" + err.Error()
+		}
+		s.mu.Unlock()
+		s.broadcastUpdate()
+		return s.Snapshot(), err
+	}
+
+	disp := formatAccountDisplay(ident.DisplayAccount(cfg.AIReplyAccount), ident.Nick)
+	if !switched {
+		s.bot.Log("ok", "🤖 指定客服号 %s 已在聊天主页，已直接复用当前会话", disp)
+	}
+	s.mu.Lock()
+	if !s.running {
+		if switched {
+			s.status.StateText = "已登录客服号 " + disp + "（待启动监听）"
+		} else {
+			s.status.StateText = "客服号已在线 " + disp + "（待启动监听）"
+		}
+	}
+	s.mu.Unlock()
+	s.broadcastUpdate()
+	return s.Snapshot(), nil
+}
+
 // Start manually activates the standalone AI red-dot monitor loop.
 func (s *AutoReplyService) Start(cfg Config) error {
 	cfg.Normalize()
 	if len(ParseKeywordList(cfg.AIReplyKeywords)) == 0 {
 		return errors.New("请先在「AI 客服」填写至少一个监控关键词（例如：关键词A, 关键词B，支持逗号或换行分隔）")
 	}
+	if strings.TrimSpace(cfg.AIReplyAccount) != "" && cfg.AIReplyPassword == "" {
+		return errors.New("已填写指定客服账号，请同时填写登录密码（或清空账号栏沿用左屏当前账号）")
+	}
 	if strings.TrimSpace(cfg.AIReplyPrimaryKey) == "" && (!cfg.AIReplyFallbackEnabled || strings.TrimSpace(cfg.AIReplyFallbackKey) == "") {
 		return errors.New("请先在「④ AI 大模型引擎」填写主通道 API Key（如 Gemini 或智谱免费 Key）")
 	}
 
 	// Mutual exclusion: never contend with batch account switching on the same Chrome browser
-	s.bot.mu.Lock()
-	batchState := s.bot.status.State
-	s.bot.mu.Unlock()
-	if batchState == "running" || batchState == "waiting_verify" || batchState == "paused" || batchState == "stopping" {
-		return errors.New("当前正在执行批量切号任务，请先点击底部「停止」后再启动「AI 客服」红点监听")
+	if err := s.checkBatchMutualExclusion(); err != nil {
+		return err
 	}
 
 	s.mu.Lock()
@@ -320,17 +482,25 @@ func (s *AutoReplyService) Start(cfg Config) error {
 	s.runCancel = runCancel
 	s.runDone = runDone
 	s.debounce = make(map[string]*debounceEntry)
-	modeLabel := "草稿审核模式"
-	if cfg.AIReplyMode == "auto" {
-		modeLabel = "全自动分段回复模式"
-	}
+	s.reloginFailures = 0
+	s.lastReloginAt = time.Time{}
+	modeLabel := aiModeLabel(cfg.AIReplyMode)
 	s.status.Running = true
 	s.status.Mode = cfg.AIReplyMode
-	s.status.StateText = "监听中（" + modeLabel + "）"
+	s.status.WaitingVerify = false
+	if strings.TrimSpace(cfg.AIReplyAccount) != "" {
+		s.status.StateText = "正在核验/自动登录客服号 " + strings.TrimSpace(cfg.AIReplyAccount) + "..."
+	} else {
+		s.status.StateText = "监听中（" + modeLabel + "）"
+	}
 	s.status.LastError = ""
 	s.mu.Unlock()
 
-	s.bot.Log("ok", "🤖 已手动启动「AI 红点客服」监听（%s，关键词：%s）", modeLabel, strings.Join(ParseKeywordList(cfg.AIReplyKeywords), " / "))
+	if strings.TrimSpace(cfg.AIReplyAccount) != "" {
+		s.bot.Log("ok", "🤖 已手动启动「AI 红点客服」监听（%s，指定客服号：%s，关键词：%s）", modeLabel, cfg.AIReplyAccount, strings.Join(ParseKeywordList(cfg.AIReplyKeywords), " / "))
+	} else {
+		s.bot.Log("ok", "🤖 已手动启动「AI 红点客服」监听（%s，关键词：%s）", modeLabel, strings.Join(ParseKeywordList(cfg.AIReplyKeywords), " / "))
+	}
 	s.broadcastUpdate()
 
 	go s.runPollLoop(runCtx, runDone, cfg)
@@ -349,6 +519,7 @@ func (s *AutoReplyService) Stop() {
 	s.running = false
 	s.runCancel = nil
 	s.status.Running = false
+	s.status.WaitingVerify = false
 	s.status.StateText = "已停止监听（待人工启动）"
 	s.mu.Unlock()
 
@@ -381,6 +552,33 @@ func (s *AutoReplyService) runPollLoop(runCtx context.Context, runDone chan stru
 		s.mu.Lock()
 		s.lastMemAt = time.Now()
 		s.mu.Unlock()
+	}
+
+	// Startup designated-account check / auto-login / auto-switch
+	if strings.TrimSpace(initialCfg.AIReplyAccount) != "" {
+		s.opMu.Lock()
+		_, ident, switched, err := s.loginOrReuseSessionLocked(runCtx, initialCfg, true, false)
+		s.opMu.Unlock()
+		if err != nil {
+			if runCtx.Err() != nil {
+				return
+			}
+			s.bot.Log("error", "🤖 启动自动登录指定客服号 %s 失败: %v", initialCfg.AIReplyAccount, err)
+			s.mu.Lock()
+			s.running = false
+			s.runCancel = nil
+			s.status.Running = false
+			s.status.WaitingVerify = false
+			s.status.LastError = err.Error()
+			s.status.StateText = "启动登录失败：" + err.Error()
+			s.mu.Unlock()
+			s.broadcastUpdate()
+			return
+		}
+		if !switched {
+			disp := formatAccountDisplay(ident.DisplayAccount(initialCfg.AIReplyAccount), ident.Nick)
+			s.bot.Log("ok", "🤖 指定客服号 %s 已在聊天主页，直接复用当前会话开始监听", disp)
+		}
 	}
 
 	for {
@@ -422,6 +620,9 @@ func (s *AutoReplyService) runPollLoop(runCtx context.Context, runDone chan stru
 		if err := s.runScanCycle(runCtx, cfg, false); err != nil && runCtx.Err() == nil {
 			s.mu.Lock()
 			s.status.LastError = err.Error()
+			if s.running {
+				s.status.StateText = err.Error()
+			}
 			s.mu.Unlock()
 			s.broadcastUpdate()
 		}
@@ -437,6 +638,8 @@ func (s *AutoReplyService) runPollLoop(runCtx context.Context, runDone chan stru
 }
 
 // ScanNow runs one immediate scan cycle (bypasses burst debounce wait for instant responsiveness).
+// If left Chrome is logged out and a designated customer-service account+password is configured, it auto-logs in first;
+// if left Chrome is already logged into any account, it scans without kicking or switching accounts.
 func (s *AutoReplyService) ScanNow(ctx context.Context, cfg Config) (AutoReplySnapshot, error) {
 	cfg.Normalize()
 	if len(ParseKeywordList(cfg.AIReplyKeywords)) == 0 {
@@ -446,16 +649,90 @@ func (s *AutoReplyService) ScanNow(ctx context.Context, cfg Config) (AutoReplySn
 	return s.Snapshot(), err
 }
 
+func (s *AutoReplyService) ensureBrowserForScanLocked(ctx context.Context, cfg Config, isManualScan bool) (context.Context, error) {
+	browserCtx, _, err := s.bot.ensureBrowser(cfg, false)
+	if err != nil {
+		return nil, err
+	}
+	if s.bot.isBrowserOnHome(browserCtx) {
+		s.mu.Lock()
+		s.reloginFailures = 0
+		needIdent := s.status.LoggedInAccount == ""
+		s.mu.Unlock()
+		if needIdent {
+			ident := s.bot.fetchCurrentUserIdentity(ctx, browserCtx)
+			if ident.DisplayAccount("") != "" || ident.Nick != "" {
+				s.updateOnlineIdentity(ident, "")
+			}
+		}
+		return browserCtx, nil
+	}
+
+	// Browser is NOT on chat home (either never logged in or dropped/kicked back to login screen).
+	hasDesignated := strings.TrimSpace(cfg.AIReplyAccount) != "" && cfg.AIReplyPassword != ""
+	if isManualScan {
+		if !hasDesignated {
+			return nil, errors.New("左侧浏览器尚未登录目标 IM 账号，请先在左屏手动登录，或填写指定客服账号与密码")
+		}
+		s.bot.Log("info", "🤖 立即扫描检测到左屏未登录，正在自动登录指定客服号 %s...", cfg.AIReplyAccount)
+		bctx, _, _, lerr := s.loginOrReuseSessionLocked(ctx, cfg, false, false)
+		return bctx, lerr
+	}
+
+	// Steady watcher polling path: enforce 24x7 auto-relogin policy with 30s cooldown & 3-strike guard.
+	if !cfg.AIReplyAutoRelogin || !hasDesignated {
+		return nil, errors.New("左侧浏览器尚未登录或已掉线，请在左屏重新登录，或填写指定客服账号密码并开启「掉线自动重登」")
+	}
+
+	s.mu.Lock()
+	maxFails := s.maxReloginFailures
+	if maxFails <= 0 {
+		maxFails = 3
+	}
+	cool := s.reloginCooldown
+	if cool <= 0 {
+		cool = 30 * time.Second
+	}
+	if s.reloginFailures >= maxFails {
+		fails := s.reloginFailures
+		s.mu.Unlock()
+		return nil, fmt.Errorf("客服号掉线自动重登已连续失败 %d 次，已暂停自动重试防锁号，请检查账号密码或点击「立即登录」", fails)
+	}
+	if !s.lastReloginAt.IsZero() && time.Since(s.lastReloginAt) < cool {
+		remain := int((cool - time.Since(s.lastReloginAt)).Seconds())
+		if remain < 1 {
+			remain = 1
+		}
+		s.mu.Unlock()
+		return nil, fmt.Errorf("检测到客服号掉线，%d 秒后自动重登 %s...", remain, cfg.AIReplyAccount)
+	}
+	s.lastReloginAt = time.Now()
+	s.mu.Unlock()
+
+	s.bot.Log("warn", "🔄 检测到客服号掉线退回登录页，正在自动重新登录 %s（强保 24×7 在线）...", cfg.AIReplyAccount)
+	bctx, _, _, lerr := s.loginOrReuseSessionLocked(ctx, cfg, true, true)
+	if lerr != nil {
+		if ctx.Err() != nil {
+			return nil, lerr
+		}
+		s.mu.Lock()
+		s.reloginFailures++
+		s.lastReloginAt = time.Now()
+		fails := s.reloginFailures
+		s.mu.Unlock()
+		s.bot.Log("error", "🔄 自动重登客服号 %s 失败（第 %d/%d 次）: %v", cfg.AIReplyAccount, fails, maxFails, lerr)
+		return nil, fmt.Errorf("掉线自动重登失败（第 %d/%d 次）: %w", fails, maxFails, lerr)
+	}
+	return bctx, nil
+}
+
 func (s *AutoReplyService) ensureLoggedInBrowser(ctx context.Context, cfg Config) (context.Context, error) {
 	browserCtx, _, err := s.bot.ensureBrowser(cfg, false)
 	if err != nil {
 		return nil, err
 	}
-	checkCtx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
-	defer cancel()
-	home, _ := chromedp.Run(checkCtx, chromedp.Evaluate[bool](`!!(document.querySelector('#tioim-chat-list') || document.querySelector('.navbar'))`))
-	if !home {
-		return nil, errors.New("左侧浏览器尚未登录目标 IM 账号，请先在左屏完成登录")
+	if !s.bot.isBrowserOnHome(browserCtx) {
+		return nil, errors.New("左侧浏览器尚未登录目标 IM 账号，请先在左屏完成登录或点击「立即登录」")
 	}
 	return browserCtx, nil
 }
@@ -816,7 +1093,7 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	browserCtx, err := s.ensureLoggedInBrowser(runCtx, cfg)
+	browserCtx, err := s.ensureBrowserForScanLocked(runCtx, cfg, bypassDebounce)
 	if err != nil {
 		return err
 	}
@@ -838,6 +1115,9 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 	s.status.TotalChatsSeen = scanRes.Total
 	s.status.Mode = cfg.AIReplyMode
 	s.status.LastError = ""
+	if s.running {
+		s.status.StateText = "监听中（" + aiModeLabel(cfg.AIReplyMode) + "）"
+	}
 	s.mu.Unlock()
 
 	type candidate struct {

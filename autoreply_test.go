@@ -241,6 +241,8 @@ func TestSyncZipStripsAIKeysAndIncludesMemoryArchive(t *testing.T) {
 	})
 
 	srcCfg := DefaultConfig()
+	srcCfg.AIReplyAccount = "cs_demo_acct"
+	srcCfg.AIReplyPassword = "SECRET_CS_PASSWORD_NEVER_EXPORT"
 	srcCfg.AIReplyKeywords = "自定义词1, 自定义词2"
 	srcCfg.AIReplyPrimaryKey = "SECRET_PRIMARY_KEY_NEVER_EXPORT"
 	srcCfg.AIReplyFallbackKey = "SECRET_FALLBACK_KEY_NEVER_EXPORT"
@@ -253,19 +255,27 @@ func TestSyncZipStripsAIKeysAndIncludesMemoryArchive(t *testing.T) {
 	rawZip := buf.Bytes()
 	if bytes.Contains(rawZip, []byte("SECRET_PRIMARY_KEY_NEVER_EXPORT")) ||
 		bytes.Contains(rawZip, []byte("SECRET_FALLBACK_KEY_NEVER_EXPORT")) ||
+		bytes.Contains(rawZip, []byte("SECRET_CS_PASSWORD_NEVER_EXPORT")) ||
 		bytes.Contains(rawZip, []byte("SECRET_SYNC_TOKEN")) {
-		t.Fatalf("ExportSyncZip leaked secret keys into zip archive!")
+		t.Fatalf("ExportSyncZip leaked secret keys or password into zip archive!")
 	}
 
-	// Import into dstDir which already has its own local primary key -> must be preserved!
+	// Import into dstDir which already has its own local primary key & CS password -> must be preserved!
 	dstCur := DefaultConfig()
 	dstCur.AIReplyPrimaryKey = "LOCAL_EXISTING_KEY"
+	dstCur.AIReplyPassword = "LOCAL_EXISTING_CS_PASS"
 	restoredCfg, _, err := ImportSyncData(dstDir, rawZip, dstCur)
 	if err != nil {
 		t.Fatalf("ImportSyncData failed: %v", err)
 	}
 	if restoredCfg.AIReplyPrimaryKey != "LOCAL_EXISTING_KEY" {
 		t.Fatalf("expected local AI key to be preserved, got %q", restoredCfg.AIReplyPrimaryKey)
+	}
+	if restoredCfg.AIReplyPassword != "LOCAL_EXISTING_CS_PASS" {
+		t.Fatalf("expected local AI CS password to be preserved, got %q", restoredCfg.AIReplyPassword)
+	}
+	if restoredCfg.AIReplyAccount != "cs_demo_acct" {
+		t.Fatalf("expected AI account restored, got %q", restoredCfg.AIReplyAccount)
 	}
 	if restoredCfg.AIReplyKeywords != "自定义词1, 自定义词2" {
 		t.Fatalf("expected AI keywords restored, got %q", restoredCfg.AIReplyKeywords)
@@ -686,4 +696,273 @@ func TestManualReplyLearningApprovalAndCloudUpload(t *testing.T) {
 		t.Fatalf("combined memory lost either base sync or approved learned addendum: %q", combined)
 	}
 }
+
+func TestAIReplyDesignatedAccountAutoLoginSwitchReloginAndVerifyIsolation(t *testing.T) {
+	if env := InspectBrowserEnv(t.TempDir(), ""); !env.Ready {
+		t.Skip("no Chromium browser installed in test environment")
+	}
+
+	var loginHits atomic.Int32
+	var requireVerifyOnce atomic.Bool
+
+	const mockAuthHTML = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Mock Tio-IM Auth</title></head>
+<body>
+<div id="app"></div>
+<script>
+const appEl = document.getElementById('app');
+function renderLogin() {
+  appEl.__vue__ = null;
+  appEl.innerHTML = ''
+    + '<ul id="tab"><li class="form-tab-active">密码登录</li><li>验证码登录</li></ul>'
+    + '<div class="user-form">'
+    + '  <input type="text" id="accInp" placeholder="请输入手机号或账号" />'
+    + '  <input type="password" id="pwInp" placeholder="请输入登录密码" />'
+    + '  <label class="el-checkbox" id="remBox">记住登录状态</label>'
+    + '  <button class="primarybtn bigbtn" id="loginBtn" type="button">登录</button>'
+    + '  <div class="bot-group"><span id="errSpan"></span></div>'
+    + '</div>'
+    + '<div class="verifybox" id="verifyBox" style="display:none;width:200px;height:100px;background:#fff;">安全验证</div>';
+
+  document.getElementById('remBox').addEventListener('click', function() {
+    this.classList.toggle('is-checked');
+  });
+  document.getElementById('loginBtn').addEventListener('click', async function() {
+    const acc = (document.getElementById('accInp').value || '').trim();
+    const pw = document.getElementById('pwInp').value || '';
+    const errSpan = document.getElementById('errSpan');
+    errSpan.innerText = '';
+    const resp = await fetch('/mock/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account: acc, password: pw })
+    });
+    const data = await resp.json();
+    if (!data.ok) {
+      errSpan.innerText = data.error || '账号或密码错误';
+      return;
+    }
+    if (data.verify_delay_ms && data.verify_delay_ms > 0) {
+      const vb = document.getElementById('verifyBox');
+      vb.style.display = 'block';
+      setTimeout(() => {
+        vb.style.display = 'none';
+        localStorage.setItem('mock_user', JSON.stringify(data.user));
+        renderHome(data.user);
+      }, data.verify_delay_ms);
+      return;
+    }
+    localStorage.setItem('mock_user', JSON.stringify(data.user));
+    renderHome(data.user);
+  });
+}
+
+function renderHome(user) {
+  appEl.innerHTML = ''
+    + '<div class="navbar">在线: ' + user.nick + '</div>'
+    + '<div id="tioim-chat-list">'
+    + '  <div class="chat-col" data-chat-id="c_1" data-chatmode="1"><span class="chat-name">普通联系人</span></div>'
+    + '</div>';
+  appEl.__vue__ = {
+    $store: {
+      state: {
+        User: { currUid: user.id, currUser: user },
+        Ws: {
+          chatOn: '',
+          chatList: [
+            { id: 'c_1', name: '普通联系人', chatmode: 1, notreadcount: 0, msgfreeflag: 2, lastmsgid: 'm1', lastmsguid: 'u1', msgresume: 'hello' }
+          ],
+          MessageList: []
+        }
+      }
+    }
+  };
+}
+
+try {
+  const saved = localStorage.getItem('mock_user');
+  if (saved) renderHome(JSON.parse(saved));
+  else renderLogin();
+} catch (e) {
+  renderLogin();
+}
+</script>
+</body>
+</html>`
+
+	validUsers := map[string]map[string]string{
+		"cs_agent_1": {"pw": "pass_cs_1", "id": "u_cs_1", "nick": "客服小美"},
+		"other_acct": {"pw": "pass_other", "id": "u_other", "nick": "批量号A"},
+	}
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mock/login":
+			loginHits.Add(1)
+			var req struct {
+				Account  string `json:"account"`
+				Password string `json:"password"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			u, ok := validUsers[req.Account]
+			if !ok || u["pw"] != req.Password {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "账号或密码错误"})
+				return
+			}
+			delay := 0
+			if requireVerifyOnce.CompareAndSwap(true, false) {
+				delay = 900
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":              true,
+				"verify_delay_ms": delay,
+				"user": map[string]any{
+					"id":        u["id"],
+					"loginname": req.Account,
+					"nick":      u["nick"],
+				},
+			})
+		case "/mytio/user/curr.tio_x":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":false}`))
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(mockAuthHTML))
+		}
+	}))
+	defer mockSrv.Close()
+
+	appDir := t.TempDir()
+	bot := NewBot(appDir, false)
+	defer bot.CloseBrowser()
+	bot.AutoReply.reloginCooldown = 80 * time.Millisecond
+	bot.AutoReply.maxReloginFailures = 3
+
+	cfg := DefaultConfig()
+	cfg.URL = mockSrv.URL + "/home"
+	cfg.AIReplyAccount = "cs_agent_1"
+	cfg.AIReplyPassword = "pass_cs_1"
+	cfg.AIReplyAutoRelogin = true
+	cfg.AIReplyKeywords = "关键词A"
+	cfg.AIReplyPrimaryKey = "dummy_key"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// 1. Unlogged -> LoginDesignatedAccount with verify popup isolation check!
+	requireVerifyOnce.Store(true)
+	snap, err := bot.AutoReply.LoginDesignatedAccount(ctx, cfg)
+	if err != nil {
+		t.Fatalf("1) LoginDesignatedAccount failed: %v", err)
+	}
+	if loginHits.Load() != 1 {
+		t.Fatalf("expected 1 login attempt, got %d", loginHits.Load())
+	}
+	if snap.Status.LoggedInAccount != "cs_agent_1" || snap.Status.LoggedInNick != "客服小美" {
+		t.Fatalf("unexpected online identity after login: %+v", snap.Status)
+	}
+	// Batch bot status MUST NEVER have been polluted to "waiting_verify" during AI verify popup!
+	bot.mu.Lock()
+	batchState := bot.status.State
+	bot.mu.Unlock()
+	if batchState == "waiting_verify" {
+		t.Fatalf("BUG: AI verify popup polluted batch bot status to waiting_verify!")
+	}
+
+	// 2. Already logged into exact designated account -> zero-interruption reuse (loginHits stays 1)
+	snap2, err := bot.AutoReply.LoginDesignatedAccount(ctx, cfg)
+	if err != nil {
+		t.Fatalf("2) same-account LoginDesignatedAccount failed: %v", err)
+	}
+	if loginHits.Load() != 1 {
+		t.Fatalf("expected zero redundant relogin on same account, got loginHits=%d", loginHits.Load())
+	}
+	if snap2.Status.LoggedInAccount != "cs_agent_1" {
+		t.Fatalf("expected LoggedInAccount=cs_agent_1, got %+v", snap2.Status)
+	}
+
+	// 3. Switch to other_acct, then verify ScanNow does NOT kick/switch away from other_acct!
+	otherCfg := cfg
+	otherCfg.AIReplyAccount = "other_acct"
+	otherCfg.AIReplyPassword = "pass_other"
+	if _, err := bot.AutoReply.LoginDesignatedAccount(ctx, otherCfg); err != nil {
+		t.Fatalf("3a) switch to other_acct failed: %v", err)
+	}
+	hitsAfterOther := loginHits.Load()
+	if hitsAfterOther != 2 {
+		t.Fatalf("expected 2 login hits after switching to other_acct, got %d", hitsAfterOther)
+	}
+
+	// Now cfg points to cs_agent_1, but ScanNow while logged into other_acct MUST NOT switch!
+	if _, err := bot.AutoReply.ScanNow(ctx, cfg); err != nil {
+		t.Fatalf("3b) ScanNow on other_acct failed: %v", err)
+	}
+	if loginHits.Load() != hitsAfterOther {
+		t.Fatalf("ScanNow unexpectedly switched accounts while already logged in (hits %d -> %d)", hitsAfterOther, loginHits.Load())
+	}
+
+	// 4. Switch back from other_acct -> cs_agent_1 via LoginDesignatedAccount -> MUST reset baseline!
+	bot.AutoReply.mu.Lock()
+	bot.AutoReply.baselineCaptured = true
+	bot.AutoReply.knownSelfMid["c_old"] = "mid_old"
+	bot.AutoReply.mu.Unlock()
+
+	if _, err := bot.AutoReply.LoginDesignatedAccount(ctx, cfg); err != nil {
+		t.Fatalf("4) switch back to cs_agent_1 failed: %v", err)
+	}
+	bot.AutoReply.mu.Lock()
+	baseFlag := bot.AutoReply.baselineCaptured
+	knownLen := len(bot.AutoReply.knownSelfMid)
+	bot.AutoReply.mu.Unlock()
+	if baseFlag || knownLen != 0 {
+		t.Fatalf("expected account switch to reset baselineCaptured & knownSelfMid, got base=%v len=%d", baseFlag, knownLen)
+	}
+
+	// 5. Simulate unexpected disconnect/kick-off back to login screen -> 24x7 auto-relogin recovers!
+	browserCtx, _, err := bot.ensureBrowser(cfg, false)
+	if err != nil {
+		t.Fatalf("ensureBrowser failed: %v", err)
+	}
+	if err := bot.clearTargetSessionAndNavigate(ctx, browserCtx, cfg.URL); err != nil {
+		t.Fatalf("simulate disconnect failed: %v", err)
+	}
+	hitsBeforeRelogin := loginHits.Load()
+	if err := bot.AutoReply.runScanCycle(ctx, cfg, false); err != nil {
+		t.Fatalf("5) 24x7 auto-relogin on disconnect failed: %v", err)
+	}
+	if loginHits.Load() != hitsBeforeRelogin+1 {
+		t.Fatalf("expected exactly +1 auto-relogin hit, got %d -> %d", hitsBeforeRelogin, loginHits.Load())
+	}
+
+	// 6. Simulate disconnect + wrong password -> 3-strike circuit breaker stops infinite retries!
+	if err := bot.clearTargetSessionAndNavigate(ctx, browserCtx, cfg.URL); err != nil {
+		t.Fatalf("simulate 2nd disconnect failed: %v", err)
+	}
+	badCfg := cfg
+	badCfg.AIReplyPassword = "wrong_password_xyz"
+	hitsBeforeBad := loginHits.Load()
+	for attempt := 1; attempt <= 3; attempt++ {
+		time.Sleep(95 * time.Millisecond)
+		if err := bot.AutoReply.runScanCycle(ctx, badCfg, false); err == nil {
+			t.Fatalf("attempt %d expected error with wrong password, got nil", attempt)
+		}
+	}
+	hitsAfter3 := loginHits.Load()
+	if hitsAfter3 != hitsBeforeBad+3 {
+		t.Fatalf("expected 3 failed login hits before breaker, got %d", hitsAfter3-hitsBeforeBad)
+	}
+	// 4th cycle MUST be blocked by 3-strike breaker without hitting /mock/login!
+	time.Sleep(95 * time.Millisecond)
+	err4 := bot.AutoReply.runScanCycle(ctx, badCfg, false)
+	if err4 == nil || !strings.Contains(err4.Error(), "已连续失败 3 次") {
+		t.Fatalf("expected 3-strike circuit breaker error on 4th cycle, got: %v", err4)
+	}
+	if loginHits.Load() != hitsAfter3 {
+		t.Fatalf("3-strike circuit breaker failed to stop login hits: %d -> %d", hitsAfter3, loginHits.Load())
+	}
+}
+
 

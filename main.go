@@ -1626,6 +1626,42 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
 	})
 
+	mux.HandleFunc("/api/ai/login", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		clientID := strings.TrimSpace(r.Header.Get("X-Client-ID"))
+		cfgMu.Lock()
+		c := cfg
+		cfgMu.Unlock()
+		bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024))
+		if len(strings.TrimSpace(string(bodyBytes))) > 2 {
+			updated := c
+			if err := json.Unmarshal(bodyBytes, &updated); err == nil {
+				updated.AvatarCursor = c.AvatarCursor
+				updated.NickCursor = c.NickCursor
+				updated.NewbieNickCursor = c.NewbieNickCursor
+				updated.UsedAvatarHashes = c.UsedAvatarHashes
+				updated.DiningCursor = c.DiningCursor
+				updated.UsedDiningHashes = c.UsedDiningHashes
+				updated.Normalize()
+				cfgMu.Lock()
+				cfg = updated
+				cfgMu.Unlock()
+				_ = SaveConfig(cfgPath, updated)
+				broadcastConfigSync(updated, clientID)
+				c = updated
+			}
+		}
+		snap, err := bot.AutoReply.LoginDesignatedAccount(r.Context(), c)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "ai_reply": snap})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "ai_reply": snap})
+	})
+
 	mux.HandleFunc("/api/ai/scan-now", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)

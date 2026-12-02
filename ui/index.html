@@ -1764,6 +1764,77 @@
       font-variant-numeric: tabular-nums;
     }
     .ai-status-line b { color: var(--text); }
+    .ai-verify-alert {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #b45309;
+      background: #fffbeb;
+      border: 1.5px solid #f59e0b;
+      border-radius: 10px;
+      padding: 6px 9px;
+      line-height: 1.45;
+    }
+    .ai-account-box {
+      border: 1px solid #fecdd3;
+      background: linear-gradient(180deg, #fff8f9 0%, #ffffff 100%);
+      border-radius: 11px;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ai-account-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ai-account-title {
+      font-size: 11.5px;
+      font-weight: 800;
+      color: #9f1239;
+    }
+    .ai-account-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #475569;
+      max-width: 175px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ai-account-badge.is-online {
+      background: #dcfce7;
+      color: #15803d;
+    }
+    .ai-account-badge.is-ready {
+      background: #ffe4e6;
+      color: #be123c;
+    }
+    .ai-account-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .ai-account-pw-wrap {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .ai-account-pw-wrap input {
+      min-width: 0;
+      flex: 1;
+    }
+    .ai-account-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
     .ai-draft-list {
       display: flex;
       flex-direction: column;
@@ -1990,7 +2061,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.5.0</span>
+      <span id="headerVersion" class="version-tag">v1.5.1</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2018,7 +2089,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.5.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.5.1</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2612,7 +2683,7 @@
           </div>
         </div>
 
-        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.0) -->
+        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.1) -->
         <div id="pane-ai" class="tab-panel" style="--tree-c:var(--c-rose);">
           <!-- Node 1: Watcher Control & Keyword Rules -->
           <div id="node-ai-control" class="m-node" data-node-id="node-ai-control" style="--nc:var(--c-rose);">
@@ -2639,6 +2710,36 @@
               <div class="ai-status-line">
                 <span id="aiWatcherStateText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">未启动（需人工点击启动监听）</span>
                 <span id="aiWatcherStats" style="flex-shrink:0;">待审 <b>0</b> · 已发 <b>0</b></span>
+              </div>
+              <div id="aiVerifyAlert" class="ai-verify-alert hidden">
+                ⚠️ 检测到安全验证弹窗，请直接在左侧浏览器画面中手动完成验证，完成后将自动继续监听。
+              </div>
+
+              <div class="ai-account-box">
+                <div class="ai-account-head">
+                  <span class="ai-account-title">指定客服账号（启动自动登录）</span>
+                  <span id="aiOnlineAccountPill" class="ai-account-badge">沿用左屏当前号</span>
+                </div>
+                <div class="ai-account-grid">
+                  <div>
+                    <label class="field-label">客服账号（留空沿用左屏）</label>
+                    <input type="text" id="ai_reply_account" autocomplete="off" placeholder="账号/手机（可贴 账号 密码）" oninput="handleAIAccountSmartInput(this)" />
+                  </div>
+                  <div>
+                    <label class="field-label">登录密码</label>
+                    <div class="ai-account-pw-wrap">
+                      <input type="password" id="ai_reply_password" autocomplete="off" placeholder="登录密码" />
+                      <button type="button" class="btn btn-outline btn-xs" style="padding:0 6px;flex-shrink:0;" onclick="toggleSecretInput('ai_reply_password', this)">显示</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="ai-account-foot">
+                  <label class="check-item" style="margin:0;flex:1;min-width:170px;">
+                    <input type="checkbox" id="ai_reply_auto_relogin" checked />
+                    <span>掉线/顶号自动重登（强保 24×7）</span>
+                  </label>
+                  <button type="button" id="btnAILoginAccount" class="btn btn-soft-primary btn-xs" onclick="loginAIAccountNow()" title="立即检查并将左屏登录/切换为上方指定的客服账号（不启动监听）">立即登录</button>
+                </div>
               </div>
 
               <div class="mode-tabs">
@@ -3205,7 +3306,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.5.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.5.1</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3285,7 +3386,7 @@ function doPost(e) {
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.5.0';
+    let currentVersion = '1.5.1';
     let latestUpdateInfo = null;
     let isUpdating = false;
     let isApplyingConfig = false;
@@ -3305,7 +3406,7 @@ function doPost(e) {
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
-    // Standalone AI Red-Dot Customer Service state (v1.5.0)
+    // Standalone AI Red-Dot Customer Service state (v1.5.1)
     let currentAIReplyMode = 'draft';
     let aiWatcherRunning = false;
     let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
@@ -3529,6 +3630,7 @@ function doPost(e) {
       // Tab 5 (AI Red-Dot Customer Service) node summaries
       const aiModeLabel = currentAIReplyMode === 'auto' ? '全自动' : '草稿审核';
       setBadge('sumAIStatus', (aiWatcherRunning ? '监听中 · ' : '未启动 · ') + aiModeLabel);
+      if (typeof updateAIOnlineAccountPill === 'function') updateAIOnlineAccountPill();
       const pendingCnt = (aiStatusSnapshot.pending_review || 0) + (aiStatusSnapshot.needs_human_count || 0);
       setBadge('sumAIQueue', '待审 ' + pendingCnt + ' · 共 ' + (aiDraftsCache ? aiDraftsCache.length : 0) + ' 条');
       const pendLearn = (aiLearningCache && aiLearningCache.pending_approval) ? aiLearningCache.pending_approval : 0;
@@ -5260,6 +5362,9 @@ function doPost(e) {
         update_url: document.getElementById('update_url').value.trim(),
         sync_server_url: strVal('sync_server_url'),
         sync_token: strVal('sync_token'),
+        ai_reply_account: strVal('ai_reply_account'),
+        ai_reply_password: (document.getElementById('ai_reply_password') ? document.getElementById('ai_reply_password').value.replace(/[\r\n]+/g, '') : ''),
+        ai_reply_auto_relogin: chkVal('ai_reply_auto_relogin', true),
         ai_reply_mode: currentAIReplyMode,
         ai_reply_keywords: strVal('ai_reply_keywords'),
         ai_reply_ignore_keywords: strVal('ai_reply_ignore_keywords'),
@@ -5352,7 +5457,10 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
-        // AI Red-Dot Customer Service settings (v1.5.0)
+        // AI Red-Dot Customer Service settings (v1.5.1)
+        setEl('ai_reply_account', cfg.ai_reply_account || '');
+        setEl('ai_reply_password', cfg.ai_reply_password || '');
+        setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
         setAIReplyMode(cfg.ai_reply_mode || 'draft', true);
         setEl('ai_reply_keywords', cfg.ai_reply_keywords || '');
         setEl('ai_reply_ignore_keywords', cfg.ai_reply_ignore_keywords || '');
@@ -6285,7 +6393,7 @@ function doPost(e) {
       updateRightNodeSummaries();
     }
 
-    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.0) ----
+    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.1) ----
     const DEFAULT_AI_PRESETS = [
       { id: 'gemini_free', label: 'Google Gemini（免费额度 · 推荐主力）', tag: '免费优先', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', hint: '100万上下文轻松吃下完整档案，海外直连极速，自动防 503/404 同 Key 级联切换' },
       { id: 'zhipu_free', label: '智谱 GLM-4-Flash（国内官方免费）', tag: '国内免费', proto: 'openai', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', hint: '国内直连免翻墙、128K 上下文，适合国内电脑或免费备用通道' },
@@ -6365,6 +6473,44 @@ function doPost(e) {
       renderAIDrafts(aiDraftsCache);
     }
 
+    function handleAIAccountSmartInput(el) {
+      if (!el || isApplyingConfig) return;
+      const raw = String(el.value || '');
+      const m = raw.trim().match(/^(\S+)(?:\s+|----|:|：|\t)(\S+)$/);
+      if (m) {
+        el.value = m[1];
+        const pwEl = document.getElementById('ai_reply_password');
+        if (pwEl) pwEl.value = m[2];
+        showToast('已自动拆分客服账号与密码');
+        updateAIOnlineAccountPill();
+        scheduleAutoSave(false);
+      }
+    }
+
+    function updateAIOnlineAccountPill() {
+      const pill = document.getElementById('aiOnlineAccountPill');
+      if (!pill) return;
+      const st = aiStatusSnapshot || {};
+      const accInput = (document.getElementById('ai_reply_account') && document.getElementById('ai_reply_account').value || '').trim();
+      const onlineAcc = String(st.logged_in_account || '').trim();
+      const onlineNick = String(st.logged_in_nick || '').trim();
+      pill.classList.remove('is-online', 'is-ready');
+      if (onlineAcc) {
+        const label = '在线：' + onlineAcc + (onlineNick ? ('（' + onlineNick + '）') : '');
+        pill.textContent = label;
+        pill.title = label;
+        pill.classList.add('is-online');
+      } else if (accInput) {
+        const label = '指定：' + accInput;
+        pill.textContent = label;
+        pill.title = '启动监听或点「立即登录」将自动登录 ' + accInput;
+        pill.classList.add('is-ready');
+      } else {
+        pill.textContent = '沿用左屏当前号';
+        pill.title = '留空时自动沿用左屏当前手动登录的 IM 账号';
+      }
+    }
+
     function renderAIStatus(st) {
       if (!st) return;
       aiStatusSnapshot = st;
@@ -6380,12 +6526,18 @@ function doPost(e) {
         const prefix = st.last_scan_at ? ('[' + st.last_scan_at + '] ') : '';
         stText.textContent = prefix + (st.state_text || (aiWatcherRunning ? '监听中' : '未启动'));
         stText.title = st.last_error ? ('最近错误：' + st.last_error) : stText.textContent;
+        stText.style.color = st.last_error ? '#be123c' : '';
+      }
+      const verifyBox = document.getElementById('aiVerifyAlert');
+      if (verifyBox) {
+        verifyBox.classList.toggle('hidden', !st.waiting_verify);
       }
       const statsEl = document.getElementById('aiWatcherStats');
       if (statsEl) {
         const pendingTotal = (st.pending_review || 0) + (st.needs_human_count || 0);
         statsEl.innerHTML = '待审 <b>' + pendingTotal + '</b> · 已发 <b>' + (st.sent_count || 0) + '</b>';
       }
+      updateAIOnlineAccountPill();
 
       // Top tab pill & red alert dot (includes pending drafts + pending learning approval proposals)
       const pendingDrafts = (st.pending_review || 0) + (st.needs_human_count || 0);
@@ -6965,13 +7117,56 @@ function doPost(e) {
             showToast(data.error || '启动 AI 监听失败');
           } else {
             if (data.ai_reply) renderAIReplyState(data.ai_reply);
-            showToast('AI 红点客服已启动（' + (currentAIReplyMode === 'auto' ? '全自动模式' : '草稿审核模式') + '）');
+            const acc = (cfg.ai_reply_account || '').trim();
+            showToast('AI 红点客服已启动（' + (acc ? ('正在核验/自动登录 ' + acc + ' · ') : '') + (currentAIReplyMode === 'auto' ? '全自动模式' : '草稿审核模式') + '）');
           }
         }
       } catch (e) {
         showToast('操作失败：' + e.message);
       } finally {
         if (btn) btn.disabled = false;
+      }
+    }
+
+    async function loginAIAccountNow() {
+      const btn = document.getElementById('btnAILoginAccount');
+      const orig = btn ? btn.textContent : '';
+      const cfg = collectConfig();
+      if (!(cfg.ai_reply_account || '').trim()) {
+        showToast('请先填写「指定客服账号」');
+        const el = document.getElementById('ai_reply_account');
+        if (el) el.focus();
+        return;
+      }
+      if (!(cfg.ai_reply_password || '')) {
+        showToast('请先填写指定客服账号对应的「登录密码」');
+        const el = document.getElementById('ai_reply_password');
+        if (el) el.focus();
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = '登录中...'; }
+      try {
+        clearTimeout(autoSaveTimer);
+        const res = await fetch('/api/ai/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Client-ID': MY_CLIENT_ID },
+          body: JSON.stringify(cfg)
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (!data.ok) {
+          showToast('登录失败：' + (data.error || '未知错误'));
+        } else {
+          const st = (data.ai_reply && data.ai_reply.status) || {};
+          const online = st.logged_in_account || cfg.ai_reply_account;
+          const nick = st.logged_in_nick ? ('（' + st.logged_in_nick + '）') : '';
+          showToast('指定客服号 ' + online + nick + ' 已在线就绪');
+        }
+      } catch (e) {
+        showToast('登录异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
       }
     }
 
@@ -7319,7 +7514,7 @@ function doPost(e) {
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.5.0';
+        currentVersion = data.version || '1.5.1';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;

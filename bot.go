@@ -1959,6 +1959,295 @@ func (b *Bot) fetchCurrentUserNick(runCtx, browserCtx context.Context) string {
 	return ""
 }
 
+// CurrentUserIdentity describes the currently logged-in Tio-IM account discovered from Vuex or /mytio/user/curr.tio_x.
+type CurrentUserIdentity struct {
+	UID       string `json:"uid"`
+	LoginName string `json:"loginname"`
+	Phone     string `json:"phone"`
+	Nick      string `json:"nick"`
+}
+
+func (u CurrentUserIdentity) MatchesAccount(target string) bool {
+	t := strings.ToLower(strings.TrimSpace(target))
+	if t == "" {
+		return false
+	}
+	if ln := strings.ToLower(strings.TrimSpace(u.LoginName)); ln != "" && ln == t {
+		return true
+	}
+	if ph := strings.ToLower(strings.TrimSpace(u.Phone)); ph != "" && ph == t {
+		return true
+	}
+	if id := strings.ToLower(strings.TrimSpace(u.UID)); id != "" && id == t {
+		return true
+	}
+	return false
+}
+
+func (u CurrentUserIdentity) DisplayAccount(fallback string) string {
+	if s := strings.TrimSpace(u.LoginName); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(u.Phone); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(fallback); s != "" {
+		return s
+	}
+	return strings.TrimSpace(u.UID)
+}
+
+func (b *Bot) fetchCurrentUserIdentity(runCtx, browserCtx context.Context) CurrentUserIdentity {
+	if runCtx.Err() != nil {
+		return CurrentUserIdentity{}
+	}
+	ctx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
+	stopWatch := context.AfterFunc(runCtx, cancel)
+	defer func() {
+		stopWatch()
+		cancel()
+	}()
+	ident, err := chromedp.Run(ctx, chromedp.Evaluate[CurrentUserIdentity](`(async () => {
+		const out = { uid: '', loginname: '', phone: '', nick: '' };
+		const merge = (u) => {
+			if (!u || typeof u !== 'object') return;
+			if (!out.uid && (u.id != null || u.uid != null)) out.uid = String(u.id != null ? u.id : u.uid).trim();
+			if (!out.loginname && (u.loginname || u.loginName || u.account)) out.loginname = String(u.loginname || u.loginName || u.account).trim();
+			if (!out.phone && u.phone) out.phone = String(u.phone).trim();
+			if (!out.nick && u.nick) out.nick = String(u.nick).trim();
+		};
+		try {
+			const app = document.querySelector('#app');
+			const rootVue = app && app.__vue__;
+			const stUser = rootVue && rootVue.$store && rootVue.$store.state && rootVue.$store.state.User;
+			if (stUser) {
+				if (stUser.currUid != null && !out.uid) out.uid = String(stUser.currUid).trim();
+				merge(stUser.currUser);
+			}
+		} catch (e) {}
+		try {
+			const nav = document.querySelector('.navbar');
+			const navVue = nav && nav.__vue__;
+			if (navVue) {
+				merge(navVue.currUser);
+				if (navVue.$store && navVue.$store.state && navVue.$store.state.User) {
+					merge(navVue.$store.state.User.currUser);
+				}
+			}
+		} catch (e) {}
+		if (!out.loginname || !out.nick) {
+			try {
+				const ctrl = new AbortController();
+				const tid = setTimeout(() => ctrl.abort(), 3200);
+				try {
+					const headers = {};
+					try {
+						const tk = localStorage.getItem('tio_token');
+						if (tk) headers.token = tk;
+					} catch (e) {}
+					const resp = await fetch('/mytio/user/curr.tio_x?appid=1', {
+						method: 'GET',
+						headers,
+						credentials: 'include',
+						signal: ctrl.signal
+					});
+					if (resp.ok) {
+						const data = await resp.json();
+						if (data && data.ok && data.data) merge(data.data);
+					}
+				} finally {
+					clearTimeout(tid);
+				}
+			} catch (e) {}
+		}
+		return out;
+	})()`, chromedp.EvalAwaitPromise))
+	if err != nil {
+		return CurrentUserIdentity{}
+	}
+	ident.UID = strings.TrimSpace(ident.UID)
+	ident.LoginName = strings.TrimSpace(ident.LoginName)
+	ident.Phone = strings.TrimSpace(ident.Phone)
+	ident.Nick = strings.TrimSpace(ident.Nick)
+	return ident
+}
+
+func (b *Bot) isBrowserOnHome(browserCtx context.Context) bool {
+	ctx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
+	defer cancel()
+	home, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!(document.querySelector('#tioim-chat-list') || document.querySelector('.navbar'))`))
+	return err == nil && home
+}
+
+func (b *Bot) clearTargetSessionAndNavigate(runCtx, browserCtx context.Context, targetURL string) error {
+	stepCtx := func(timeout time.Duration) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithTimeout(browserCtx, timeout)
+		stopWatch := context.AfterFunc(runCtx, cancel)
+		return ctx, func() {
+			stopWatch()
+			cancel()
+		}
+	}
+	{
+		ctx, cancel := stepCtx(12 * time.Second)
+		_ = chromedp.Do(ctx, clearCookiesAction())
+		_ = chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](`try { localStorage.clear(); sessionStorage.clear(); } catch(e){}`))
+		cancel()
+	}
+	b.mu.Lock()
+	b.loggedInAccount = ""
+	b.mu.Unlock()
+
+	{
+		ctx, cancel := stepCtx(25 * time.Second)
+		err := chromedp.Do(ctx, chromedp.Navigate(targetURL))
+		cancel()
+		if err != nil {
+			return fmt.Errorf("打开登录页失败: %w", err)
+		}
+		b.Viewport.SetCurrentURL(targetURL)
+	}
+	{
+		ctx, cancel := stepCtx(12 * time.Second)
+		_ = chromedp.Do(ctx,
+			chromedp.Evaluate[chromedp.Void](`try { localStorage.removeItem('tio_token'); localStorage.clear(); sessionStorage.clear(); } catch(e){}`),
+			chromedp.Navigate(targetURL),
+		)
+		cancel()
+	}
+	return nil
+}
+
+// EnsureAccountLoggedIn ensures the embedded Chrome browser is logged into acc (if non-empty) or any account (if acc.Account is blank).
+// - When acc.Account is non-empty and the browser is already logged into that exact account, it reuses the session without kicking/relogging (switched=false).
+// - When already logged into a DIFFERENT account and allowSwitch==false, it preserves that session undisturbed (used by read-only ScanNow).
+// - When not logged in, or logged into a different account with allowSwitch==true, it automatically logs into acc and returns switched=true.
+func (b *Bot) EnsureAccountLoggedIn(
+	runCtx context.Context,
+	cfg Config,
+	acc AccountCred,
+	allowSwitch bool,
+	onProgress func(string),
+	onVerifyOpen func(),
+) (context.Context, CurrentUserIdentity, bool, error) {
+	notify := func(msg string) {
+		if onProgress != nil && msg != "" {
+			onProgress(msg)
+		}
+	}
+	browserCtx, _, err := b.ensureBrowser(cfg, false)
+	if err != nil {
+		return nil, CurrentUserIdentity{}, false, err
+	}
+
+	targetAcc := strings.TrimSpace(acc.Account)
+	alreadyHome := b.isBrowserOnHome(browserCtx)
+	if alreadyHome {
+		ident := b.fetchCurrentUserIdentity(runCtx, browserCtx)
+		if targetAcc == "" {
+			return browserCtx, ident, false, nil
+		}
+		b.mu.Lock()
+		cachedAcc := strings.TrimSpace(b.loggedInAccount)
+		b.mu.Unlock()
+		sameAccount := ident.MatchesAccount(targetAcc) ||
+			(ident.LoginName == "" && ident.Phone == "" && cachedAcc != "" && strings.EqualFold(cachedAcc, targetAcc))
+		if sameAccount {
+			b.mu.Lock()
+			b.loggedInAccount = targetAcc
+			b.mu.Unlock()
+			if ident.LoginName == "" {
+				ident.LoginName = targetAcc
+			}
+			return browserCtx, ident, false, nil
+		}
+		if !allowSwitch {
+			return browserCtx, ident, false, nil
+		}
+		if acc.Password == "" {
+			return nil, CurrentUserIdentity{}, false, errors.New("已填写指定客服账号，请同时填写登录密码后再切换登录")
+		}
+		b.Log("info", "🤖 左屏当前登录的并非指定客服号（当前：%s），正在清空旧会话并切换至 %s...", ident.DisplayAccount(cachedAcc), targetAcc)
+		notify("正在清空旧账号会话，切换到指定客服号 " + targetAcc + "...")
+		if err := b.clearTargetSessionAndNavigate(runCtx, browserCtx, cfg.URL); err != nil {
+			return nil, CurrentUserIdentity{}, false, err
+		}
+	} else {
+		if targetAcc == "" {
+			return nil, CurrentUserIdentity{}, false, errors.New("左侧浏览器尚未登录目标 IM 账号，请先在左屏手动登录，或在「① 红点监听与模式」填写指定客服账号和密码自动登录")
+		}
+		if acc.Password == "" {
+			return nil, CurrentUserIdentity{}, false, errors.New("已填写指定客服账号，请同时填写登录密码后再自动登录")
+		}
+		notify("正在打开登录页并自动登录客服号 " + targetAcc + "...")
+		// Check whether we are already sitting on the target login form; navigate otherwise.
+		checkCtx, cancel := context.WithTimeout(browserCtx, 4*time.Second)
+		onLoginForm, _ := chromedp.Run(checkCtx, chromedp.Evaluate[bool](`!!(document.querySelector('.user-form input[placeholder="请输入手机号或账号"]') || document.querySelector('.user-form input[type="password"]'))`))
+		cancel()
+		if !onLoginForm {
+			navCtx, navCancel := context.WithTimeout(browserCtx, 25*time.Second)
+			stopNav := context.AfterFunc(runCtx, navCancel)
+			navErr := chromedp.Do(navCtx, chromedp.Navigate(cfg.URL))
+			stopNav()
+			navCancel()
+			if navErr != nil {
+				return nil, CurrentUserIdentity{}, false, fmt.Errorf("打开目标网址失败: %w", navErr)
+			}
+			b.Viewport.SetCurrentURL(cfg.URL)
+		}
+	}
+
+	pageState, err := b.waitPageState(runCtx, browserCtx, 25*time.Second)
+	if err != nil {
+		return nil, CurrentUserIdentity{}, false, err
+	}
+	if pageState == "home" {
+		ident := b.fetchCurrentUserIdentity(runCtx, browserCtx)
+		b.mu.Lock()
+		cachedAcc := strings.TrimSpace(b.loggedInAccount)
+		b.mu.Unlock()
+		if ident.MatchesAccount(targetAcc) || (ident.LoginName == "" && ident.Phone == "" && strings.EqualFold(cachedAcc, targetAcc)) {
+			b.mu.Lock()
+			b.loggedInAccount = targetAcc
+			b.mu.Unlock()
+			if ident.LoginName == "" {
+				ident.LoginName = targetAcc
+			}
+			return browserCtx, ident, false, nil
+		}
+		// Site auto-restored a different account from cookie/storage; force clean logout & login.
+		notify("检测到旧会话残留，正在强制清理并登录客服号 " + targetAcc + "...")
+		if err := b.clearTargetSessionAndNavigate(runCtx, browserCtx, cfg.URL); err != nil {
+			return nil, CurrentUserIdentity{}, false, err
+		}
+		pageState, err = b.waitPageState(runCtx, browserCtx, 25*time.Second)
+		if err != nil {
+			return nil, CurrentUserIdentity{}, false, err
+		}
+	}
+
+	if pageState == "login" {
+		notify("正在自动输入客服账号 " + targetAcc + " 与密码登录...")
+		if err := b.performLoginWithVerifyHook(runCtx, browserCtx, AccountCred{Account: targetAcc, Password: acc.Password}, cfg.RememberLogin, 180*time.Second, onVerifyOpen); err != nil {
+			return nil, CurrentUserIdentity{}, false, err
+		}
+	}
+
+	b.mu.Lock()
+	b.loggedInAccount = targetAcc
+	b.mu.Unlock()
+
+	if !sleepCtx(runCtx, 1200*time.Millisecond) {
+		return nil, CurrentUserIdentity{}, false, context.Canceled
+	}
+	b.Viewport.PushSnapshotFrame(browserCtx)
+	ident := b.fetchCurrentUserIdentity(runCtx, browserCtx)
+	if ident.LoginName == "" {
+		ident.LoginName = targetAcc
+	}
+	return browserCtx, ident, true, nil
+}
+
 func (b *Bot) waitPageState(runCtx, browserCtx context.Context, timeout time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -1983,6 +2272,22 @@ func (b *Bot) waitPageState(runCtx, browserCtx context.Context, timeout time.Dur
 }
 
 func (b *Bot) performLogin(runCtx, browserCtx context.Context, acc AccountCred, remember bool) error {
+	return b.performLoginWithVerifyHook(runCtx, browserCtx, acc, remember, 90*time.Second, func() {
+		b.setStatus(func(s *BotStatus) {
+			s.State = "waiting_verify"
+			s.StateText = "请在左侧浏览器画面中手动完成安全验证..."
+		})
+		b.Log("warn", "检测到安全验证弹窗，请直接在左侧可视化浏览器中手动完成验证，完成后将自动继续...")
+	})
+}
+
+func (b *Bot) performLoginWithVerifyHook(
+	runCtx, browserCtx context.Context,
+	acc AccountCred,
+	remember bool,
+	verifyTimeout time.Duration,
+	onVerifyOpen func(),
+) error {
 	b.Log("info", "已到达登录页，自动输入账号: %s", acc.Account)
 
 	{
@@ -2051,7 +2356,10 @@ func (b *Bot) performLogin(runCtx, browserCtx context.Context, acc AccountCred, 
 		Path       string `json:"path"`
 	}
 
-	deadline := time.Now().Add(90 * time.Second)
+	if verifyTimeout <= 0 {
+		verifyTimeout = 90 * time.Second
+	}
+	deadline := time.Now().Add(verifyTimeout)
 	notifiedVerify := false
 	for time.Now().Before(deadline) {
 		if runCtx.Err() != nil {
@@ -2083,11 +2391,9 @@ func (b *Bot) performLogin(runCtx, browserCtx context.Context, acc AccountCred, 
 			}
 			if res.VerifyOpen && !notifiedVerify {
 				notifiedVerify = true
-				b.setStatus(func(s *BotStatus) {
-					s.State = "waiting_verify"
-					s.StateText = "请在左侧浏览器画面中手动完成安全验证..."
-				})
-				b.Log("warn", "检测到安全验证弹窗，请直接在左侧可视化浏览器中手动完成验证，完成后将自动继续...")
+				if onVerifyOpen != nil {
+					onVerifyOpen()
+				}
 			}
 			if res.ErrorMsg != "" {
 				return fmt.Errorf("网站提示登录失败: %s", res.ErrorMsg)

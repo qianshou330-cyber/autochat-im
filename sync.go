@@ -69,11 +69,12 @@ func ExportSyncZip(w io.Writer, appDir string, cfg Config) error {
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 
-	// Strip sync_token and AI API keys from portable zip backups so secrets aren't inadvertently archived.
+	// Strip sync_token, AI API keys, and AI customer-service password from portable zip backups so secrets aren't inadvertently archived.
 	exportCfg := cfg
 	exportCfg.SyncToken = ""
 	exportCfg.AIReplyPrimaryKey = ""
 	exportCfg.AIReplyFallbackKey = ""
+	exportCfg.AIReplyPassword = ""
 	exportCfg.Normalize()
 
 	cfgBytes, err := json.MarshalIndent(exportCfg, "", "  ")
@@ -159,6 +160,9 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		}
 		if strings.TrimSpace(target.AIReplyFallbackKey) == "" && currentCfg.AIReplyFallbackKey != "" {
 			target.AIReplyFallbackKey = currentCfg.AIReplyFallbackKey
+		}
+		if strings.TrimSpace(target.AIReplyPassword) == "" && currentCfg.AIReplyPassword != "" {
+			target.AIReplyPassword = currentCfg.AIReplyPassword
 		}
 	}
 

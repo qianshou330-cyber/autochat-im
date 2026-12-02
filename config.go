@@ -94,7 +94,10 @@ type Config struct {
 	SyncServerURL          string       `json:"sync_server_url,omitempty"`
 	SyncToken              string       `json:"sync_token,omitempty"`
 
-	// Standalone Manual-Start AI Red-Dot Customer Service Auto-Reply (v1.5.0)
+	// Standalone Manual-Start AI Red-Dot Customer Service Auto-Reply (v1.5.0+)
+	AIReplyAccount           string  `json:"ai_reply_account"`            // designated IM customer-service account (blank = reuse current browser login)
+	AIReplyPassword          string  `json:"ai_reply_password,omitempty"` // designated IM customer-service password (local/server private config only)
+	AIReplyAutoRelogin       bool    `json:"ai_reply_auto_relogin"`       // auto-relogin designated account if dropped back to login screen (24x7 guard)
 	AIReplyMode              string  `json:"ai_reply_mode"`               // "draft" (default) or "auto"
 	AIReplyKeywords          string  `json:"ai_reply_keywords"`           // comma/newline separated OR keywords
 	AIReplyIgnoreKeywords    string  `json:"ai_reply_ignore_keywords"`    // optional blacklist keywords to skip
@@ -190,6 +193,9 @@ func DefaultConfig() Config {
 		AutoCheckUpdate:          true,
 		SyncServerURL:            "",
 		SyncToken:                "",
+		AIReplyAccount:           "",
+		AIReplyPassword:          "",
+		AIReplyAutoRelogin:       true,
 		AIReplyMode:              "draft",
 		AIReplyKeywords:          "",
 		AIReplyIgnoreKeywords:    "",
@@ -383,6 +389,8 @@ func (c *Config) Normalize() {
 	c.Messages = c.BuildMessageList()
 
 	// Normalize AI Red-Dot Customer Service Auto-Reply settings
+	c.AIReplyAccount = strings.TrimSpace(c.AIReplyAccount)
+	c.AIReplyPassword = strings.Trim(c.AIReplyPassword, "\r\n")
 	c.AIReplyMode = strings.TrimSpace(strings.ToLower(c.AIReplyMode))
 	if c.AIReplyMode != "draft" && c.AIReplyMode != "auto" {
 		c.AIReplyMode = "draft"
