@@ -148,17 +148,20 @@ type AIImageAttachment struct {
 
 // AIReplyRequest carries all context needed to draft a contextual customer reply.
 type AIReplyRequest struct {
-	ContactName    string
-	MatchedKeyword string
-	Messages       []ChatMessageContext
-	Images         []AIImageAttachment
-	ContactNotes   []ContactNoteEntry
-	MemoryArchive  string
-	QuickQAs       []QuickQAItem
-	HardRedlines   string
-	ExtraPrompt    string
-	RegenerateHint string
-	SplitSegments  bool
+	ContactName        string
+	MatchedKeyword     string
+	Messages           []ChatMessageContext
+	Images             []AIImageAttachment
+	ContactNotes       []ContactNoteEntry
+	MemoryArchive      string
+	QuickQAs           []QuickQAItem
+	HardRedlines       string
+	ExtraPrompt        string
+	RegenerateHint     string
+	SplitSegments      bool
+	IsFollowUp         bool
+	FollowUpSilentDays float64
+	FollowUpHook       string
 }
 
 // AIReplyResult holds the parsed AI reply segments and diagnostic metadata.
@@ -1026,10 +1029,27 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 			}
 		}
 	}
+	if req.IsFollowUp {
+		usr.WriteString(fmt.Sprintf("\n========== 🔔 【本次任务类型：主动回访静默客户（已静默 %.1f 天）】 ==========\n", req.FollowUpSilentDays))
+		usr.WriteString("对方已经静默数天未联系，你现在是主动发消息轻关怀或接着上次话茬自然续聊（并非被动回答新问题），必须严格遵守：\n")
+		usr.WriteString("1. 【先接话茬，再轻关怀】：优先根据下方【近期私聊记录】和【本机备忘】，顺口接住上次聊过的近况、计划、顾虑或未完话题自然续聊；若上次无具体话茬，就结合该客户档案背景发一句温和接地气的日常问候破冰。\n")
+		usr.WriteString("2. 【极简真人 15~45 字 · 1~2 句短气泡】：像老朋友随手发一句微信，自然轻松、零压迫感！严禁群发套话（如“好久不见最近怎么样”“亲在吗”“打扰一下”“很久没联系了”），严禁硬推充值、催单或发公告式广告！\n")
+		if strings.TrimSpace(req.FollowUpHook) != "" {
+			usr.WriteString(fmt.Sprintf("3. 【本次回访引子 / 切入点】：%s（请自然揉进该客户自己的语境里顺口带一句，严禁生硬复制粘贴成群发通知！）\n", strings.TrimSpace(req.FollowUpHook)))
+		} else {
+			usr.WriteString("3. 本次未指定业务引子，请保持纯粹自然的轻关怀或上次话题续聊即可。\n")
+		}
+		usr.WriteString("4. 【零骚扰熔断红线】：如果近期聊天记录里对方明确表达过“不想做了 / 别联系我 / 退本 / 退款 / 正在办退出 / 反感投诉”，严禁再打扰，必须输出 should_reply=false、needs_human=true 且 segments=[]，并在 reason 说明跳过原因！\n")
+		usr.WriteString("========== 【主动回访任务要求结束】 ==========\n")
+	}
 	if strings.TrimSpace(req.RegenerateHint) != "" {
 		usr.WriteString("\n【人工微调重写要求】：" + strings.TrimSpace(req.RegenerateHint) + "\n")
 	}
-	usr.WriteString("\n请严格按【🚫 硬性业务红线】、三档真人极简字数、称呼辈分约束与跨客户零串台规则回复，直接输出合法 JSON 对象。")
+	if req.IsFollowUp {
+		usr.WriteString("\n请严格按【🔔 主动回访要求】、【🚫 硬性业务红线】、称呼辈分约束与跨客户零串台规则起草 15~45 字极简真人轻关怀，直接输出合法 JSON 对象。")
+	} else {
+		usr.WriteString("\n请严格按【🚫 硬性业务红线】、三档真人极简字数、称呼辈分约束与跨客户零串台规则回复，直接输出合法 JSON 对象。")
+	}
 	return sys.String(), usr.String(), matchedLabels, retrieved
 }
 
@@ -1262,14 +1282,27 @@ func detectPolicyContradiction(res AIReplyResult, req AIReplyRequest) ([]string,
 	return issues, len(issues) > 0
 }
 
+var followUpSpamOpenerRe = regexp.MustCompile(`好久不见最近怎么样|亲在吗|亲爱的在吗|打扰一下|很久没联系了|赶紧充值|抓紧充值|快来充值`)
+
 // detectReplyQualityIssues runs the unified 5-in-1 sub-millisecond quality sentinel.
 func detectReplyQualityIssues(res AIReplyResult, req AIReplyRequest, retrieved []RetrievedMemoryChunk, policy customerAddressingPolicy) ([]string, bool) {
 	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
 		return nil, false
 	}
 	issues := make([]string, 0, 6)
-	if iss, hit := detectStallingOrHollowReply(res, retrieved, req.Messages); hit {
-		issues = append(issues, iss)
+	if req.IsFollowUp {
+		joined := strings.TrimSpace(strings.Join(res.Segments, " "))
+		if hit := followUpSpamOpenerRe.FindString(joined); hit != "" {
+			issues = append(issues, fmt.Sprintf("主动回访包含生硬群发感或硬推充值词（「%s」），请改为自然接上次话茬的轻关怀短句", hit))
+		}
+		nonURL := strings.TrimSpace(urlStripRe.ReplaceAllString(joined, ""))
+		if n := len([]rune(nonURL)); n > 65 {
+			issues = append(issues, fmt.Sprintf("主动回访正文长达 %d 字偏啰嗦，请精简到 15~45 字（1~2 句极短真人气泡）", n))
+		}
+	} else {
+		if iss, hit := detectStallingOrHollowReply(res, retrieved, req.Messages); hit {
+			issues = append(issues, iss)
+		}
 	}
 	if iss, hit := detectAIToneOrBloat(res, req.Messages); hit {
 		issues = append(issues, iss)

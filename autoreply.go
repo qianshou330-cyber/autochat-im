@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,8 @@ type UnreadChatItem struct {
 	LastMsgID    string `json:"lastmsgid"`
 	LastMsgUID   string `json:"lastmsguid"`
 	MsgResume    string `json:"msgresume"`
+	SendTime     string `json:"sendtime,omitempty"`
+	ToReadFlag   int    `json:"toreadflag,omitempty"` // 1=peer read our message, 2=peer unread
 }
 
 // ReplyDraftItem represents one detected unread customer message or generated reply draft persisted in the queue.
@@ -75,6 +78,8 @@ type ReplyDraftItem struct {
 	FallbackNote       string               `json:"fallback_note,omitempty"`
 	ErrorMsg           string               `json:"error_msg,omitempty"`
 	IsDryRun           bool                 `json:"is_dry_run,omitempty"`
+	IsFollowUp         bool                 `json:"is_followup,omitempty"`
+	FollowUpSilentDays float64              `json:"followup_silent_days,omitempty"`
 	CreatedAt          string               `json:"created_at"`
 	UpdatedAt          string               `json:"updated_at"`
 	SentAt             string               `json:"sent_at,omitempty"`
@@ -104,6 +109,7 @@ type AutoReplySnapshot struct {
 	Drafts   []ReplyDraftItem   `json:"drafts"`
 	Memory   MemoryMeta         `json:"memory"`
 	Learning LearningSnapshot   `json:"learning"`
+	FollowUp FollowUpSnapshot   `json:"followup"`
 	Presets  []AIProviderPreset `json:"presets"`
 }
 
@@ -118,6 +124,7 @@ type AutoReplyService struct {
 	bot      *Bot
 	appDir   string
 	Learning *LearningService
+	FollowUp *FollowUpStore
 
 	mu   sync.Mutex
 	opMu sync.Mutex // serializes Chrome DOM/Vue actions (scan, open, send, login)
@@ -140,6 +147,9 @@ type AutoReplyService struct {
 	reloginFailures    int
 	reloginCooldown    time.Duration
 	maxReloginFailures int
+	lastFollowUpScanAt string
+	followUpCandidates []FollowUpCandidate
+	nextAutoFollowUpAt time.Time
 }
 
 func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
@@ -147,6 +157,7 @@ func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
 		bot:                bot,
 		appDir:             appDir,
 		Learning:           NewLearningService(bot, appDir),
+		FollowUp:           NewFollowUpStore(appDir),
 		status:             AutoReplyStatus{Mode: "draft", StateText: "未启动（需人工点击启动监听）"},
 		drafts:             []ReplyDraftItem{},
 		seen:               make(map[string]int64),
@@ -157,6 +168,7 @@ func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
 		cooldown:           make(map[string]time.Time),
 		reloginCooldown:    30 * time.Second,
 		maxReloginFailures: 3,
+		followUpCandidates: []FollowUpCandidate{},
 	}
 	svc.loadPersistedState()
 	svc.recomputeCountersLocked()
@@ -279,17 +291,27 @@ func (s *AutoReplyService) Snapshot() AutoReplySnapshot {
 	if s.Learning != nil {
 		learnSnap = s.Learning.Snapshot()
 	}
+	cfg := s.currentConfig(DefaultConfig())
 	s.mu.Lock()
 	s.recomputeCountersLocked()
 	st := s.status
 	draftsCopy := make([]ReplyDraftItem, len(s.drafts))
 	copy(draftsCopy, s.drafts)
+	lastFUScan := s.lastFollowUpScanAt
+	fuCands := make([]FollowUpCandidate, len(s.followUpCandidates))
+	copy(fuCands, s.followUpCandidates)
+	nextFU := s.nextAutoFollowUpAt
 	s.mu.Unlock()
+	var fuSnap FollowUpSnapshot
+	if s.FollowUp != nil {
+		fuSnap = s.FollowUp.Snapshot(cfg, followUpNow(), lastFUScan, fuCands, nextFU)
+	}
 	return AutoReplySnapshot{
 		Status:   st,
 		Drafts:   draftsCopy,
 		Memory:   memMeta,
 		Learning: learnSnap,
+		FollowUp: fuSnap,
 		Presets:  AIProviderPresets(),
 	}
 }
@@ -298,6 +320,7 @@ func (s *AutoReplyService) broadcastUpdate() {
 	snap := s.Snapshot()
 	s.bot.broadcast("ai_status", snap.Status)
 	s.bot.broadcast("ai_drafts", snap.Drafts)
+	s.bot.broadcast("ai_followup", snap.FollowUp)
 }
 
 func (s *AutoReplyService) currentConfig(fallback Config) Config {
@@ -851,7 +874,9 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 					msgfreeflag: Number(c.msgfreeflag || 2),
 					lastmsgid: String(c.lastmsgid || ''),
 					lastmsguid: String(c.lastmsguid || ''),
-					msgresume: String(c.msgresume || '')
+					msgresume: String(c.msgresume || ''),
+					sendtime: String(c.sendtime || c.t || c.updatetime || ''),
+					toreadflag: Number(c.toreadflag || 0)
 				}))
 			};
 		}
@@ -869,6 +894,8 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 			}
 			const resumeEl = col.querySelector('.chat-last-bot, .chat-last-msg');
 			const resume = resumeEl ? (resumeEl.innerText || resumeEl.textContent || '').trim() : '';
+			const timeEl = col.querySelector('.chat-time, .chat-last-time');
+			const domTime = timeEl ? (timeEl.innerText || timeEl.textContent || '').trim() : '';
 			return {
 				id: String(col.dataset.chatId || col.dataset.id || ('dom_' + idx + '_' + name)),
 				name: name,
@@ -877,7 +904,9 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 				msgfreeflag: 2,
 				lastmsgid: String(col.dataset.lastmsgid || (resume + '_' + unread)),
 				lastmsguid: String(col.dataset.lastmsguid || ''),
-				msgresume: resume
+				msgresume: resume,
+				sendtime: String(col.dataset.sendtime || domTime || ''),
+				toreadflag: Number(col.dataset.toreadflag || 0)
 			};
 		});
 		return {
@@ -1919,6 +1948,12 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 		if isSelfLast {
 			continue
 		}
+		// Customer replied! Automatically reset consecutive unanswered follow-up counter to 0.
+		if s.FollowUp != nil && c.ID != "" && c.LastMsgID != "" {
+			if s.FollowUp.RecordCustomerActivity(c.ID, c.Name, c.LastMsgID) {
+				s.bot.Log("info", "🔔 静默客户「%s」已主动回复，自动清零连追未回计数并无缝交棒红点客服", c.Name)
+			}
+		}
 		sk := s.seenKey(c.ID, c.LastMsgID)
 		if _, alreadySeen := s.seen[sk]; alreadySeen {
 			continue
@@ -1988,6 +2023,7 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 			delete(s.debounce, cid)
 		}
 	}
+	hasDebouncingRedDots := len(s.debounce) > 0
 	s.mu.Unlock()
 
 	// Capture newly detected left-IM manual replies into the learning pool (max 3 per cycle so UI stays snappy)
@@ -1999,6 +2035,10 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 	}
 
 	if len(readyList) == 0 {
+		// Low-priority scheduled proactive follow-up: ONLY runs when red-dot queue AND burst-debounce queue are 100% idle!
+		if !bypassDebounce && !hasDebouncingRedDots && cfg.AIReplyFollowUpAutoEnabled && s.IsRunning() && runCtx.Err() == nil {
+			s.maybeRunScheduledFollowUpLocked(runCtx, browserCtx, cfg, scanRes)
+		}
 		s.broadcastUpdate()
 		return nil
 	}
@@ -2770,7 +2810,7 @@ func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, dra
 	item.Status = "sent"
 	item.SentAt = time.Now().Format("2006-01-02 15:04:05")
 	s.mu.Lock()
-	if item.ChatID != "" && item.LastMsgID != "" {
+	if item.ChatID != "" && item.LastMsgID != "" && !item.IsFollowUp {
 		s.seen[s.seenKey(item.ChatID, item.LastMsgID)] = time.Now().Unix()
 		s.persistSeenLocked()
 	}
@@ -2778,7 +2818,14 @@ func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, dra
 	s.sentTimes = append(s.sentTimes, time.Now())
 	s.status.SentCount++
 	s.upsertDraftLocked(item)
+	if item.IsFollowUp {
+		s.pruneFollowUpCandidateLocked(item.ChatID)
+	}
 	s.mu.Unlock()
+
+	if item.IsFollowUp && s.FollowUp != nil {
+		s.FollowUp.RecordFollowUpSent(item.ChatID, item.ContactName, followUpNow())
+	}
 
 	AppendContactNote(s.appDir, item.ChatID, item.ContactName, ContactNoteEntry{
 		CustomerMsg:   truncateRunes(item.LatestCustomerText, 80),
@@ -2811,7 +2858,11 @@ func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, dra
 		}
 	}
 
-	s.bot.Log("ok", "✅ 人工审核确认：已分段发送 %d 句回复给「%s」", len(segs), item.ContactName)
+	if item.IsFollowUp {
+		s.bot.Log("ok", "✅ 主动回访确认：已分段发送 %d 句轻关怀给「%s」（静默 %.1f 天，台账已自动登记冷却）", len(segs), item.ContactName, item.FollowUpSilentDays)
+	} else {
+		s.bot.Log("ok", "✅ 人工审核确认：已分段发送 %d 句回复给「%s」", len(segs), item.ContactName)
+	}
 	if cfg.AIReplyExitChatAfterReply && s.IsRunning() {
 		s.exitActiveChatWindowLocked(ctx, browserCtx, cfg)
 	}
@@ -2843,7 +2894,7 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 	_, _, burstImgURLs := classifyMediaBurst(burst)
 	burstImgMids := extractBurstImageMids(burst)
 	var visionImages []AIImageAttachment
-	if len(burstImgURLs) > 0 || len(burstImgMids) > 0 {
+	if !item.IsFollowUp && (len(burstImgURLs) > 0 || len(burstImgMids) > 0) {
 		var browserCtx context.Context
 		if s.bot != nil {
 			s.opMu.Lock()
@@ -2858,17 +2909,20 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 		}
 	}
 	aiRes, err := GenerateAIReply(ctx, cfg, AIReplyRequest{
-		ContactName:    item.ContactName,
-		MatchedKeyword: item.MatchedKeyword,
-		Messages:       item.ContextMessages,
-		Images:         visionImages,
-		ContactNotes:   contactNotes,
-		MemoryArchive:  memText,
-		QuickQAs:       cfg.AIReplyQuickQAs,
-		HardRedlines:   cfg.AIReplyHardRedlines,
-		ExtraPrompt:    cfg.AIReplyExtraPrompt,
-		RegenerateHint: strings.TrimSpace(hint),
-		SplitSegments:  cfg.AIReplySplitSegments,
+		ContactName:        item.ContactName,
+		MatchedKeyword:     item.MatchedKeyword,
+		Messages:           item.ContextMessages,
+		Images:             visionImages,
+		ContactNotes:       contactNotes,
+		MemoryArchive:      memText,
+		QuickQAs:           cfg.AIReplyQuickQAs,
+		HardRedlines:       cfg.AIReplyHardRedlines,
+		ExtraPrompt:        cfg.AIReplyExtraPrompt,
+		RegenerateHint:     strings.TrimSpace(hint),
+		SplitSegments:      cfg.AIReplySplitSegments,
+		IsFollowUp:         item.IsFollowUp,
+		FollowUpSilentDays: item.FollowUpSilentDays,
+		FollowUpHook:       cfg.AIReplyFollowUpHook,
 	})
 	if err != nil {
 		return item, err
@@ -2953,3 +3007,427 @@ func (s *AutoReplyService) ClearCompletedDrafts() {
 	s.mu.Unlock()
 	s.broadcastUpdate()
 }
+
+func (s *AutoReplyService) activeDraftChatIDMapLocked() map[string]bool {
+	out := make(map[string]bool)
+	for _, d := range s.drafts {
+		if d.ChatID != "" && isActiveDraftStatus(d.Status) {
+			out[d.ChatID] = true
+		}
+	}
+	return out
+}
+
+func (s *AutoReplyService) pruneFollowUpCandidateLocked(chatID string) {
+	if chatID == "" || len(s.followUpCandidates) == 0 {
+		return
+	}
+	kept := make([]FollowUpCandidate, 0, len(s.followUpCandidates))
+	for _, c := range s.followUpCandidates {
+		if c.ChatID != chatID {
+			kept = append(kept, c)
+		}
+	}
+	s.followUpCandidates = kept
+}
+
+func pickNextFollowUpSpacing(cfg Config) time.Duration {
+	minM := cfg.AIReplyFollowUpIntervalMin
+	maxM := cfg.AIReplyFollowUpIntervalMax
+	if minM < 1 {
+		minM = 3
+	}
+	if maxM < minM {
+		maxM = minM
+	}
+	if maxM == minM {
+		return time.Duration(minM) * time.Minute
+	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	secRange := (maxM - minM) * 60
+	return time.Duration(minM)*time.Minute + time.Duration(rng.Intn(secRange+1))*time.Second
+}
+
+// ScanFollowUpCandidates scans Tio-IM chatList for silent contacts eligible for proactive follow-up.
+func (s *AutoReplyService) ScanFollowUpCandidates(ctx context.Context, cfg Config) (FollowUpSnapshot, error) {
+	cfg.Normalize()
+	if len(effectiveFollowUpKeywords(cfg)) == 0 {
+		return s.Snapshot().FollowUp, errors.New("请先填写「监控关键词」或「主动回访专属关键词」再扫描静默客户")
+	}
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	browserCtx, err := s.ensureBrowserForScanLocked(ctx, cfg, true)
+	if err != nil {
+		return s.Snapshot().FollowUp, err
+	}
+	scanRes, err := scanChatListFromBrowser(browserCtx)
+	if err != nil {
+		return s.Snapshot().FollowUp, fmt.Errorf("扫描会话列表失败: %w", err)
+	}
+
+	nowCN := followUpNow()
+	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+
+	s.mu.Lock()
+	activeMap := s.activeDraftChatIDMapLocked()
+	s.mu.Unlock()
+
+	cands := BuildFollowUpCandidates(scanRes, cfg, s.FollowUp, memText, activeMap, nowCN)
+
+	s.mu.Lock()
+	s.followUpCandidates = cands
+	s.lastFollowUpScanAt = nowCN.Format("15:04:05")
+	s.mu.Unlock()
+
+	s.bot.Log("ok", "🔔 静默客户扫描完成：在 %d 个会话中筛选出 %d 位建议主动回访对象（静默≥%d天 · 冷却%d天 · 连追上限%d次）",
+		scanRes.Total, len(cands), cfg.AIReplyFollowUpSilenceDays, cfg.AIReplyFollowUpCooldownDays, cfg.AIReplyFollowUpMaxConsecutive)
+	s.broadcastUpdate()
+	return s.Snapshot().FollowUp, nil
+}
+
+// GenerateFollowUpDrafts opens each selected silent customer's chat, reads recent history + V3 memory,
+// and generates personalized proactive follow-up drafts (NEVER auto-sends).
+func (s *AutoReplyService) GenerateFollowUpDrafts(ctx context.Context, cfg Config, chatIDs []string, hookOverride string) ([]ReplyDraftItem, AutoReplySnapshot, error) {
+	cfg.Normalize()
+	if strings.TrimSpace(cfg.AIReplyPrimaryKey) == "" && (!cfg.AIReplyFallbackEnabled || strings.TrimSpace(cfg.AIReplyFallbackKey) == "") {
+		return nil, s.Snapshot(), errors.New("请先在「④ AI 大模型引擎」填写 API Key")
+	}
+	if len(chatIDs) == 0 {
+		return nil, s.Snapshot(), errors.New("请先勾选至少 1 位待回访静默客户")
+	}
+	if len(chatIDs) > maxFollowUpBatchDrafts {
+		chatIDs = chatIDs[:maxFollowUpBatchDrafts]
+	}
+
+	effCfg := cfg
+	if strings.TrimSpace(hookOverride) != "" {
+		effCfg.AIReplyFollowUpHook = strings.TrimSpace(hookOverride)
+	}
+
+	s.mu.Lock()
+	candByID := make(map[string]FollowUpCandidate, len(s.followUpCandidates))
+	for _, c := range s.followUpCandidates {
+		candByID[c.ChatID] = c
+	}
+	s.mu.Unlock()
+
+	targets := make([]FollowUpCandidate, 0, len(chatIDs))
+	seenReq := make(map[string]bool, len(chatIDs))
+	for _, cid := range chatIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" || seenReq[cid] {
+			continue
+		}
+		seenReq[cid] = true
+		if c, ok := candByID[cid]; ok {
+			targets = append(targets, c)
+		} else {
+			targets = append(targets, FollowUpCandidate{
+				ChatID:         cid,
+				ContactName:    cid,
+				MatchedKeyword: "主动回访",
+				SilentDays:     float64(effCfg.AIReplyFollowUpSilenceDays),
+			})
+		}
+	}
+	if len(targets) == 0 {
+		return nil, s.Snapshot(), errors.New("未找到有效的待回访客户")
+	}
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	browserCtx, err := s.ensureBrowserForScanLocked(ctx, effCfg, true)
+	if err != nil {
+		return nil, s.Snapshot(), err
+	}
+
+	s.bot.Viewport.SetIdleMode(false)
+	s.bot.Log("info", "🔔 开始为勾选的 %d 位静默客户批量生成千人千面回访草稿...", len(targets))
+	results := make([]ReplyDraftItem, 0, len(targets))
+	for _, cand := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		item := s.processFollowUpCandidateLocked(ctx, browserCtx, effCfg, cand, false)
+		if item.ID != "" {
+			results = append(results, item)
+		}
+	}
+	if effCfg.AIReplyExitChatAfterReply && ctx.Err() == nil {
+		s.exitActiveChatWindowLocked(ctx, browserCtx, effCfg)
+	}
+	s.broadcastUpdate()
+	return results, s.Snapshot(), nil
+}
+
+// SetFollowUpDND toggles permanent do-not-disturb status for a contact.
+func (s *AutoReplyService) SetFollowUpDND(chatID, contactName string, dnd bool) FollowUpSnapshot {
+	if s.FollowUp != nil {
+		s.FollowUp.SetDoNotDisturb(chatID, contactName, dnd)
+	}
+	if dnd {
+		s.mu.Lock()
+		s.pruneFollowUpCandidateLocked(chatID)
+		s.mu.Unlock()
+		s.bot.Log("info", "🔕 已将「%s」加入永久免回访名单", contactName)
+	} else {
+		s.bot.Log("info", "🔔 已取消「%s」的免回访限制", contactName)
+	}
+	s.broadcastUpdate()
+	return s.Snapshot().FollowUp
+}
+
+// ResetFollowUpContact clears unanswered count, cooldown, and DND for a contact (or "*" for all).
+func (s *AutoReplyService) ResetFollowUpContact(chatID string) FollowUpSnapshot {
+	if s.FollowUp != nil {
+		n := s.FollowUp.ResetContact(chatID)
+		if n > 0 {
+			if chatID == "*" {
+				s.bot.Log("info", "🔔 已重置全部 %d 条主动回访台账记录", n)
+			} else {
+				s.bot.Log("info", "🔔 已重置客户 %s 的主动回访冷却与连追计数", chatID)
+			}
+		}
+	}
+	s.broadcastUpdate()
+	return s.Snapshot().FollowUp
+}
+
+// maybeRunScheduledFollowUpLocked advances at most ONE top-priority silent customer during idle watcher cycles.
+// Caller MUST hold s.opMu and MUST ensure red-dot readyList is empty!
+func (s *AutoReplyService) maybeRunScheduledFollowUpLocked(runCtx, browserCtx context.Context, cfg Config, scanRes chatListScanResult) {
+	if !cfg.AIReplyFollowUpAutoEnabled || s.FollowUp == nil || runCtx.Err() != nil {
+		return
+	}
+	if strings.TrimSpace(cfg.AIReplyPrimaryKey) == "" && (!cfg.AIReplyFallbackEnabled || strings.TrimSpace(cfg.AIReplyFallbackKey) == "") {
+		return
+	}
+	nowCN := followUpNow()
+	if !isWithinActiveWindow(cfg.AIReplyFollowUpWindow, nowCN) {
+		return
+	}
+	if s.FollowUp.DailySentCount(nowCN) >= cfg.AIReplyFollowUpDailyCap {
+		return
+	}
+	s.mu.Lock()
+	nextAllowed := s.nextAutoFollowUpAt
+	activeMap := s.activeDraftChatIDMapLocked()
+	s.mu.Unlock()
+	if !nextAllowed.IsZero() && nowCN.Before(nextAllowed) {
+		return
+	}
+
+	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+	cands := BuildFollowUpCandidates(scanRes, cfg, s.FollowUp, memText, activeMap, nowCN)
+	s.mu.Lock()
+	s.followUpCandidates = cands
+	s.lastFollowUpScanAt = nowCN.Format("15:04:05")
+	s.mu.Unlock()
+	if len(cands) == 0 {
+		return
+	}
+
+	top := cands[0]
+	s.bot.Viewport.SetIdleMode(false)
+	s.bot.Log("info", "🔔 红点空闲 · 定时主动回访触发：正在为静默 %.1f 天的「%s」起草并温和发送轻关怀（今日 %d/%d）...",
+		top.SilentDays, top.ContactName, s.FollowUp.DailySentCount(nowCN)+1, cfg.AIReplyFollowUpDailyCap)
+	s.processFollowUpCandidateLocked(runCtx, browserCtx, cfg, top, true)
+
+	// Schedule randomized 3~8 min human spacing before next proactive follow-up
+	spacing := pickNextFollowUpSpacing(cfg)
+	s.mu.Lock()
+	s.nextAutoFollowUpAt = followUpNow().Add(spacing)
+	s.mu.Unlock()
+
+	if cfg.AIReplyExitChatAfterReply && runCtx.Err() == nil {
+		s.exitActiveChatWindowLocked(runCtx, browserCtx, cfg)
+	}
+}
+
+// processFollowUpCandidateLocked opens one silent customer's chat, generates a personalized follow-up,
+// and either saves a 🔔 review draft (autoSend=false) or sends it directly with safety guards (autoSend=true).
+// Caller MUST hold s.opMu.
+func (s *AutoReplyService) processFollowUpCandidateLocked(
+	runCtx, browserCtx context.Context,
+	cfg Config,
+	cand FollowUpCandidate,
+	autoSend bool,
+) ReplyDraftItem {
+	openedName, err := openChatByIDInBrowser(runCtx, browserCtx, cand.ChatID, cand.ContactName)
+	if err != nil {
+		s.bot.Log("warn", "🔔 打开静默客户「%s」会话失败: %v", cand.ContactName, err)
+		return ReplyDraftItem{}
+	}
+	contactName := strings.TrimSpace(cand.ContactName)
+	if contactName == "" {
+		contactName = openedName
+	}
+
+	scraped, err := scrapeActiveChatMessages(browserCtx, cfg.AIReplyHistoryCount)
+	if err != nil {
+		s.bot.Log("warn", "🔔 读取静默客户「%s」近期记录失败: %v", contactName, err)
+		return ReplyDraftItem{}
+	}
+	if contactName == "" {
+		contactName = scraped.ContactName
+	}
+	chatID := cand.ChatID
+	if chatID == "" {
+		chatID = scraped.ChatID
+	}
+
+	var lastSnippet string
+	for i := len(scraped.Messages) - 1; i >= 0; i-- {
+		if scraped.Messages[i].Role != "system" && strings.TrimSpace(scraped.Messages[i].Text) != "" {
+			prefix := "客户"
+			if scraped.Messages[i].Role == "self" {
+				prefix = "我方"
+			}
+			lastSnippet = prefix + "：" + truncateRunes(strings.TrimSpace(scraped.Messages[i].Text), 60)
+			break
+		}
+	}
+	if lastSnippet == "" && strings.TrimSpace(cand.LastMsgSnippet) != "" {
+		lastSnippet = cand.LastMsgSnippet
+	}
+
+	now := time.Now()
+	draftID := fmt.Sprintf("fu_%d_%s", now.UnixMilli(), shortSHA256([]byte(chatID+":"+strconv.FormatInt(now.UnixNano(), 10)))[:8])
+	item := ReplyDraftItem{
+		ID:                 draftID,
+		ChatID:             chatID,
+		ContactName:        contactName,
+		MatchedKeyword:     cand.MatchedKeyword,
+		Status:             "needs_review",
+		LatestCustomerText: lastSnippet,
+		ContextMessages:    scraped.Messages,
+		IsFollowUp:         true,
+		FollowUpSilentDays: cand.SilentDays,
+	}
+
+	// Sensitive keyword check across last 4 customer messages: NEVER auto-send if recent chat had sensitive topic!
+	sensitiveKWs := ParseKeywordList(cfg.AIReplySensitiveKeywords)
+	var recentCustTexts []string
+	for i := len(scraped.Messages) - 1; i >= 0 && len(recentCustTexts) < 4; i-- {
+		if scraped.Messages[i].Role == "customer" && strings.TrimSpace(scraped.Messages[i].Text) != "" {
+			recentCustTexts = append(recentCustTexts, scraped.Messages[i].Text)
+		}
+	}
+	if riskKw, hitRisk := MatchAnyKeyword(strings.Join(recentCustTexts, "\n"), sensitiveKWs); hitRisk {
+		item.RiskAlert = true
+		item.RiskKeyword = riskKw
+	}
+
+	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+	contactNotes := GetContactNotes(s.appDir, chatID)
+	aiRes, aiErr := GenerateAIReply(runCtx, cfg, AIReplyRequest{
+		ContactName:        contactName,
+		MatchedKeyword:     cand.MatchedKeyword,
+		Messages:           scraped.Messages,
+		ContactNotes:       contactNotes,
+		MemoryArchive:      memText,
+		QuickQAs:           cfg.AIReplyQuickQAs,
+		HardRedlines:       cfg.AIReplyHardRedlines,
+		ExtraPrompt:        cfg.AIReplyExtraPrompt,
+		SplitSegments:      cfg.AIReplySplitSegments,
+		IsFollowUp:         true,
+		FollowUpSilentDays: cand.SilentDays,
+		FollowUpHook:       cfg.AIReplyFollowUpHook,
+	})
+	if aiErr != nil {
+		item.Status = "error"
+		item.ErrorMsg = aiErr.Error()
+		item.Reason = "主动回访话术生成失败，可点击「重新生成」重试"
+		s.mu.Lock()
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("error", "🔔 为静默客户「%s」生成回访话术失败: %v", contactName, aiErr)
+		return item
+	}
+
+	item.MatchedProfile = aiRes.MatchedProfile
+	item.MatchedSections = append([]string(nil), aiRes.MatchedSections...)
+	item.IntentSummary = aiRes.IntentSummary
+	item.Segments = aiRes.Segments
+	item.Reason = aiRes.Reason
+	item.UsedChannel = aiRes.UsedChannel
+	item.UsedModel = aiRes.UsedModel
+	item.LatencyMs = aiRes.LatencyMs
+	item.FallbackNote = aiRes.FallbackNote
+
+	if aiRes.GuardRewritten {
+		s.bot.Log("info", "🛡️ 主动回访「%s」触发质量哨兵（去套话/字数/辈分/红线），已自动纠偏重写", contactName)
+	}
+
+	if aiRes.NeedsHuman || !aiRes.ShouldReply || len(aiRes.Segments) == 0 {
+		item.Status = "needs_human"
+		item.Segments = []string{}
+		if strings.TrimSpace(item.Reason) == "" {
+			item.Reason = "AI 识别该客户近期存在敏感/拒绝信号，已主动跳过防打扰"
+		}
+		s.mu.Lock()
+		s.upsertDraftLocked(item)
+		s.pruneFollowUpCandidateLocked(chatID)
+		s.mu.Unlock()
+		s.bot.Log("warn", "🟡 主动回访「%s」已自动跳过防打扰（原因：%s）", contactName, item.Reason)
+		return item
+	}
+
+	if item.RiskAlert {
+		item.Reason = fmt.Sprintf("⚠️ 该客户近期聊过敏感词「%s」，已强制降级为草稿审核，绝不自动发出", item.RiskKeyword)
+		autoSend = false
+	}
+
+	if !autoSend {
+		item.Status = "needs_review"
+		s.mu.Lock()
+		s.upsertDraftLocked(item)
+		s.pruneFollowUpCandidateLocked(chatID)
+		s.mu.Unlock()
+		s.bot.Log("ok", "🔔 已为静默 %.1f 天的「%s」生成主动回访草稿（%d 句 · %s · %dms），待审核确认",
+			cand.SilentDays, contactName, len(item.Segments), item.UsedModel, item.LatencyMs)
+		return item
+	}
+
+	// Scheduled auto-send execution
+	item.Status = "sending"
+	s.mu.Lock()
+	s.upsertDraftLocked(item)
+	s.mu.Unlock()
+
+	if sendErr := s.sendSegmentsToChatLocked(runCtx, browserCtx, chatID, contactName, item.Segments); sendErr != nil {
+		item.Status = "error"
+		item.ErrorMsg = sendErr.Error()
+		s.mu.Lock()
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("error", "🔔 定时主动回访「%s」发送失败: %v", contactName, sendErr)
+		return item
+	}
+
+	item.Status = "sent"
+	item.SentAt = time.Now().Format("2006-01-02 15:04:05")
+	s.mu.Lock()
+	s.cooldown[chatID] = time.Now()
+	s.sentTimes = append(s.sentTimes, time.Now())
+	s.status.SentCount++
+	s.upsertDraftLocked(item)
+	s.pruneFollowUpCandidateLocked(chatID)
+	s.mu.Unlock()
+
+	if s.FollowUp != nil {
+		s.FollowUp.RecordFollowUpSent(chatID, contactName, followUpNow())
+	}
+	AppendContactNote(s.appDir, chatID, contactName, ContactNoteEntry{
+		CustomerMsg:   truncateRunes(lastSnippet, 80),
+		IntentSummary: "主动回访（静默 " + fmt.Sprintf("%.1f", cand.SilentDays) + " 天）",
+		ReplySummary:  truncateRunes(strings.Join(item.Segments, " / "), 100),
+		MatchedTarget: item.MatchedProfile,
+	})
+	s.bot.Log("ok", "✅ 定时主动回访已发送给「%s」（静默 %.1f 天 · %d 句 · %s）", contactName, cand.SilentDays, len(item.Segments), item.UsedModel)
+	return item
+}
+

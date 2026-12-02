@@ -141,6 +141,18 @@ type Config struct {
 	AIReplyFallbackURL       string        `json:"ai_reply_fallback_url"`
 	AIReplyFallbackModel     string        `json:"ai_reply_fallback_model"`
 	AIReplyFallbackKey       string        `json:"ai_reply_fallback_key,omitempty"`
+
+	// Proactive Follow-Up Engine settings (v1.6.0+)
+	AIReplyFollowUpAutoEnabled    bool   `json:"ai_reply_followup_auto_enabled"`    // default false: manual scan -> draft review; true: scheduled auto within active window
+	AIReplyFollowUpKeywords       string `json:"ai_reply_followup_keywords"`        // blank = reuse AIReplyKeywords
+	AIReplyFollowUpSilenceDays    int    `json:"ai_reply_followup_silence_days"`    // silent days before eligible (1~30, default 3)
+	AIReplyFollowUpCooldownDays   int    `json:"ai_reply_followup_cooldown_days"`   // per-contact cooldown days between follow-ups (1~30, default 5)
+	AIReplyFollowUpMaxConsecutive int    `json:"ai_reply_followup_max_consecutive"` // max consecutive unanswered follow-ups before auto-stop (1~5, default 2)
+	AIReplyFollowUpDailyCap       int    `json:"ai_reply_followup_daily_cap"`       // max proactive follow-ups sent per day (1~50, default 15)
+	AIReplyFollowUpWindow         string `json:"ai_reply_followup_window"`          // active daytime window HH:MM-HH:MM (default "09:30-21:30")
+	AIReplyFollowUpIntervalMin    int    `json:"ai_reply_followup_interval_min"`    // min random spacing in minutes (1~60, default 3)
+	AIReplyFollowUpIntervalMax    int    `json:"ai_reply_followup_interval_max"`    // max random spacing in minutes (1~120, default 8)
+	AIReplyFollowUpHook           string `json:"ai_reply_followup_hook"`            // optional natural topic hook woven into follow-up drafts
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
@@ -239,9 +251,19 @@ func DefaultConfig() Config {
 		AIReplyFallbackEnabled:   false,
 		AIReplyFallbackPreset:    "zhipu_free",
 		AIReplyFallbackProto:     "openai",
-		AIReplyFallbackURL:       "https://open.bigmodel.cn/api/paas/v4",
-		AIReplyFallbackModel:     "glm-4-flash",
-		AIReplyFallbackKey:       "",
+		AIReplyFallbackURL:            "https://open.bigmodel.cn/api/paas/v4",
+		AIReplyFallbackModel:          "glm-4-flash",
+		AIReplyFallbackKey:            "",
+		AIReplyFollowUpAutoEnabled:    false,
+		AIReplyFollowUpKeywords:       "",
+		AIReplyFollowUpSilenceDays:    3,
+		AIReplyFollowUpCooldownDays:   5,
+		AIReplyFollowUpMaxConsecutive: 2,
+		AIReplyFollowUpDailyCap:       15,
+		AIReplyFollowUpWindow:         defaultFollowUpWindow,
+		AIReplyFollowUpIntervalMin:    3,
+		AIReplyFollowUpIntervalMax:    8,
+		AIReplyFollowUpHook:           "",
 	}
 }
 
@@ -544,6 +566,61 @@ func (c *Config) Normalize() {
 		}
 	}
 	c.AIReplyFallbackKey = strings.TrimSpace(c.AIReplyFallbackKey)
+
+	c.AIReplyFollowUpKeywords = strings.TrimSpace(c.AIReplyFollowUpKeywords)
+	if c.AIReplyFollowUpSilenceDays <= 0 {
+		c.AIReplyFollowUpSilenceDays = 3
+	}
+	if c.AIReplyFollowUpSilenceDays < 1 {
+		c.AIReplyFollowUpSilenceDays = 1
+	}
+	if c.AIReplyFollowUpSilenceDays > 30 {
+		c.AIReplyFollowUpSilenceDays = 30
+	}
+	if c.AIReplyFollowUpCooldownDays <= 0 {
+		c.AIReplyFollowUpCooldownDays = 5
+	}
+	if c.AIReplyFollowUpCooldownDays < 1 {
+		c.AIReplyFollowUpCooldownDays = 1
+	}
+	if c.AIReplyFollowUpCooldownDays > 30 {
+		c.AIReplyFollowUpCooldownDays = 30
+	}
+	if c.AIReplyFollowUpMaxConsecutive <= 0 {
+		c.AIReplyFollowUpMaxConsecutive = 2
+	}
+	if c.AIReplyFollowUpMaxConsecutive < 1 {
+		c.AIReplyFollowUpMaxConsecutive = 1
+	}
+	if c.AIReplyFollowUpMaxConsecutive > 5 {
+		c.AIReplyFollowUpMaxConsecutive = 5
+	}
+	if c.AIReplyFollowUpDailyCap <= 0 {
+		c.AIReplyFollowUpDailyCap = 15
+	}
+	if c.AIReplyFollowUpDailyCap < 1 {
+		c.AIReplyFollowUpDailyCap = 1
+	}
+	if c.AIReplyFollowUpDailyCap > 50 {
+		c.AIReplyFollowUpDailyCap = 50
+	}
+	c.AIReplyFollowUpWindow = normalizeFollowUpWindow(c.AIReplyFollowUpWindow)
+	if c.AIReplyFollowUpIntervalMin <= 0 {
+		c.AIReplyFollowUpIntervalMin = 3
+	}
+	if c.AIReplyFollowUpIntervalMin > 60 {
+		c.AIReplyFollowUpIntervalMin = 60
+	}
+	if c.AIReplyFollowUpIntervalMax <= 0 {
+		c.AIReplyFollowUpIntervalMax = 8
+	}
+	if c.AIReplyFollowUpIntervalMax < c.AIReplyFollowUpIntervalMin {
+		c.AIReplyFollowUpIntervalMax = c.AIReplyFollowUpIntervalMin
+	}
+	if c.AIReplyFollowUpIntervalMax > 120 {
+		c.AIReplyFollowUpIntervalMax = 120
+	}
+	c.AIReplyFollowUpHook = strings.TrimSpace(c.AIReplyFollowUpHook)
 }
 
 // ParseKeywordList splits comma/Chinese-comma/semicolon/newline-separated keywords into clean deduplicated entries.

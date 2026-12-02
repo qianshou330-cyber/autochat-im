@@ -1904,6 +1904,38 @@
     .ai-tag.emerald { background: #dcfce7; color: #15803d; border-color: #86efac; }
     .ai-tag.violet { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
     .ai-tag.cyan { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+    .ai-tag.followup { background: linear-gradient(135deg, #f5f3ff, #ecfeff); color: #5b21b6; border-color: #c4b5fd; font-weight: 700; }
+    .ai-fu-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .ai-fu-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-height: 240px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .ai-fu-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      padding: 7px 8px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .ai-fu-row:hover { border-color: #a78bfa; }
+    .ai-fu-row input[type="checkbox"] { margin-top: 2px; flex-shrink: 0; accent-color: #7c3aed; }
+    .ai-fu-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .ai-fu-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .ai-fu-name { font-size: 12.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ai-fu-snippet { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ai-fu-tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .ai-draft-card.is-followup { border-left: 3px solid #7c3aed; }
     .ai-mem-test-box {
       border: 1px dashed #67e8f9;
       background: #f8fdff;
@@ -2115,7 +2147,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.5.10</span>
+      <span id="headerVersion" class="version-tag">v1.6.0</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2143,7 +2175,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.5.10</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.6.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2908,6 +2940,98 @@
             </div>
           </div>
 
+          <!-- Node 🔔: Proactive Follow-Up Engine (v1.6.0) -->
+          <div id="node-ai-followup" class="m-node collapsed" data-node-id="node-ai-followup" style="--nc:var(--c-violet);">
+            <div class="m-node-head" onclick="toggleMindNode('node-ai-followup')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico" style="font-size:11px;">🔔</span>
+                <span class="m-node-title">主动回访静默客户（千人千面 · 红点优先）</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumAIFollowUp" class="mini-badge">今日 0/15 · 手动草稿</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+                直连 IM 读取私聊静默天数与已读状态；红点永远享有绝对优先权，自动跳过有未读、冷却期内、连追 2 次未回及免打扰客户。
+              </div>
+
+              <div class="ai-fu-grid">
+                <div>
+                  <label class="field-label">静默满(天)</label>
+                  <input type="number" id="ai_reply_followup_silence_days" min="1" max="30" value="3" />
+                </div>
+                <div>
+                  <label class="field-label">单客冷却(天)</label>
+                  <input type="number" id="ai_reply_followup_cooldown_days" min="1" max="30" value="5" />
+                </div>
+                <div>
+                  <label class="field-label">连追熔断(次)</label>
+                  <input type="number" id="ai_reply_followup_max_consecutive" min="1" max="5" value="2" />
+                </div>
+              </div>
+
+              <div class="ai-fu-grid">
+                <div>
+                  <label class="field-label">每日上限(人)</label>
+                  <input type="number" id="ai_reply_followup_daily_cap" min="1" max="50" value="15" />
+                </div>
+                <div>
+                  <label class="field-label">活跃时段(防打扰)</label>
+                  <input type="text" id="ai_reply_followup_window" value="09:30-21:30" placeholder="09:30-21:30" />
+                </div>
+                <div>
+                  <label class="field-label">专属关键词(可空)</label>
+                  <input type="text" id="ai_reply_followup_keywords" placeholder="留空复用监控词" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label class="field-label">本次回访引子 / 切入点（可选 · 留空则按上次记录自然续聊关怀）</label>
+                <input type="text" id="ai_reply_followup_hook" placeholder="例如：顺口问问上次提的事近况，或聊聊近期新安排（AI 会按各人背景自然融入）" />
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:9px;background:rgba(124,58,237,0.06);border:1px solid rgba(124,58,237,0.2);">
+                <label class="check-item" style="margin:0;color:#5b21b6;font-weight:700;">
+                  <input type="checkbox" id="ai_reply_followup_auto_enabled" onchange="handleAIFollowUpAutoToggle(this)" />
+                  <span>开启定时全自动回访（红点空闲 · 3~8 分钟随机节奏）</span>
+                </label>
+                <span id="aiFollowUpRuntimePill" class="ai-tag violet">手动草稿审核</span>
+              </div>
+
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button type="button" id="btnAIFollowUpScan" class="btn btn-soft-primary btn-xs" onclick="scanAIFollowUpCandidates()">🔍 扫描静默客户</button>
+                <button type="button" id="btnAIFollowUpGen" class="btn btn-primary btn-xs" onclick="generateAIFollowUpDrafts()">✨ 为选中客户生成回访草稿</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="toggleAllAIFollowUp()">全选/取消</button>
+                <span id="aiFollowUpScanMeta" style="font-size:11px;color:var(--muted);margin-left:auto;">尚未扫描</span>
+              </div>
+
+              <div id="aiFollowUpCandidateList" class="ai-fu-list">
+                <div class="dining-gallery-empty" style="padding:12px 8px;">
+                  点击「🔍 扫描静默客户」立即筛选出符合条件的静默好友，支持勾选批量生成千人千面回访草稿或加入免打扰。
+                </div>
+              </div>
+
+              <details id="aiFollowUpLedgerDetails" class="source-cfg" style="margin-top:2px;">
+                <summary id="aiFollowUpLedgerSummary">防骚扰台账（免打扰 0 · 连追熔断停追 0）</summary>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                  <div class="row-2">
+                    <div>
+                      <label class="field-label">定时最小间隔(分)</label>
+                      <input type="number" id="ai_reply_followup_interval_min" min="1" max="60" value="3" />
+                    </div>
+                    <div>
+                      <label class="field-label">定时最大间隔(分)</label>
+                      <input type="number" id="ai_reply_followup_interval_max" min="1" max="120" value="8" />
+                    </div>
+                  </div>
+                  <div id="aiFollowUpLedgerList" style="display:flex;flex-direction:column;gap:4px;max-height:140px;overflow-y:auto;"></div>
+                </div>
+              </details>
+            </div>
+          </div>
+
           <!-- Node 2: Persistent Hit Queue & Draft Review -->
           <div id="node-ai-queue" class="m-node card-grow" data-node-id="node-ai-queue" style="--nc:var(--c-amber);">
             <div class="m-node-head" onclick="toggleMindNode('node-ai-queue')">
@@ -3424,7 +3548,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.5.10</div>
+            <div id="modalCurVer" class="ver-pill">v1.6.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3504,7 +3628,7 @@ function doPost(e) {
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.5.10';
+    let currentVersion = '1.6.0';
     let latestUpdateInfo = null;
     let lastAutoPromptedVersion = '';
     let isUpdating = false;
@@ -3525,13 +3649,15 @@ function doPost(e) {
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
-    // Standalone AI Red-Dot Customer Service state (v1.5.9)
+    // Standalone AI Red-Dot Customer Service & Proactive Follow-Up state (v1.6.0)
     let currentAIReplyMode = 'draft';
     let aiWatcherRunning = false;
     let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
     let aiDraftsCache = [];
     let aiMemoryMetaCache = { has_content: false, char_count: 0 };
     let aiLearningCache = { enabled: true, interval_min: 60, pending_samples: 0, pending_approval: 0, proposals: [] };
+    let aiFollowUpCache = { auto_enabled: false, active_window: '09:30-21:30', within_window: true, daily_sent_count: 0, daily_cap: 15, candidates: [], dnd_contacts: [], stopped_contacts: [] };
+    const aiFollowUpSelected = new Set();
     let aiPresetsCache = [];
     let aiQuickQAs = [];
     let editingQuickQAId = '';
@@ -3541,7 +3667,7 @@ function doPost(e) {
 
     // ---- Mindmap Node-Tree Navigation, Folding & Live Runtime Pulse ----
     const MINDMAP_FOLD_STORAGE_KEY = 'autochat_folded_nodes';
-    const DEFAULT_FOLDED_NODES = ['node-script-strategy', 'node-dining-collect', 'node-ai-memory', 'node-ai-llm', 'node-logs-adv'];
+    const DEFAULT_FOLDED_NODES = ['node-script-strategy', 'node-dining-collect', 'node-ai-followup', 'node-ai-memory', 'node-ai-llm', 'node-logs-adv'];
     const MINDMAP_BRANCHES = {
       script: {
         color: 'var(--c-cyan)',
@@ -3580,6 +3706,7 @@ function doPost(e) {
         color: 'var(--c-rose)',
         nodes: [
           { id: 'node-ai-control', label: '① 监听' },
+          { id: 'node-ai-followup', label: '🔔 回访' },
           { id: 'node-ai-queue', label: '② 草稿' },
           { id: 'node-ai-memory', label: '③ 档案' },
           { id: 'node-ai-llm', label: '④ 模型' }
@@ -3754,6 +3881,11 @@ function doPost(e) {
       if (typeof updateAIOnlineAccountPill === 'function') updateAIOnlineAccountPill();
       const pendingCnt = (aiStatusSnapshot.pending_review || 0) + (aiStatusSnapshot.needs_human_count || 0);
       setBadge('sumAIQueue', '待审 ' + pendingCnt + ' · 共 ' + (aiDraftsCache ? aiDraftsCache.length : 0) + ' 条');
+      const fuAutoOn = !!(document.getElementById('ai_reply_followup_auto_enabled') && document.getElementById('ai_reply_followup_auto_enabled').checked);
+      const fuCap = parseInt((document.getElementById('ai_reply_followup_daily_cap') && document.getElementById('ai_reply_followup_daily_cap').value) || '15', 10) || 15;
+      const fuSent = (aiFollowUpCache && typeof aiFollowUpCache.daily_sent_count === 'number') ? aiFollowUpCache.daily_sent_count : 0;
+      const fuCandLen = (aiFollowUpCache && Array.isArray(aiFollowUpCache.candidates)) ? aiFollowUpCache.candidates.length : 0;
+      setBadge('sumAIFollowUp', '今日 ' + fuSent + '/' + fuCap + ' · ' + (fuAutoOn ? '定时自动' : '手动草稿') + (fuCandLen > 0 ? (' · 候选 ' + fuCandLen) : ''));
       const pendLearn = (aiLearningCache && aiLearningCache.pending_approval) ? aiLearningCache.pending_approval : 0;
       if (aiMemoryMetaCache && aiMemoryMetaCache.has_content && (aiMemoryMetaCache.char_count > 0 || aiMemoryMetaCache.learned_char_count > 0)) {
         const totalChars = (aiMemoryMetaCache.char_count || 0) + (aiMemoryMetaCache.learned_char_count || 0);
@@ -5525,7 +5657,17 @@ function doPost(e) {
         ai_reply_fallback_proto: strVal('ai_reply_fallback_proto', 'openai'),
         ai_reply_fallback_url: strVal('ai_reply_fallback_url', 'https://open.bigmodel.cn/api/paas/v4'),
         ai_reply_fallback_model: strVal('ai_reply_fallback_model', 'glm-4-flash'),
-        ai_reply_fallback_key: strVal('ai_reply_fallback_key')
+        ai_reply_fallback_key: strVal('ai_reply_fallback_key'),
+        ai_reply_followup_auto_enabled: chkVal('ai_reply_followup_auto_enabled', false),
+        ai_reply_followup_keywords: strVal('ai_reply_followup_keywords'),
+        ai_reply_followup_silence_days: numVal('ai_reply_followup_silence_days', 3, 1, 30),
+        ai_reply_followup_cooldown_days: numVal('ai_reply_followup_cooldown_days', 5, 1, 30),
+        ai_reply_followup_max_consecutive: numVal('ai_reply_followup_max_consecutive', 2, 1, 5),
+        ai_reply_followup_daily_cap: numVal('ai_reply_followup_daily_cap', 15, 1, 50),
+        ai_reply_followup_window: strVal('ai_reply_followup_window', '09:30-21:30'),
+        ai_reply_followup_interval_min: numVal('ai_reply_followup_interval_min', 3, 1, 60),
+        ai_reply_followup_interval_max: numVal('ai_reply_followup_interval_max', 8, 1, 120),
+        ai_reply_followup_hook: strVal('ai_reply_followup_hook')
       };
     }
 
@@ -5587,7 +5729,7 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
-        // AI Red-Dot Customer Service settings (v1.5.8)
+        // AI Red-Dot Customer Service & Proactive Follow-Up settings (v1.6.0)
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
         setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
@@ -5631,10 +5773,21 @@ function doPost(e) {
         setEl('ai_reply_fallback_url', cfg.ai_reply_fallback_url || 'https://open.bigmodel.cn/api/paas/v4');
         setEl('ai_reply_fallback_model', cfg.ai_reply_fallback_model || 'glm-4-flash');
         setEl('ai_reply_fallback_key', cfg.ai_reply_fallback_key || '');
+        setChk('ai_reply_followup_auto_enabled', !!cfg.ai_reply_followup_auto_enabled);
+        setEl('ai_reply_followup_keywords', cfg.ai_reply_followup_keywords || '');
+        setEl('ai_reply_followup_silence_days', cfg.ai_reply_followup_silence_days ?? 3);
+        setEl('ai_reply_followup_cooldown_days', cfg.ai_reply_followup_cooldown_days ?? 5);
+        setEl('ai_reply_followup_max_consecutive', cfg.ai_reply_followup_max_consecutive ?? 2);
+        setEl('ai_reply_followup_daily_cap', cfg.ai_reply_followup_daily_cap ?? 15);
+        setEl('ai_reply_followup_window', cfg.ai_reply_followup_window || '09:30-21:30');
+        setEl('ai_reply_followup_interval_min', cfg.ai_reply_followup_interval_min ?? 3);
+        setEl('ai_reply_followup_interval_max', cfg.ai_reply_followup_interval_max ?? 8);
+        setEl('ai_reply_followup_hook', cfg.ai_reply_followup_hook || '');
         syncAIFallbackVisibility();
         updateAIPresetMetaDisplay('primary', cfg.ai_reply_primary_preset || 'gemini_free');
         updateAIRedlineCount();
         renderAIQuickQAList();
+        if (typeof updateAIFollowUpRuntimePill === 'function') updateAIFollowUpRuntimePill();
         setTargetMode(cfg.target_mode || 'group_id');
         updateAccountCount();
         updateNickCount();
@@ -5844,7 +5997,7 @@ function doPost(e) {
         if (isApplyingConfig) return;
         const t = e.target;
         if (!t || !t.id || ignoreIds.has(t.id)) return;
-        if (t.dataset && (t.dataset.draftEditId || t.dataset.proposalEditId)) return;
+        if (t.dataset && (t.dataset.draftEditId || t.dataset.proposalEditId || t.dataset.followupCid)) return;
         if (t.id === 'group_id') syncDiningGroupPlaceholder();
         updateRightNodeSummaries();
         scheduleAutoSave(false);
@@ -6947,6 +7100,7 @@ function doPost(e) {
         else if (item.status === 'needs_review' || item.status === 'unread_pending') cardCls += ' is-pending';
         else if (item.status === 'sent' || item.status === 'manual_replied') cardCls += ' is-sent';
         else if (item.status === 'error') cardCls += ' is-error';
+        if (item.is_followup) cardCls += ' is-followup';
         card.className = cardCls;
 
         // Head row
@@ -6954,7 +7108,7 @@ function doPost(e) {
         head.className = 'ai-draft-head';
         const nameEl = document.createElement('div');
         nameEl.className = 'ai-draft-name';
-        nameEl.textContent = (item.is_dry_run ? '[试跑] ' : '') + (item.contact_name || item.chat_id || '未知联系人');
+        nameEl.textContent = (item.is_dry_run ? '[试跑] ' : (item.is_followup ? '🔔 ' : '')) + (item.contact_name || item.chat_id || '未知联系人');
         head.appendChild(nameEl);
 
         const stInfo = statusMetaMap[item.status] || { text: item.status || '-', cls: '' };
@@ -6974,6 +7128,12 @@ function doPost(e) {
           sp.textContent = txt;
           tagsRow.appendChild(sp);
         };
+        if (item.is_followup) {
+          const sd = typeof item.followup_silent_days === 'number' && item.followup_silent_days > 0
+            ? (' · 静默 ' + item.followup_silent_days.toFixed(1) + ' 天')
+            : '';
+          addTag('🔔 主动回访' + sd, 'followup');
+        }
         if (item.matched_keyword) addTag('命中：' + item.matched_keyword, 'rose');
         if (item.unread_count > 0) addTag('未读 ' + item.unread_count, 'amber');
         if (item.matched_profile) addTag('档案：' + item.matched_profile, 'violet');
@@ -7131,6 +7291,7 @@ function doPost(e) {
         updateAIPresetMetaDisplay('primary', (document.getElementById('ai_reply_primary_preset') || {}).value || 'gemini_free');
       }
       if (snap.learning) renderAILearningState(snap.learning);
+      if (snap.followup) renderAIFollowUpState(snap.followup);
       if (snap.memory) renderAIMemoryMeta(snap.memory);
       if (snap.status) renderAIStatus(snap.status);
       if (Array.isArray(snap.drafts)) renderAIDrafts(snap.drafts);
@@ -7831,6 +7992,326 @@ function doPost(e) {
       }
     }
 
+    // ---- Proactive Follow-Up Engine UI (v1.6.0) ----
+    function updateAIFollowUpRuntimePill() {
+      const pill = document.getElementById('aiFollowUpRuntimePill');
+      const chk = document.getElementById('ai_reply_followup_auto_enabled');
+      if (!pill) return;
+      const on = !!(chk && chk.checked);
+      const fu = aiFollowUpCache || {};
+      const sent = fu.daily_sent_count || 0;
+      const cap = parseInt((document.getElementById('ai_reply_followup_daily_cap') && document.getElementById('ai_reply_followup_daily_cap').value) || String(fu.daily_cap || 15), 10) || 15;
+      if (on) {
+        pill.className = 'ai-tag ' + (fu.within_window === false ? 'amber' : 'emerald');
+        let txt = '定时自动 · 今日 ' + sent + '/' + cap;
+        if (fu.within_window === false) txt += ' (非活跃时段暂停)';
+        else if (fu.next_auto_allowed_at) txt += ' · 下次 ' + fu.next_auto_allowed_at;
+        pill.textContent = txt;
+      } else {
+        pill.className = 'ai-tag violet';
+        pill.textContent = '手动草稿 · 今日 ' + sent + '/' + cap;
+      }
+      updateRightNodeSummaries();
+    }
+
+    function handleAIFollowUpAutoToggle(el) {
+      if (!el) return;
+      if (el.checked) {
+        const win = (document.getElementById('ai_reply_followup_window') && document.getElementById('ai_reply_followup_window').value || '09:30-21:30').trim();
+        const cap = (document.getElementById('ai_reply_followup_daily_cap') && document.getElementById('ai_reply_followup_daily_cap').value) || '15';
+        const minM = (document.getElementById('ai_reply_followup_interval_min') && document.getElementById('ai_reply_followup_interval_min').value) || '3';
+        const maxM = (document.getElementById('ai_reply_followup_interval_max') && document.getElementById('ai_reply_followup_interval_max').value) || '8';
+        const ok = window.confirm(
+          '确认开启「定时全自动回访」？\n\n' +
+          '• 仅在「启动 AI 红点监听」且红点完全空闲时触发\n' +
+          '• 仅在活跃时段 ' + win + ' 内执行（绝不夜间打扰）\n' +
+          '• 每日硬上限 ' + cap + ' 人，每位间隔随机 ' + minM + '~' + maxM + ' 分钟\n' +
+          '• 自动跳过免打扰、冷却期内、连追 2 次未回及近期涉敏感词客户\n\n' +
+          '建议先用「扫描 + 批量生成草稿」跑 1~2 天满意后再开启定时自动。'
+        );
+        if (!ok) {
+          el.checked = false;
+          updateAIFollowUpRuntimePill();
+          return;
+        }
+      }
+      updateAIFollowUpRuntimePill();
+      saveConfig(true);
+    }
+
+    function renderAIFollowUpState(fu) {
+      if (!fu) return;
+      aiFollowUpCache = fu;
+      updateAIFollowUpRuntimePill();
+
+      const cands = Array.isArray(fu.candidates) ? fu.candidates : [];
+      const validIds = new Set(cands.map(c => c.chat_id));
+      for (const id of Array.from(aiFollowUpSelected)) {
+        if (!validIds.has(id)) aiFollowUpSelected.delete(id);
+      }
+
+      const metaEl = document.getElementById('aiFollowUpScanMeta');
+      if (metaEl) {
+        metaEl.textContent = fu.last_scan_at
+          ? ('最近扫描 ' + fu.last_scan_at + ' · ' + cands.length + ' 人可选')
+          : (cands.length > 0 ? (cands.length + ' 人可选') : '尚未扫描');
+      }
+
+      const listEl = document.getElementById('aiFollowUpCandidateList');
+      if (listEl) {
+        listEl.innerHTML = '';
+        if (cands.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'dining-gallery-empty';
+          empty.style.padding = '12px 8px';
+          empty.textContent = fu.last_scan_at
+            ? '当前没有满足静默天数与冷却规则的待回访客户（已自动排除红点未读、冷却期内、连追熔断及免打扰名单）。'
+            : '点击「🔍 扫描静默客户」立即筛选出符合条件的静默好友，支持勾选批量生成千人千面回访草稿或加入免打扰。';
+          listEl.appendChild(empty);
+        } else {
+          const frag = document.createDocumentFragment();
+          for (const c of cands) {
+            const row = document.createElement('div');
+            row.className = 'ai-fu-row';
+
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.dataset.followupCid = c.chat_id;
+            cb.checked = aiFollowUpSelected.has(c.chat_id);
+            cb.onchange = () => {
+              if (cb.checked) aiFollowUpSelected.add(c.chat_id);
+              else aiFollowUpSelected.delete(c.chat_id);
+              updateAIFollowUpGenBtnLabel();
+            };
+            row.appendChild(cb);
+
+            const main = document.createElement('div');
+            main.className = 'ai-fu-main';
+
+            const top = document.createElement('div');
+            top.className = 'ai-fu-top';
+            const nm = document.createElement('span');
+            nm.className = 'ai-fu-name';
+            nm.textContent = c.contact_name || c.chat_id;
+            top.appendChild(nm);
+
+            const dndBtn = document.createElement('button');
+            dndBtn.type = 'button';
+            dndBtn.className = 'btn btn-outline btn-xs';
+            dndBtn.style.padding = '1px 6px';
+            dndBtn.style.fontSize = '10.5px';
+            dndBtn.textContent = '免打扰';
+            dndBtn.title = '将该客户加入永久免回访名单';
+            dndBtn.onclick = (ev) => {
+              ev.stopPropagation();
+              setAIFollowUpDND(c.chat_id, c.contact_name || c.chat_id, true);
+            };
+            top.appendChild(dndBtn);
+            main.appendChild(top);
+
+            const tags = document.createElement('div');
+            tags.className = 'ai-fu-tags';
+            const addT = (t, cls) => {
+              if (!t) return;
+              const s = document.createElement('span');
+              s.className = 'ai-tag' + (cls ? (' ' + cls) : '');
+              s.textContent = t;
+              tags.appendChild(s);
+            };
+            addT('静默 ' + Number(c.silent_days || 0).toFixed(1) + ' 天', 'followup');
+            if (c.last_speaker === 'customer') addT('对方最后发言', 'rose');
+            else if (c.last_speaker === 'self') addT(c.peer_read_flag === 1 ? '我方已读未回' : (c.peer_read_flag === 2 ? '对方未读' : '我方最后发言'), c.peer_read_flag === 1 ? 'amber' : '');
+            if (c.archive_matched) addT('档案重点', 'cyan');
+            if (c.consecutive_unanswered > 0) addT('已追 ' + c.consecutive_unanswered + ' 次', 'amber');
+            main.appendChild(tags);
+
+            if (c.last_msg_snippet || c.last_msg_time) {
+              const sn = document.createElement('div');
+              sn.className = 'ai-fu-snippet';
+              sn.textContent = (c.last_msg_time ? ('[' + c.last_msg_time + '] ') : '') + (c.last_msg_snippet || c.recommended_reason || '');
+              sn.title = sn.textContent;
+              main.appendChild(sn);
+            }
+
+            row.appendChild(main);
+            frag.appendChild(row);
+          }
+          listEl.appendChild(frag);
+        }
+      }
+      updateAIFollowUpGenBtnLabel();
+
+      // Render DND & auto-stopped ledger
+      const dndList = Array.isArray(fu.dnd_contacts) ? fu.dnd_contacts : [];
+      const stopList = Array.isArray(fu.stopped_contacts) ? fu.stopped_contacts : [];
+      const sumEl = document.getElementById('aiFollowUpLedgerSummary');
+      if (sumEl) {
+        sumEl.textContent = '防骚扰台账（免打扰 ' + dndList.length + ' · 连追熔断停追 ' + stopList.length + ' · 间隔配置）';
+      }
+      const ledgerEl = document.getElementById('aiFollowUpLedgerList');
+      if (ledgerEl) {
+        ledgerEl.innerHTML = '';
+        if (dndList.length === 0 && stopList.length === 0) {
+          const tip = document.createElement('div');
+          tip.style.fontSize = '11px';
+          tip.style.color = 'var(--muted)';
+          tip.textContent = '暂无免打扰或连追熔断记录（发送回访草稿后会自动登记冷却与连追次数）。';
+          ledgerEl.appendChild(tip);
+        } else {
+          for (const d of dndList) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:6px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;';
+            const lbl = document.createElement('span');
+            lbl.textContent = '🔕 ' + (d.contact_name || d.chat_id) + '（免打扰）';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-outline btn-xs';
+            btn.textContent = '恢复';
+            btn.onclick = () => setAIFollowUpDND(d.chat_id, d.contact_name || d.chat_id, false);
+            row.appendChild(lbl);
+            row.appendChild(btn);
+            ledgerEl.appendChild(row);
+          }
+          for (const s of stopList) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:6px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;';
+            const lbl = document.createElement('span');
+            lbl.textContent = '🛑 ' + (s.contact_name || s.chat_id) + '（连追 ' + s.consecutive_unanswered + ' 次未回已停追）';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-outline btn-xs';
+            btn.textContent = '重置';
+            btn.onclick = () => resetAIFollowUpContact(s.chat_id);
+            row.appendChild(lbl);
+            row.appendChild(btn);
+            ledgerEl.appendChild(row);
+          }
+        }
+      }
+    }
+
+    function updateAIFollowUpGenBtnLabel() {
+      const btn = document.getElementById('btnAIFollowUpGen');
+      if (!btn) return;
+      const n = aiFollowUpSelected.size;
+      btn.textContent = n > 0 ? ('✨ 为选中 ' + n + ' 人生成回访草稿') : '✨ 为选中客户生成回访草稿';
+    }
+
+    function toggleAllAIFollowUp() {
+      const cands = (aiFollowUpCache && Array.isArray(aiFollowUpCache.candidates)) ? aiFollowUpCache.candidates : [];
+      if (cands.length === 0) {
+        showToast('请先点击「🔍 扫描静默客户」');
+        return;
+      }
+      if (aiFollowUpSelected.size >= Math.min(cands.length, 15)) {
+        aiFollowUpSelected.clear();
+      } else {
+        aiFollowUpSelected.clear();
+        for (const c of cands.slice(0, 15)) aiFollowUpSelected.add(c.chat_id);
+      }
+      renderAIFollowUpState(aiFollowUpCache);
+    }
+
+    async function scanAIFollowUpCandidates() {
+      const btn = document.getElementById('btnAIFollowUpScan');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '扫描中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/followup/scan', { method: 'POST' });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        else if (data.followup) renderAIFollowUpState(data.followup);
+        if (!data.ok) {
+          showToast('扫描失败：' + (data.error || '未知错误'));
+          return;
+        }
+        const n = (data.followup && Array.isArray(data.followup.candidates)) ? data.followup.candidates.length : 0;
+        aiFollowUpSelected.clear();
+        if (n > 0) {
+          for (const c of data.followup.candidates.slice(0, 5)) aiFollowUpSelected.add(c.chat_id);
+          renderAIFollowUpState(data.followup);
+          showToast('扫描完成：发现 ' + n + ' 位静默客户（已默认预选前 ' + Math.min(n, 5) + ' 位）');
+        } else {
+          showToast('扫描完成：当前没有符合静默/冷却条件的待回访客户');
+        }
+      } catch (e) {
+        showToast('扫描异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function generateAIFollowUpDrafts() {
+      const ids = Array.from(aiFollowUpSelected);
+      if (ids.length === 0) {
+        showToast('请先在上方勾选至少 1 位待回访静默客户');
+        return;
+      }
+      if (ids.length > 15) {
+        showToast('单批最多生成 15 位草稿，将按前 15 位处理');
+      }
+      const btn = document.getElementById('btnAIFollowUpGen');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '生成草稿中...'; }
+      try {
+        await saveConfig(true);
+        const hook = (document.getElementById('ai_reply_followup_hook') && document.getElementById('ai_reply_followup_hook').value || '').trim();
+        const res = await fetch('/api/ai/followup/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_ids: ids.slice(0, 15), hook })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (!data.ok) {
+          showToast('批量生成失败：' + (data.error || '未知错误'));
+          return;
+        }
+        aiFollowUpSelected.clear();
+        if (data.ai_reply && data.ai_reply.followup) renderAIFollowUpState(data.ai_reply.followup);
+        showToast('已生成 ' + (data.count || 0) + ' 条 🔔 主动回访草稿，请在下方「② 命中列表与草稿审核」核对点发');
+        const qNode = document.getElementById('node-ai-queue');
+        if (qNode && qNode.classList.contains('collapsed')) toggleMindNode('node-ai-queue');
+      } catch (e) {
+        showToast('生成异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; updateAIFollowUpGenBtnLabel(); }
+      }
+    }
+
+    async function setAIFollowUpDND(chatId, contactName, dnd) {
+      try {
+        const res = await fetch('/api/ai/followup/dnd', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, contact_name: contactName, dnd })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        else if (data.followup) renderAIFollowUpState(data.followup);
+        showToast(dnd ? ('已将「' + contactName + '」加入永久免回访名单') : ('已恢复「' + contactName + '」的主动回访资格'));
+      } catch (e) {
+        showToast('操作失败：' + e.message);
+      }
+    }
+
+    async function resetAIFollowUpContact(chatId) {
+      try {
+        const res = await fetch('/api/ai/followup/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        else if (data.followup) renderAIFollowUpState(data.followup);
+        showToast('已重置该客户的冷却与连追计数');
+      } catch (e) {
+        showToast('重置失败：' + e.message);
+      }
+    }
+
     async function exportContactNotesMarkdown() {
       try {
         const res = await fetch('/api/ai/notes/export', { cache: 'no-store' });
@@ -7973,7 +8454,7 @@ function doPost(e) {
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.5.10';
+        currentVersion = data.version || '1.6.0';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
@@ -8162,6 +8643,7 @@ function doPost(e) {
           else if (msg.type === 'dining_update') renderDiningPool(msg.data);
           else if (msg.type === 'ai_status') renderAIStatus(msg.data);
           else if (msg.type === 'ai_drafts') renderAIDrafts(msg.data);
+          else if (msg.type === 'ai_followup') renderAIFollowUpState(msg.data);
           else if (msg.type === 'ai_memory_update') renderAIMemoryMeta(msg.data);
           else if (msg.type === 'ai_learning_update') renderAILearningState(msg.data);
           else if (msg.type === 'cursors_update' && msg.data) {

@@ -1959,6 +1959,88 @@ func main() {
 		})
 	})
 
+	mux.HandleFunc("/api/ai/followup/scan", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		fuSnap, err := bot.AutoReply.ScanFollowUpCandidates(r.Context(), c)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "followup": fuSnap, "ai_reply": bot.AutoReply.Snapshot()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "followup": fuSnap, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/followup/generate", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ChatIDs []string `json:"chat_ids"`
+			Hook    string   `json:"hook"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		drafts, snap, err := bot.AutoReply.GenerateFollowUpDrafts(r.Context(), c, req.ChatIDs, req.Hook)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "drafts": drafts, "ai_reply": snap})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "count": len(drafts), "drafts": drafts, "ai_reply": snap})
+	})
+
+	mux.HandleFunc("/api/ai/followup/dnd", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ChatID      string `json:"chat_id"`
+			ContactName string `json:"contact_name"`
+			DND         bool   `json:"dnd"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.ChatID) == "" {
+			writeJSON(w, map[string]any{"ok": false, "error": "缺少 chat_id"})
+			return
+		}
+		fuSnap := bot.AutoReply.SetFollowUpDND(req.ChatID, req.ContactName, req.DND)
+		writeJSON(w, map[string]any{"ok": true, "followup": fuSnap, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/followup/reset", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.ChatID) == "" {
+			writeJSON(w, map[string]any{"ok": false, "error": "缺少 chat_id"})
+			return
+		}
+		fuSnap := bot.AutoReply.ResetFollowUpContact(req.ChatID)
+		writeJSON(w, map[string]any{"ok": true, "followup": fuSnap, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
 	mux.HandleFunc("/api/ai/notes/export", func(w http.ResponseWriter, r *http.Request) {
 		md, count := ExportAllContactNotesMarkdown(appDir)
 		writeJSON(w, map[string]any{"ok": true, "markdown": md, "count": count})

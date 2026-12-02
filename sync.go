@@ -89,8 +89,8 @@ func ExportSyncZip(w io.Writer, appDir string, cfg Config) error {
 		return err
 	}
 
-	// Include local memory archive, approved learned memory, proposals, and rolling contact notes if present
-	for _, extraName := range []string{memoryArchiveFileName, memoryLearnedFileName, contactNotesFileName, learningProposalsFileName} {
+	// Include local memory archive, approved learned memory, proposals, rolling contact notes, and follow-up ledger if present
+	for _, extraName := range []string{memoryArchiveFileName, memoryLearnedFileName, contactNotesFileName, learningProposalsFileName, followUpStateFileName} {
 		raw, rerr := os.ReadFile(filepath.Join(appDir, extraName))
 		if rerr != nil || len(raw) == 0 {
 			continue
@@ -216,7 +216,7 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		}
 		// Strip optional single top-level wrapper folder if user zipped a directory manually
 		parts := strings.Split(clean, "/")
-		if len(parts) >= 2 && parts[0] != "avatars" && parts[0] != "dining_photos" && (parts[1] == "config.json" || parts[1] == memoryArchiveFileName || parts[1] == memoryLearnedFileName || parts[1] == contactNotesFileName || parts[1] == learningProposalsFileName || parts[1] == "avatars" || parts[1] == "dining_photos") {
+		if len(parts) >= 2 && parts[0] != "avatars" && parts[0] != "dining_photos" && (parts[1] == "config.json" || parts[1] == memoryArchiveFileName || parts[1] == memoryLearnedFileName || parts[1] == contactNotesFileName || parts[1] == learningProposalsFileName || parts[1] == followUpStateFileName || parts[1] == "avatars" || parts[1] == "dining_photos") {
 			clean = strings.Join(parts[1:], "/")
 		}
 
@@ -269,6 +269,13 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 
 		if clean == learningProposalsFileName {
 			if err := atomicWritePrivateFile(filepath.Join(appDir, learningProposalsFileName), data); err == nil {
+				restoredExtra = true
+			}
+			continue
+		}
+
+		if clean == followUpStateFileName {
+			if err := atomicWritePrivateFile(FollowUpStatePath(appDir), data); err == nil {
 				restoredExtra = true
 			}
 			continue

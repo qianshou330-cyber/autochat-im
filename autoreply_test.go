@@ -2343,6 +2343,250 @@ document.getElementById('app').__vue__ = {
 	}
 }
 
+func TestV160ProactiveFollowUpRadarLedgerAndPacing(t *testing.T) {
+	// 1. Active window & normalization checks
+	if got := normalizeFollowUpWindow("9:30～21:30"); got != "09:30-21:30" {
+		t.Fatalf("expected normalized 09:30-21:30, got %q", got)
+	}
+	if got := normalizeFollowUpWindow("bad-window"); got != "09:30-21:30" {
+		t.Fatalf("expected fallback 09:30-21:30, got %q", got)
+	}
+	loc := chinaLocation()
+	if isWithinActiveWindow("09:30-21:30", time.Date(2026, 12, 2, 3, 0, 0, 0, loc)) {
+		t.Fatal("03:00 should be blocked by 09:30-21:30 window")
+	}
+	if isWithinActiveWindow("09:30-21:30", time.Date(2026, 12, 2, 22, 0, 0, 0, loc)) {
+		t.Fatal("22:00 should be blocked by 09:30-21:30 window")
+	}
+	if !isWithinActiveWindow("09:30-21:30", time.Date(2026, 12, 2, 14, 30, 0, 0, loc)) {
+		t.Fatal("14:30 should be allowed by 09:30-21:30 window")
+	}
+
+	// 2. Candidate filtering, anti-harassment ledger, cooldown, consecutive cap & customer reply reset
+	appDir := t.TempDir()
+	store := NewFollowUpStore(appDir)
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, loc)
+
+	// Mark chat_cooldown as sent 2 days ago (within 5d cooldown)
+	store.RecordFollowUpSent("chat_cooldown", "VIP-冷却客户", now.Add(-48*time.Hour))
+	// Mark chat_stopped as sent 2 times (6d and 12d ago -> outside cooldown, but consecutive_unanswered==2 -> auto-stopped!)
+	store.RecordFollowUpSent("chat_stopped", "VIP-停追客户", now.Add(-12*24*time.Hour))
+	store.RecordFollowUpSent("chat_stopped", "VIP-停追客户", now.Add(-6*24*time.Hour))
+	// Mark chat_dnd as permanent DND
+	store.SetDoNotDisturb("chat_dnd", "VIP-免打扰客户", true)
+
+	archive := "## 客户档案\n### 林梅（年长退休姐姐）\n沟通偏好：温和有礼，爱聊养生。\n"
+	cfg := DefaultConfig()
+	cfg.AIReplyKeywords = "VIP"
+	cfg.AIReplyFollowUpSilenceDays = 3
+	cfg.AIReplyFollowUpCooldownDays = 5
+	cfg.AIReplyFollowUpMaxConsecutive = 2
+	cfg.Normalize()
+
+	scanRes := chatListScanResult{
+		CurrUID: "self_uid",
+		Items: []UnreadChatItem{
+			// Eligible #1: customer spoke last 4.5d ago + matches VIP archive -> Top-1
+			{ID: "chat_vip", Name: "VIP-林梅姐", ChatMode: 1, NotReadCount: 0, LastMsgID: "m1", LastMsgUID: "u_vip", MsgResume: "下周复查完再跟你说", SendTime: now.Add(-108 * time.Hour).Format("2006-01-02 15:04:05")},
+			// Eligible #2: self spoke last 3.5d ago, peer read (toreadflag=1)
+			{ID: "chat_read", Name: "VIP-陈先生", ChatMode: 1, NotReadCount: 0, LastMsgID: "m2", LastMsgUID: "self_uid", MsgResume: "好勒有空再聊", SendTime: now.Add(-84 * time.Hour).Format("2006-01-02 15:04:05"), ToReadFlag: 1},
+			// Skip: only silent 1.2d (< 3d)
+			{ID: "chat_fresh", Name: "VIP-刚聊完", ChatMode: 1, NotReadCount: 0, LastMsgID: "m3", LastMsgUID: "u_fresh", MsgResume: "好的", SendTime: now.Add(-28 * time.Hour).Format("2006-01-02 15:04:05")},
+			// Skip: has active red dot (NotReadCount > 0)
+			{ID: "chat_reddot", Name: "VIP-有红点", ChatMode: 1, NotReadCount: 2, LastMsgID: "m4", LastMsgUID: "u_rd", MsgResume: "在吗", SendTime: now.Add(-96 * time.Hour).Format("2006-01-02 15:04:05")},
+			// Skip: inside 5d cooldown
+			{ID: "chat_cooldown", Name: "VIP-冷却客户", ChatMode: 1, NotReadCount: 0, LastMsgID: "m5", LastMsgUID: "self_uid", MsgResume: "嗯", SendTime: now.Add(-96 * time.Hour).Format("2006-01-02 15:04:05")},
+			// Skip: consecutive unanswered == 2
+			{ID: "chat_stopped", Name: "VIP-停追客户", ChatMode: 1, NotReadCount: 0, LastMsgID: "m6", LastMsgUID: "self_uid", MsgResume: "嗯", SendTime: now.Add(-144 * time.Hour).Format("2006-01-02 15:04:05")},
+			// Skip: permanent DND
+			{ID: "chat_dnd", Name: "VIP-免打扰客户", ChatMode: 1, NotReadCount: 0, LastMsgID: "m7", LastMsgUID: "u_dnd", MsgResume: "好", SendTime: now.Add(-120 * time.Hour).Format("2006-01-02 15:04:05")},
+			// Skip: already has active draft in queue
+			{ID: "chat_active_draft", Name: "VIP-已有草稿", ChatMode: 1, NotReadCount: 0, LastMsgID: "m8", LastMsgUID: "u_ad", MsgResume: "好", SendTime: now.Add(-120 * time.Hour).Format("2006-01-02 15:04:05")},
+		},
+	}
+
+	cands := BuildFollowUpCandidates(scanRes, cfg, store, archive, map[string]bool{"chat_active_draft": true}, now)
+	if len(cands) != 2 {
+		t.Fatalf("expected exactly 2 eligible follow-up candidates, got %d: %+v", len(cands), cands)
+	}
+	if cands[0].ChatID != "chat_vip" || !cands[0].ArchiveMatched || cands[0].LastSpeaker != "customer" {
+		t.Fatalf("expected chat_vip ranked #1 with archive match, got %+v", cands[0])
+	}
+	if cands[1].ChatID != "chat_read" || cands[1].PeerReadFlag != 1 {
+		t.Fatalf("expected chat_read ranked #2 with PeerReadFlag=1, got %+v", cands[1])
+	}
+
+	// Verify customer reply resets consecutive unanswered counter back to 0!
+	if !store.RecordCustomerActivity("chat_stopped", "VIP-停追客户", "m_new_reply") {
+		t.Fatal("expected RecordCustomerActivity to reset stopped contact")
+	}
+	stAfter, _ := store.GetContact("chat_stopped")
+	if stAfter.ConsecutiveUnanswered != 0 {
+		t.Fatalf("expected ConsecutiveUnanswered=0 after customer reply, got %d", stAfter.ConsecutiveUnanswered)
+	}
+	candsAfterReset := BuildFollowUpCandidates(scanRes, cfg, store, archive, map[string]bool{"chat_active_draft": true}, now)
+	if len(candsAfterReset) != 3 {
+		t.Fatalf("expected 3 eligible candidates after chat_stopped replied & reset, got %d", len(candsAfterReset))
+	}
+
+	// Verify daily counter rolls over cleanly on next day
+	todayCnt := store.DailySentCount(now)
+	store.RecordFollowUpSent("chat_vip", "VIP-林梅姐", now)
+	if store.DailySentCount(now) != todayCnt+1 {
+		t.Fatalf("expected daily count increment to %d, got %d", todayCnt+1, store.DailySentCount(now))
+	}
+	if store.DailySentCount(now.Add(24*time.Hour)) != 0 {
+		t.Fatalf("expected daily count rollover to 0 on next day, got %d", store.DailySentCount(now.Add(24*time.Hour)))
+	}
+
+	// Verify ExportSyncZip + ImportSyncData round-trip preserves autoreply_followup_state.json
+	var zipBuf bytes.Buffer
+	if err := ExportSyncZip(&zipBuf, appDir, cfg); err != nil {
+		t.Fatalf("ExportSyncZip failed: %v", err)
+	}
+	restoredDir := t.TempDir()
+	if _, _, err := ImportSyncData(restoredDir, zipBuf.Bytes(), DefaultConfig()); err != nil {
+		t.Fatalf("ImportSyncData failed: %v", err)
+	}
+	restoredStore := NewFollowUpStore(restoredDir)
+	if dndSt, ok := restoredStore.GetContact("chat_dnd"); !ok || !dndSt.DoNotDisturb {
+		t.Fatalf("expected DND contact preserved after sync zip round-trip, got ok=%v st=%+v", ok, dndSt)
+	}
+
+	// 3. Follow-Up Prompt & Quality Sentinel checks
+	fuReq := AIReplyRequest{
+		ContactName:        "VIP-林梅姐",
+		Messages:           []ChatMessageContext{{Role: "customer", Text: "下周复查完再跟你说"}},
+		MemoryArchive:      archive,
+		IsFollowUp:         true,
+		FollowUpSilentDays: 4.5,
+		FollowUpHook:       "顺口关心复查进展",
+		SplitSegments:      true,
+	}
+	_, usrPrompt, _, ret := buildReplyPromptsDetailed(fuReq)
+	if !strings.Contains(usrPrompt, "主动回访静默客户") || !strings.Contains(usrPrompt, "顺口关心复查进展") {
+		t.Fatalf("expected proactive follow-up prompt directives & hook, got: %s", usrPrompt)
+	}
+	policy := inferCustomerAddressingPolicy(fuReq.ContactName, ret, fuReq.Messages)
+	badFU := AIReplyResult{ShouldReply: true, Segments: []string{"好久不见最近怎么样，赶紧充值吧！"}}
+	if issues, hit := detectReplyQualityIssues(badFU, fuReq, ret, policy); !hit || len(issues) == 0 {
+		t.Fatal("expected quality sentinel to catch spam opener & pushy recharge in follow-up")
+	}
+	goodFU := AIReplyResult{ShouldReply: true, Segments: []string{"林姐，上次说去复查，这几天都顺利吧？"}}
+	if issues, hit := detectReplyQualityIssues(goodFU, fuReq, ret, policy); hit {
+		t.Fatalf("expected crisp warm follow-up to pass quality sentinel, got issues: %v", issues)
+	}
+
+	// 4. Real headless Chrome E2E: scanChatListFromBrowser(sendtime/toreadflag) -> GenerateFollowUpDrafts -> ConfirmSendDraft -> ledger persisted
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"should_reply\":true,\"needs_human\":false,\"matched_profile\":\"林梅\",\"intent_summary\":\"关心复查近况\",\"segments\":[\"林姐，上次说去复查，这几天都挺顺利吧？\"],\"reason\":\"自然接上次话茬轻关怀\"}"}}]}`))
+	}))
+	defer llmSrv.Close()
+
+	silentTS := followUpNow().Add(-96 * time.Hour).Format("2006-01-02 15:04:05")
+	imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body>
+<div id="app"></div>
+<div id="tioim-chat-list">
+  <div class="chat-col" data-chat-id="c_fu_1" data-chatmode="1" data-sendtime="%s" data-toreadflag="1">
+    <span class="chat-name">VIP-林梅姐</span>
+    <span class="chat-last-msg">下周复查完再跟你说</span>
+  </div>
+</div>
+<div id="msgcontainer">
+  <li class="msg-col msg-left-col" data-mid="m100">下周复查完再跟你说</li>
+</div>
+<div id="chat-editor" contenteditable="true" style="width:200px;height:40px;border:1px solid #ccc;"></div>
+<div class="chat-send-bot"><button class="primarybtn" id="sendBtn" onclick="window.__sentMsgs.push(document.getElementById('chat-editor').innerText.trim()); document.getElementById('chat-editor').innerText='';">发送</button></div>
+<script>
+window.__sentMsgs = [];
+const wsState = {
+  chatOn: '',
+  chatList: [{
+    id: 'c_fu_1', name: 'VIP-林梅姐', chatmode: 1, notreadcount: 0,
+    lastmsgid: 'm100', lastmsguid: 'u_cust', msgresume: '下周复查完再跟你说',
+    sendtime: %q, toreadflag: 1
+  }],
+  MessageList: [{
+    mid: 'm100', uid: 'u_cust', type: 2, ct: 1, c: '下周复查完再跟你说', t: %q
+  }]
+};
+document.querySelector('#app').__vue__ = {
+  $store: { state: { User: { currUid: 'self_uid' }, Ws: wsState } },
+  $children: [{
+    chatList: wsState.chatList,
+    chatColClick(item) { wsState.chatOn = item.id; }
+  }]
+};
+</script></body></html>`, silentTS, silentTS, silentTS)
+	}))
+	defer imSrv.Close()
+
+	e2eDir := t.TempDir()
+	e2eBot := NewBot(e2eDir, false)
+	defer e2eBot.CloseBrowser()
+
+	e2eCfg := DefaultConfig()
+	e2eCfg.URL = imSrv.URL
+	e2eCfg.AIReplyKeywords = "VIP"
+	e2eCfg.AIReplyExitChatAfterReply = false
+	e2eCfg.AIReplyPrimaryProto = "openai"
+	e2eCfg.AIReplyPrimaryURL = llmSrv.URL
+	e2eCfg.AIReplyPrimaryModel = "mock-fu-model"
+	e2eCfg.AIReplyPrimaryKey = "sk-test-fu"
+	e2eCfg.Normalize()
+
+	browserCtx, _, err := e2eBot.ensureBrowser(e2eCfg, false)
+	if err != nil {
+		t.Skipf("skipping live Chrome follow-up E2E (Chrome unavailable): %v", err)
+	}
+	navCtx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+	defer cancel()
+	if _, err := chromedp.Run(navCtx, chromedp.Navigate(imSrv.URL)); err != nil {
+		t.Fatalf("navigate failed: %v", err)
+	}
+	if _, err := chromedp.Run(navCtx, chromedp.WaitReady("#tioim-chat-list")); err != nil {
+		t.Fatalf("wait chat list failed: %v", err)
+	}
+
+	fuSnap, err := e2eBot.AutoReply.ScanFollowUpCandidates(context.Background(), e2eCfg)
+	if err != nil {
+		t.Fatalf("ScanFollowUpCandidates failed: %v", err)
+	}
+	if len(fuSnap.Candidates) != 1 || fuSnap.Candidates[0].ChatID != "c_fu_1" || fuSnap.Candidates[0].PeerReadFlag != 1 {
+		t.Fatalf("expected 1 silent candidate c_fu_1 with PeerReadFlag=1, got %+v", fuSnap.Candidates)
+	}
+
+	drafts, _, err := e2eBot.AutoReply.GenerateFollowUpDrafts(context.Background(), e2eCfg, []string{"c_fu_1"}, "")
+	if err != nil || len(drafts) != 1 {
+		t.Fatalf("GenerateFollowUpDrafts failed: err=%v drafts=%+v", err, drafts)
+	}
+	if !drafts[0].IsFollowUp || drafts[0].Status != "needs_review" || len(drafts[0].Segments) == 0 {
+		t.Fatalf("unexpected follow-up draft: %+v", drafts[0])
+	}
+
+	sentItem, err := e2eBot.AutoReply.ConfirmSendDraft(context.Background(), e2eCfg, drafts[0].ID, "")
+	if err != nil || sentItem.Status != "sent" {
+		t.Fatalf("ConfirmSendDraft failed: err=%v item=%+v", err, sentItem)
+	}
+	// Verify message actually sent in browser & ledger persisted on disk!
+	chkCtx, chkCancel := context.WithTimeout(browserCtx, 5*time.Second)
+	sentInDOM, _ := chromedp.Run(chkCtx, chromedp.Evaluate[[]string](`window.__sentMsgs`))
+	chkCancel()
+	if len(sentInDOM) != 1 || !strings.Contains(sentInDOM[0], "林姐") {
+		t.Fatalf("expected follow-up message sent into IM DOM, got %+v", sentInDOM)
+	}
+	persistedStore := NewFollowUpStore(e2eDir)
+	stSaved, ok := persistedStore.GetContact("c_fu_1")
+	if !ok || stSaved.ConsecutiveUnanswered != 1 || persistedStore.DailySentCount(followUpNow()) != 1 {
+		t.Fatalf("expected persisted follow-up state (unanswered=1, daily=1), got ok=%v st=%+v daily=%d",
+			ok, stSaved, persistedStore.DailySentCount(followUpNow()))
+	}
+}
+
+
 
 
 
