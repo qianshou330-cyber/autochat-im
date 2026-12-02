@@ -125,12 +125,20 @@ type LLMChannelConfig struct {
 
 // ChatMessageContext represents one recent message scraped from Tio-IM.
 type ChatMessageContext struct {
-	Mid         string `json:"mid"`
-	Role        string `json:"role"`         // "customer", "self", "system"
-	Sender      string `json:"sender"`
-	ContentType int    `json:"content_type"` // 1=text, 4=voice, 5=video, 6=image, 8=mixed, 9=file, 12=redpacket
-	Text        string `json:"text"`
-	Time        string `json:"time"`
+	Mid         string   `json:"mid"`
+	Role        string   `json:"role"`         // "customer", "self", "system"
+	Sender      string   `json:"sender"`
+	ContentType int      `json:"content_type"` // 1=text, 4=voice, 5=video, 6=image, 8=mixed, 9=file, 12=redpacket
+	Text        string   `json:"text"`
+	ImageURLs   []string `json:"image_urls,omitempty"`
+	Time        string   `json:"time"`
+}
+
+// AIImageAttachment carries one base64-encoded chat image/screenshot for multimodal LLM vision in draft mode.
+type AIImageAttachment struct {
+	MimeType   string `json:"mime_type"`
+	DataBase64 string `json:"data_base64"`
+	SourceURL  string `json:"source_url,omitempty"`
 }
 
 // AIReplyRequest carries all context needed to draft a contextual customer reply.
@@ -138,8 +146,10 @@ type AIReplyRequest struct {
 	ContactName    string
 	MatchedKeyword string
 	Messages       []ChatMessageContext
+	Images         []AIImageAttachment
 	ContactNotes   []ContactNoteEntry
 	MemoryArchive  string
+	QuickQAs       []QuickQAItem
 	HardRedlines   string
 	ExtraPrompt    string
 	RegenerateHint string
@@ -209,7 +219,7 @@ func geminiCascadeModels(primaryModel string) []string {
 	return out
 }
 
-func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool) (string, error) {
+func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool, images []AIImageAttachment) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
@@ -224,11 +234,30 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 		genCfg["responseMimeType"] = "application/json"
 	}
 
+	userParts := make([]map[string]any, 0, 1+len(images))
+	userParts = append(userParts, map[string]any{"text": userPrompt})
+	for _, img := range images {
+		b64 := strings.TrimSpace(img.DataBase64)
+		if b64 == "" {
+			continue
+		}
+		mime := strings.TrimSpace(img.MimeType)
+		if mime == "" {
+			mime = "image/jpeg"
+		}
+		userParts = append(userParts, map[string]any{
+			"inline_data": map[string]string{
+				"mime_type": mime,
+				"data":      b64,
+			},
+		})
+	}
+
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{
 				"role":  "user",
-				"parts": []map[string]string{{"text": userPrompt}},
+				"parts": userParts,
 			},
 		},
 		"generationConfig": genCfg,
@@ -244,7 +273,11 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 		return "", err
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	timeout := 35 * time.Second
+	if len(images) > 0 {
+		timeout = 45 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
@@ -253,7 +286,7 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 35 * time.Second}
+	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("Gemini 请求异常 (%s): %w", model, err)
@@ -293,7 +326,7 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 	return out, nil
 }
 
-func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool) (string, error) {
+func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool, images []AIImageAttachment) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return "", errors.New("未填写 API Base URL")
@@ -303,11 +336,33 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 		endpoint += "/chat/completions"
 	}
 
-	msgs := make([]map[string]string, 0, 2)
+	msgs := make([]map[string]any, 0, 2)
 	if strings.TrimSpace(systemPrompt) != "" {
-		msgs = append(msgs, map[string]string{"role": "system", "content": systemPrompt})
+		msgs = append(msgs, map[string]any{"role": "system", "content": systemPrompt})
 	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": userPrompt})
+	if len(images) == 0 {
+		msgs = append(msgs, map[string]any{"role": "user", "content": userPrompt})
+	} else {
+		contentParts := make([]map[string]any, 0, 1+len(images))
+		contentParts = append(contentParts, map[string]any{"type": "text", "text": userPrompt})
+		for _, img := range images {
+			b64 := strings.TrimSpace(img.DataBase64)
+			if b64 == "" {
+				continue
+			}
+			mime := strings.TrimSpace(img.MimeType)
+			if mime == "" {
+				mime = "image/jpeg"
+			}
+			contentParts = append(contentParts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]string{
+					"url": "data:" + mime + ";base64," + b64,
+				},
+			})
+		}
+		msgs = append(msgs, map[string]any{"role": "user", "content": contentParts})
+	}
 
 	payload := map[string]any{
 		"model":       strings.TrimSpace(model),
@@ -324,7 +379,11 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 		return "", err
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	timeout := 40 * time.Second
+	if len(images) > 0 {
+		timeout = 50 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
@@ -336,7 +395,7 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
 	}
 
-	client := &http.Client{Timeout: 40 * time.Second}
+	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("接口请求异常 (%s): %w", model, err)
@@ -367,7 +426,7 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 }
 
-func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, userPrompt string, forceJSON bool) (string, string, error) {
+func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, userPrompt string, forceJSON bool, images ...AIImageAttachment) (string, string, error) {
 	if strings.TrimSpace(ch.APIKey) == "" {
 		return "", ch.Model, errors.New("尚未填写 API Key")
 	}
@@ -379,17 +438,27 @@ func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, us
 		models := geminiCascadeModels(ch.Model)
 		var lastErr error
 		for i, m := range models {
-			txt, err := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON)
+			txt, err := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, images)
 			if err == nil {
 				return txt, m, nil
 			}
-			// Graceful downgrade if an older Gemini proxy/model rejects responseMimeType with HTTP 400
+			// Graceful downgrade if an older Gemini proxy/model rejects responseMimeType or inline_data with HTTP 400
 			var httpErr *llmHTTPError
-			if forceJSON && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
+			if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
 				lowBody := strings.ToLower(httpErr.Body)
-				if strings.Contains(lowBody, "responsemimetype") || strings.Contains(lowBody, "response_mime_type") || strings.Contains(lowBody, "json mode") {
-					if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false); err2 == nil {
+				if forceJSON && (strings.Contains(lowBody, "responsemimetype") || strings.Contains(lowBody, "response_mime_type") || strings.Contains(lowBody, "json mode")) {
+					if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false, images); err2 == nil {
 						return txt2, m, nil
+					}
+				}
+				if len(images) > 0 && (strings.Contains(lowBody, "inline_data") || strings.Contains(lowBody, "image") || strings.Contains(lowBody, "multimodal") || strings.Contains(lowBody, "unsupported")) {
+					if txt2, err2 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, nil); err2 == nil {
+						return txt2, m, nil
+					}
+					if forceJSON {
+						if txt3, err3 := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, false, nil); err3 == nil {
+							return txt3, m, nil
+						}
 					}
 				}
 			}
@@ -404,14 +473,24 @@ func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, us
 		}
 		return "", ch.Model, lastErr
 	}
-	txt, err := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON)
+	txt, err := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, images)
 	if err != nil {
-		// Graceful downgrade if a 3rd-party OpenAI-compatible proxy/model rejects response_format=json_object with HTTP 400
+		// Graceful downgrade if a 3rd-party OpenAI-compatible proxy/model rejects image_url or response_format with HTTP 400
 		var httpErr *llmHTTPError
-		if forceJSON && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
 			lowBody := strings.ToLower(httpErr.Body)
-			if strings.Contains(lowBody, "response_format") || strings.Contains(lowBody, "json_object") || strings.Contains(lowBody, "json mode") || strings.Contains(lowBody, "unsupported") {
-				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, false); err2 == nil {
+			if len(images) > 0 && (strings.Contains(lowBody, "image") || strings.Contains(lowBody, "vision") || strings.Contains(lowBody, "multimodal") || strings.Contains(lowBody, "content") || strings.Contains(lowBody, "array") || strings.Contains(lowBody, "unsupported")) {
+				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, nil); err2 == nil {
+					return txt2, ch.Model, nil
+				}
+				if forceJSON {
+					if txt3, err3 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, false, nil); err3 == nil {
+						return txt3, ch.Model, nil
+					}
+				}
+			}
+			if forceJSON && (strings.Contains(lowBody, "response_format") || strings.Contains(lowBody, "json_object") || strings.Contains(lowBody, "json mode") || strings.Contains(lowBody, "unsupported")) {
+				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, false, images); err2 == nil {
 					return txt2, ch.Model, nil
 				}
 			}
@@ -724,17 +803,21 @@ func buildReplyPromptsWithRetrieval(req AIReplyRequest) (string, string, []strin
 }
 
 func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []RetrievedMemoryChunk) {
-	retrieved := RetrieveRelevantMemoryChunks(req.MemoryArchive, req.ContactName, req.Messages, 6)
+	effectiveArchive := req.MemoryArchive
+	if len(req.QuickQAs) > 0 && !strings.Contains(effectiveArchive, "【快捷标准 Q&A") {
+		effectiveArchive = MergeMemoryWithQuickQAs(effectiveArchive, req.QuickQAs)
+	}
+	retrieved := RetrieveRelevantMemoryChunks(effectiveArchive, req.ContactName, req.Messages, 6)
 	matchedLabels := RetrievedChunkLabels(retrieved)
 	primaryQ, carriedFromEarlier := ExtractPrimaryCustomerQuestion(req.Messages)
 	addrPolicy := inferCustomerAddressingPolicy(req.ContactName, retrieved, req.Messages)
 	hardRedlineItems := parseHardRedlineItems(req.HardRedlines)
-	noUnpaidGroupActive := hasNoUnpaidGroupEntryRule(req.HardRedlines, req.ExtraPrompt, req.MemoryArchive)
-	baseLockupActive := hasBasePositionLockupRule(req.HardRedlines, req.ExtraPrompt, req.MemoryArchive)
+	noUnpaidGroupActive := hasNoUnpaidGroupEntryRule(req.HardRedlines, req.ExtraPrompt, effectiveArchive)
+	baseLockupActive := hasBasePositionLockupRule(req.HardRedlines, req.ExtraPrompt, effectiveArchive)
 
 	var sys strings.Builder
 	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🚫 硬性业务红线】和【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
-	if mem := BuildEffectiveMemoryPrompt(req.MemoryArchive, req.ContactName, 48000); mem != "" {
+	if mem := BuildEffectiveMemoryPrompt(effectiveArchive, req.ContactName, 48000); mem != "" {
 		sys.WriteString("========== 【前置记忆与话术标准档案】 ==========\n")
 		sys.WriteString(mem)
 		sys.WriteString("\n========== 【档案结束】 ==========\n\n")
@@ -768,9 +851,10 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	sys.WriteString("- ✅ 满分（简单要链接极简直给）：[\"https://example.com\",\"直接发朋友看就行，不懂随时问我\"]\n")
 	sys.WriteString("- ❌ 错误（复杂问题拖延画饼+戏精腔）：“看到你笑眯眯的，今天先把身子骨养好，等明天精神了，我直接把拓展和发圈的实招教你，保准你上手顺溜。”\n")
 	sys.WriteString("- ✅ 满分（复杂问题简洁直给动作+报销+时段）：[\"做市场起步就三步：先约信得过的朋友吃饭喝茶聊，提前报备聚餐费能报销；跑周边市场开车去，路费也能按规报销。\",\"线上每天固定四个时段滚动发圈，发新删旧保持朋友圈真实，朋友看得见成果自然会问。\",\"先想想最近方便约哪位朋友，定好了提前跟我说，我帮着一起聊。\"]\n")
-	sys.WriteString("7. 跨客户事实严格隔离 + 现实地址/承诺零编造 + 未知/私人请求【严禁盲回】：\n")
+	sys.WriteString("7. 跨客户事实严格隔离 + 现实地址/承诺零编造 + 通用答疑 vs 人工核实精准分流：\n")
 	sys.WriteString("   - 档案中其他客户（不同姓名/对象条目）的城市、工作室名称、职业与家庭经历【仅属于那位对应客户】，严禁安到当前客户或我方本人头上（绝不能把其他伙伴的本地工作室说成“我方自己的工作室”或邀请对方“来某地工作室找我”）；涉及我方当前所在地严格以配置/档案明确写明的我方本人事实为准，未写明严禁编造！\n")
-	sys.WriteString("   - 如果客户索要本人照片/自拍、视频语音通话、私人微信/手机号、线下见面地址，或询问个人账目/提现到账查询、申请加仓/特批/报销审批、本人明确要求办理退本/退出结算、档案未覆盖细节，严禁编造或硬拐业务，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
+	sys.WriteString("   - 【优先直答 · 常见操作报错与规则答疑】：如果客户遇到常见操作报错或规则疑问（包括附带截图中显示的常见提示，如跟单期间提现提示资金不足/可提现金额不足、结算时间点等），且【快捷标准 Q&A】或【命中档案原条】已给出明确原因与标准答复，必须按原条简短直给解答（should_reply=true, needs_human=false），绝不要误转人工！\n")
+	sys.WriteString("   - 【严格留空转人工】：如果客户索要本人照片/自拍、视频语音通话、私人微信/手机号、线下见面地址，或要求核查后台个人专属账单明细/单笔提现未到账异常排查、申请加仓/特批/报销审批、本人明确要求办理退本/退出结算、图片属于需后台核验的转账凭证或档案未覆盖细节，严禁编造或硬拐业务，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
 	sys.WriteString("8. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔或括号舞台说明。\n")
 	sys.WriteString("9. 必须严格输出一个合法 JSON 对象（不要加多余解释），字段格式如下：\n")
 	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简真人短气泡","第二条简洁直给重点"],"reason":"简短说明依据"}`)
@@ -823,6 +907,36 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 简单问答极简直给，复杂方法当场讲清实操不画饼）】 ==========\n")
 		usr.WriteString(formatted)
 		usr.WriteString("\n========== 【精准命中原条结束（严禁违背硬性业务红线，严禁编造档案外地址/承诺，严禁尬演方言废话，严禁拖延画饼）】 ==========\n")
+	}
+	if len(req.Images) > 0 {
+		usr.WriteString(fmt.Sprintf("\n【🖼️ 本次附带客户发来的 %d 张聊天截图/图片（草稿模式多模态识图）】：\n", len(req.Images)))
+		usr.WriteString("请仔细识别图片中的页面标题、报错弹窗提示、操作时间、余额/金额说明等关键信息，优先对照【快捷标准 Q&A】、【硬性业务红线】与【精准命中原条】直接简短解答；若图片属于私人转账核验/个人账单查账/无法确认的凭证，或你无法确定原因，则输出 should_reply=false、needs_human=true 并留空 segments 交人工处理。\n")
+		// Even on image-only messages (zero text tokens), surface up to 6 Quick Q&As directly so multimodal vision can match screenshot errors reliably!
+		alreadyHasQA := make(map[string]struct{}, len(retrieved))
+		for _, r := range retrieved {
+			if r.Chunk.Kind == "quick_qa" {
+				alreadyHasQA[r.Chunk.Title] = struct{}{}
+			}
+		}
+		var extraQAs []MemoryChunk
+		for _, ch := range SplitMemoryArchiveChunks(effectiveArchive) {
+			if ch.Kind != "quick_qa" {
+				continue
+			}
+			if _, ok := alreadyHasQA[ch.Title]; ok {
+				continue
+			}
+			extraQAs = append(extraQAs, ch)
+			if len(extraQAs) >= 6 {
+				break
+			}
+		}
+		if len(extraQAs) > 0 {
+			usr.WriteString("\n【📚 快捷标准 Q&A 对照参考（供结合截图报错内容精准匹配）】：\n")
+			for i, qaCh := range extraQAs {
+				usr.WriteString(fmt.Sprintf("(%d) %s\n%s\n", i+1, qaCh.Title, truncateRunes(qaCh.Content, 260)))
+			}
+		}
 	}
 	usr.WriteString("\n【近期私聊记录（按时间从旧到新）】：\n")
 	if len(req.Messages) == 0 {
@@ -878,7 +992,7 @@ func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryC
 	var topActionable *RetrievedMemoryChunk
 	for i := range retrieved {
 		k := retrieved[i].Chunk.Kind
-		if (k == "playbook" || k == "rule" || k == "learned") && retrieved[i].Score >= 15.0 {
+		if (k == "quick_qa" || k == "playbook" || k == "rule" || k == "learned") && retrieved[i].Score >= 15.0 {
 			topActionable = &retrieved[i]
 			break
 		}
@@ -1482,7 +1596,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 
 	invokeAndGuard := func(ch LLMChannelConfig, channelName string) (AIReplyResult, error) {
 		t0 := time.Now()
-		raw, usedModel, err := invokeLLMChannel(ctx, ch, sysPrompt, userPrompt, true)
+		raw, usedModel, err := invokeLLMChannel(ctx, ch, sysPrompt, userPrompt, true, req.Images...)
 		if err != nil {
 			return AIReplyResult{}, err
 		}
@@ -1491,7 +1605,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		// Layer 4: If JSON was unrecoverably corrupted (ParseError), retry once with strict JSON reminder.
 		if res.ParseError && ctx.Err() == nil {
 			retryJSONPrompt := userPrompt + "\n\n【🚨 格式修复重试】上一次输出因为 JSON 语法损坏或包含多余字符被系统安全拦截。请严格只输出一个合法 JSON 对象（不要加 markdown 代码块，不要在字符串引号外或结尾加任何多余数字/符号），确保 segments 里全是干净的自然中文私聊短句！"
-			if rawRetry, modelRetry, errRetry := invokeLLMChannel(ctx, ch, sysPrompt, retryJSONPrompt, true); errRetry == nil {
+			if rawRetry, modelRetry, errRetry := invokeLLMChannel(ctx, ch, sysPrompt, retryJSONPrompt, true, req.Images...); errRetry == nil {
 				res = ParseAIReplyOutput(rawRetry, req.SplitSegments)
 				if modelRetry != "" {
 					usedModel = modelRetry
@@ -1516,7 +1630,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 				strings.Join(res.Segments, " / "),
 				strings.Join(issues, "\n- "),
 			)
-			if raw2, model2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt, true); err2 == nil {
+			if raw2, model2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt, true, req.Images...); err2 == nil {
 				res2 := ParseAIReplyOutput(raw2, req.SplitSegments)
 				if !res2.ParseError && res2.ShouldReply && !res2.NeedsHuman && len(res2.Segments) > 0 {
 					res = res2

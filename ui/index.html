@@ -2115,7 +2115,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.5.8</span>
+      <span id="headerVersion" class="version-tag">v1.5.9</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2143,7 +2143,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.5.8</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.5.9</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2834,7 +2834,7 @@
                 </label>
                 <label class="check-item">
                   <input type="checkbox" id="ai_reply_alert_on_media" checked />
-                  <span>客户发图片/图文/语音/视频/文件/红包时标黄人工接管</span>
+                  <span>非文本防误发守卫（草稿模式支持多模态识图预生成草稿；全自动模式遇图片仍严格标黄）</span>
                 </label>
                 <label class="check-item">
                   <input type="checkbox" id="ai_reply_auto_open_in_draft" checked />
@@ -2857,6 +2857,25 @@
                 </div>
                 <textarea id="ai_reply_hard_redlines" rows="4" oninput="updateAIRedlineCount()" style="min-height:84px;font-size:12px;line-height:1.5;background:rgba(255,255,255,0.85);" placeholder="每行写一条绝对不能说错的规矩或事实，自动保存并同步云端，例如：&#10;1. 没充值不能进群，必须完成充值成为正式成员后才能进群&#10;2. 平时保留底仓有锁仓（严禁说“不搞锁仓”），想退随时可申请退出、推荐人奖励收回&#10;3. 严禁再说“某过期日期或旧活动词”"></textarea>
                 <div style="font-size:11px;color:#64748b;margin-top:3px;">自动置顶注入对话并启用毫秒级违禁质检拦错，无需更新软件，加一行保存立即生效。</div>
+              </div>
+
+              <div class="field" style="margin-top:4px;padding:8px 10px;border-radius:10px;background:rgba(8,145,178,0.05);border:1px solid rgba(8,145,178,0.22);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
+                  <label class="field-label" for="aiQuickQAQuestion" style="margin:0;color:#0e7490;font-weight:700;">📚 快捷标准 Q&amp;A（提问 + 回答 · 1 秒入库 · 云端同步）</label>
+                  <span id="aiQuickQACount" class="mini-badge" style="background:rgba(8,145,178,0.12);color:#0e7490;border-color:rgba(8,145,178,0.28);">0 条</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;">
+                  <input type="text" id="aiQuickQAQuestion" style="font-size:12px;background:var(--surface);" placeholder="客户常见提问，例如：留了余额/资金但提现显示资金不足怎么回事？" />
+                  <textarea id="aiQuickQAAnswer" rows="2" style="min-height:54px;font-size:12px;line-height:1.45;background:var(--surface);" placeholder="标准回答（原话录入，命中后 1.65× 最高权重对齐直答；支持与草稿模式识图联动）"></textarea>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span style="font-size:11px;color:var(--muted);">录入即刻写入私有配置并自动热生效，不会被只读云文档覆盖。</span>
+                    <div style="display:flex;gap:5px;flex-shrink:0;">
+                      <button type="button" id="btnAICancelQuickQA" class="btn btn-outline btn-xs hidden" onclick="cancelEditAIQuickQA()">取消</button>
+                      <button type="button" id="btnAISaveQuickQA" class="btn btn-primary btn-xs" onclick="saveAIQuickQAItem()">＋ 添加并保存</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="aiQuickQAList" style="display:flex;flex-direction:column;gap:5px;margin-top:6px;max-height:190px;overflow-y:auto;"></div>
               </div>
 
               <details class="source-cfg" style="margin-top:2px;">
@@ -3387,7 +3406,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.5.8</div>
+            <div id="modalCurVer" class="ver-pill">v1.5.9</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3467,7 +3486,7 @@ function doPost(e) {
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.5.8';
+    let currentVersion = '1.5.9';
     let latestUpdateInfo = null;
     let lastAutoPromptedVersion = '';
     let isUpdating = false;
@@ -3488,7 +3507,7 @@ function doPost(e) {
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
-    // Standalone AI Red-Dot Customer Service state (v1.5.8)
+    // Standalone AI Red-Dot Customer Service state (v1.5.9)
     let currentAIReplyMode = 'draft';
     let aiWatcherRunning = false;
     let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
@@ -3496,6 +3515,8 @@ function doPost(e) {
     let aiMemoryMetaCache = { has_content: false, char_count: 0 };
     let aiLearningCache = { enabled: true, interval_min: 60, pending_samples: 0, pending_approval: 0, proposals: [] };
     let aiPresetsCache = [];
+    let aiQuickQAs = [];
+    let editingQuickQAId = '';
     let currentAIDraftFilter = 'pending';
     const aiDraftEditBuffers = new Map();
     const aiProposalEditBuffers = new Map();
@@ -5467,6 +5488,12 @@ function doPost(e) {
         ai_reply_learn_enabled: chkVal('ai_reply_learn_enabled', true),
         ai_reply_learn_interval_min: numVal('ai_reply_learn_interval_min', 60, 15, 1440),
         ai_reply_hard_redlines: (document.getElementById('ai_reply_hard_redlines') ? document.getElementById('ai_reply_hard_redlines').value : ''),
+        ai_reply_quick_qas: Array.isArray(aiQuickQAs) ? aiQuickQAs.map(x => ({
+          id: String(x.id || ''),
+          question: String(x.question || ''),
+          answer: String(x.answer || ''),
+          updated_at: String(x.updated_at || '')
+        })) : [],
         ai_reply_extra_prompt: (document.getElementById('ai_reply_extra_prompt') ? document.getElementById('ai_reply_extra_prompt').value : ''),
         ai_reply_temperature: floatVal('ai_reply_temperature', 0.55, 0, 1.2),
         ai_reply_primary_preset: strVal('ai_reply_primary_preset', 'gemini_free'),
@@ -5565,6 +5592,12 @@ function doPost(e) {
         setChk('ai_reply_learn_enabled', cfg.ai_reply_learn_enabled !== false);
         setEl('ai_reply_learn_interval_min', cfg.ai_reply_learn_interval_min ?? 60);
         setEl('ai_reply_hard_redlines', cfg.ai_reply_hard_redlines || '');
+        aiQuickQAs = Array.isArray(cfg.ai_reply_quick_qas) ? cfg.ai_reply_quick_qas.map(x => ({
+          id: String(x.id || ''),
+          question: String(x.question || ''),
+          answer: String(x.answer || ''),
+          updated_at: String(x.updated_at || '')
+        })) : [];
         setEl('ai_reply_extra_prompt', cfg.ai_reply_extra_prompt || '');
         setEl('ai_reply_temperature', (typeof cfg.ai_reply_temperature === 'number') ? cfg.ai_reply_temperature : 0.55);
         setEl('ai_reply_primary_preset', cfg.ai_reply_primary_preset || 'gemini_free');
@@ -5581,6 +5614,7 @@ function doPost(e) {
         syncAIFallbackVisibility();
         updateAIPresetMetaDisplay('primary', cfg.ai_reply_primary_preset || 'gemini_free');
         updateAIRedlineCount();
+        renderAIQuickQAList();
         setTargetMode(cfg.target_mode || 'group_id');
         updateAccountCount();
         updateNickCount();
@@ -5600,6 +5634,128 @@ function doPost(e) {
       if (!el || !badge) return;
       const lines = (el.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       badge.textContent = lines.length + ' 条';
+    }
+
+    function renderAIQuickQAList() {
+      const listEl = document.getElementById('aiQuickQAList');
+      const badge = document.getElementById('aiQuickQACount');
+      const items = Array.isArray(aiQuickQAs) ? aiQuickQAs : [];
+      if (badge) badge.textContent = items.length + ' 条';
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      if (items.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:11px;color:var(--muted);padding:4px 2px;';
+        empty.textContent = '暂无快捷标准 Q&A，在上方输入提问和回答点「添加并保存」即可 1 秒入库生效。';
+        listEl.appendChild(empty);
+        return;
+      }
+      for (const qa of items) {
+        const card = document.createElement('div');
+        card.style.cssText = 'padding:6px 8px;border-radius:8px;background:var(--surface);border:1px solid var(--border);display:flex;flex-direction:column;gap:3px;';
+        if (editingQuickQAId && editingQuickQAId === qa.id) {
+          card.style.borderColor = '#0891b2';
+          card.style.boxShadow = '0 0 0 1px rgba(8,145,178,0.22)';
+        }
+        const topRow = document.createElement('div');
+        topRow.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:6px;';
+        const qDiv = document.createElement('div');
+        qDiv.style.cssText = 'font-size:12px;font-weight:700;color:var(--text);line-height:1.35;word-break:break-word;';
+        qDiv.textContent = '问：' + (qa.question || '');
+        const actDiv = document.createElement('div');
+        actDiv.style.cssText = 'display:flex;gap:4px;flex-shrink:0;';
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn btn-outline btn-xs';
+        editBtn.style.cssText = 'padding:1px 6px;font-size:11px;';
+        editBtn.textContent = '编辑';
+        editBtn.onclick = () => editAIQuickQAItem(qa.id);
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-outline btn-xs';
+        delBtn.style.cssText = 'padding:1px 6px;font-size:11px;color:#dc2626;';
+        delBtn.textContent = '删除';
+        delBtn.onclick = () => deleteAIQuickQAItem(qa.id);
+        actDiv.appendChild(editBtn);
+        actDiv.appendChild(delBtn);
+        topRow.appendChild(qDiv);
+        topRow.appendChild(actDiv);
+
+        const aDiv = document.createElement('div');
+        aDiv.style.cssText = 'font-size:11.5px;color:var(--text-secondary);line-height:1.4;white-space:pre-wrap;word-break:break-word;';
+        aDiv.textContent = '答：' + (qa.answer || '');
+
+        card.appendChild(topRow);
+        card.appendChild(aDiv);
+        listEl.appendChild(card);
+      }
+    }
+
+    function cancelEditAIQuickQA() {
+      editingQuickQAId = '';
+      const qEl = document.getElementById('aiQuickQAQuestion');
+      const aEl = document.getElementById('aiQuickQAAnswer');
+      const saveBtn = document.getElementById('btnAISaveQuickQA');
+      const cancelBtn = document.getElementById('btnAICancelQuickQA');
+      if (qEl) qEl.value = '';
+      if (aEl) aEl.value = '';
+      if (saveBtn) saveBtn.textContent = '＋ 添加并保存';
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      renderAIQuickQAList();
+    }
+
+    function editAIQuickQAItem(id) {
+      const found = (aiQuickQAs || []).find(x => x.id === id);
+      if (!found) return;
+      editingQuickQAId = id;
+      const qEl = document.getElementById('aiQuickQAQuestion');
+      const aEl = document.getElementById('aiQuickQAAnswer');
+      const saveBtn = document.getElementById('btnAISaveQuickQA');
+      const cancelBtn = document.getElementById('btnAICancelQuickQA');
+      if (qEl) { qEl.value = found.question || ''; qEl.focus(); }
+      if (aEl) aEl.value = found.answer || '';
+      if (saveBtn) saveBtn.textContent = '💾 保存修改';
+      if (cancelBtn) cancelBtn.classList.remove('hidden');
+      renderAIQuickQAList();
+    }
+
+    async function saveAIQuickQAItem() {
+      const qEl = document.getElementById('aiQuickQAQuestion');
+      const aEl = document.getElementById('aiQuickQAAnswer');
+      const q = (qEl ? qEl.value : '').trim();
+      const a = (aEl ? aEl.value : '').trim();
+      if (!q || !a) {
+        showToast('请同时填写「客户常见提问」和「标准回答」');
+        return;
+      }
+      const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      if (!Array.isArray(aiQuickQAs)) aiQuickQAs = [];
+      if (editingQuickQAId) {
+        const idx = aiQuickQAs.findIndex(x => x.id === editingQuickQAId);
+        if (idx >= 0) {
+          aiQuickQAs[idx] = { id: editingQuickQAId, question: q, answer: a, updated_at: nowStr };
+        } else {
+          aiQuickQAs.unshift({ id: 'qa_' + Date.now().toString(36), question: q, answer: a, updated_at: nowStr });
+        }
+      } else {
+        aiQuickQAs.unshift({ id: 'qa_' + Date.now().toString(36), question: q, answer: a, updated_at: nowStr });
+      }
+      const wasEdit = !!editingQuickQAId;
+      cancelEditAIQuickQA();
+      await saveConfig(true);
+      showToast(wasEdit ? '已更新快捷标准 Q&A 并热生效' : '已添加快捷标准 Q&A 并热生效');
+    }
+
+    async function deleteAIQuickQAItem(id) {
+      if (!Array.isArray(aiQuickQAs)) return;
+      aiQuickQAs = aiQuickQAs.filter(x => x.id !== id);
+      if (editingQuickQAId === id) {
+        cancelEditAIQuickQA();
+      } else {
+        renderAIQuickQAList();
+      }
+      await saveConfig(true);
+      showToast('已删除该条快捷标准 Q&A');
     }
 
     function applySyncedConfigSoft(cfg) {
@@ -5661,7 +5817,8 @@ function doPost(e) {
         'ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count',
         'start_account_index', 'avatarFolderInput', 'avatarFileInput',
         'diningFolderInput', 'diningFileInput', 'accountTxtInput', 'syncImportInput',
-        'aiMemoryFileInput', 'aiMemoryEditorText', 'aiMemTestQuery', 'aiMemTestContact'
+        'aiMemoryFileInput', 'aiMemoryEditorText', 'aiMemTestQuery', 'aiMemTestContact',
+        'aiQuickQAQuestion', 'aiQuickQAAnswer'
       ]);
       const handler = (e) => {
         if (isApplyingConfig) return;
@@ -6800,6 +6957,9 @@ function doPost(e) {
         if (item.matched_keyword) addTag('命中：' + item.matched_keyword, 'rose');
         if (item.unread_count > 0) addTag('未读 ' + item.unread_count, 'amber');
         if (item.matched_profile) addTag('档案：' + item.matched_profile, 'violet');
+        if (item.vision_analyzed) {
+          addTag('🖼️ 识图×' + (item.vision_image_count || 1), 'cyan');
+        }
         if (Array.isArray(item.matched_sections) && item.matched_sections.length > 0) {
           addTag('🎯 命中情景：' + item.matched_sections.slice(0, 2).join(' · ') + (item.matched_sections.length > 2 ? (' +' + (item.matched_sections.length - 2)) : ''), 'cyan');
         }
@@ -6808,7 +6968,14 @@ function doPost(e) {
         card.appendChild(tagsRow);
 
         // Risk / media / unknown-escalation alerts
-        if (item.media_alert) {
+        if (item.media_alert && item.vision_analyzed) {
+          const al = document.createElement('div');
+          al.className = 'ai-draft-reason';
+          al.style.color = '#0369a1';
+          al.style.fontWeight = '700';
+          al.textContent = '🖼️ 草稿模式已完成多模态识图（共 ' + (item.vision_image_count || 1) + ' 张）并预生成草稿：请结合左屏原图核对后再点击确认发送（全自动模式仍严格标黄防误发）。';
+          card.appendChild(al);
+        } else if (item.media_alert) {
           const al = document.createElement('div');
           al.className = 'ai-draft-reason';
           al.style.color = '#b45309';
@@ -7701,7 +7868,7 @@ function doPost(e) {
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.5.8';
+        currentVersion = data.version || '1.5.9';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;

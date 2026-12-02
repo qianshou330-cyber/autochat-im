@@ -1872,6 +1872,242 @@ func TestV158HardRedlinesConfigRetrievalAndPolicyContradictionSentinel(t *testin
 	}
 }
 
+func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
+	// 1) Config.Normalize cleans blank Quick Q&As, assigns deterministic unique IDs, and survives JSON round-trip
+	cfg := DefaultConfig()
+	cfg.AIReplyQuickQAs = []QuickQAItem{
+		{ID: "", Question: "  留了13000现在显示资金不足怎么回事  ", Answer: "增值单参与后资金已流入市场，需等20点10分跟单结算结束后再申请提现"},
+		{ID: "", Question: "  ", Answer: "空问题应被剔除"},
+		{ID: "dup_id", Question: "最低提现多少", Answer: "最低提现800元"},
+		{ID: "dup_id", Question: "提现手续费多少", Answer: "按页面提示规则扣除"},
+	}
+	cfg.Normalize()
+	if len(cfg.AIReplyQuickQAs) != 3 {
+		t.Fatalf("expected 3 normalized QuickQAs, got %d: %+v", len(cfg.AIReplyQuickQAs), cfg.AIReplyQuickQAs)
+	}
+	if cfg.AIReplyQuickQAs[0].ID == "" || cfg.AIReplyQuickQAs[1].ID == cfg.AIReplyQuickQAs[2].ID {
+		t.Fatalf("expected unique non-empty QuickQA IDs, got %+v", cfg.AIReplyQuickQAs)
+	}
+
+	// 2) FormatQuickQAsMarkdown keeps Q+A atomic in a single quick_qa chunk and ranks Top-1 ahead of base archive
+	baseArchive := `# 业务档案
+## 常规制度
+### 提现说明
+- 最低申请提款金额800元，工作日按规审核到账。`
+	merged := MergeMemoryWithQuickQAs(baseArchive, cfg.AIReplyQuickQAs)
+	chunks := SplitMemoryArchiveChunks(merged)
+	foundAtomicQA := false
+	for _, ch := range chunks {
+		if ch.Kind == "quick_qa" && strings.Contains(ch.Content, "资金不足") && strings.Contains(ch.Content, "20点10分") {
+			foundAtomicQA = true
+		}
+	}
+	if !foundAtomicQA {
+		t.Fatalf("expected atomic quick_qa chunk containing both question and answer, chunks=%+v", chunks)
+	}
+
+	for _, q := range []string{
+		"我留了13000的，现在显示资金不足，不懂了",
+		"提现弹窗提示可提现金额不足，操作失败",
+	} {
+		hits := RetrieveRelevantMemoryChunks(merged, "张哥", []ChatMessageContext{{Role: "customer", Text: q}}, 4)
+		if len(hits) == 0 || hits[0].Chunk.Kind != "quick_qa" || !strings.Contains(hits[0].Chunk.Content, "20点10分") {
+			t.Fatalf("expected Top-1 quick_qa hit for %q, got %+v", q, hits)
+		}
+	}
+
+	// 3) Strict media handling policy: images -> draft_vision in draft/dry-run, yellow_only in full-auto; non-image -> ALWAYS yellow_only
+	imgBurst := []ChatMessageContext{
+		{Role: "customer", ContentType: 6, Text: "[图片消息]", ImageURLs: []string{"https://img.example.com/1.jpg", "https://img.example.com/2.jpg", "https://img.example.com/3.jpg"}},
+	}
+	hasImg, hasNonImg, urls := classifyMediaBurst(imgBurst)
+	if !hasImg || hasNonImg || len(urls) != 2 || urls[0] != "https://img.example.com/2.jpg" || urls[1] != "https://img.example.com/3.jpg" {
+		t.Fatalf("expected latest 2 image URLs, got hasImg=%v hasNonImg=%v urls=%v", hasImg, hasNonImg, urls)
+	}
+
+	draftCfg := DefaultConfig()
+	draftCfg.AIReplyMode = "draft"
+	draftCfg.AIReplyAlertOnMedia = true
+	autoCfg := DefaultConfig()
+	autoCfg.AIReplyMode = "auto"
+	autoCfg.AIReplyAlertOnMedia = true
+
+	if pol := decideMediaHandlingPolicy(draftCfg, false, []string{"图片"}, true, false); pol != "draft_vision" {
+		t.Fatalf("draft mode image should use draft_vision, got %q", pol)
+	}
+	if pol := decideMediaHandlingPolicy(autoCfg, false, []string{"图片"}, true, false); pol != "yellow_only" {
+		t.Fatalf("full-auto mode image MUST stay yellow_only (never auto-send!), got %q", pol)
+	}
+	if pol := decideMediaHandlingPolicy(draftCfg, false, []string{"语音"}, false, true); pol != "yellow_only" {
+		t.Fatalf("voice message in draft mode MUST stay yellow_only, got %q", pol)
+	}
+	if pol := decideMediaHandlingPolicy(draftCfg, false, []string{"图片", "语音"}, true, true); pol != "yellow_only" {
+		t.Fatalf("mixed image+voice burst MUST stay yellow_only, got %q", pol)
+	}
+	if pol := decideMediaHandlingPolicy(autoCfg, true, []string{"图片"}, true, false); pol != "draft_vision" {
+		t.Fatalf("dry-run preview on image should allow draft_vision (never sends), got %q", pol)
+	}
+
+	// 4) captureChatImagesAsBase64 handles inline data URI + Go HTTP fallback and rejects non-image HTML
+	// Minimal valid 1x1 PNG bytes
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+		0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ok.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(tinyPNG)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>not an image</html>"))
+	}))
+	defer imgSrv.Close()
+
+	captured := captureChatImagesAsBase64(nil, []string{imgSrv.URL + "/ok.png", imgSrv.URL + "/bad.html"}, 2)
+	if len(captured) != 1 || captured[0].MimeType != "image/png" || captured[0].DataBase64 == "" {
+		t.Fatalf("expected 1 valid PNG captured via HTTP fallback, got %+v", captured)
+	}
+
+	// 5) Gemini multimodal payload sends inline_data alongside responseMimeType=application/json + image-only QuickQA cross-reference
+	var geminiSawInlineData bool
+	var geminiSawQuickQACrossRef bool
+	gemSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Contents []struct {
+				Parts []struct {
+					Text       string `json:"text"`
+					InlineData *struct {
+						MimeType string `json:"mime_type"`
+						Data     string `json:"data"`
+					} `json:"inline_data"`
+				} `json:"parts"`
+			} `json:"contents"`
+			GenerationConfig map[string]any `json:"generationConfig"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.GenerationConfig["responseMimeType"] != "application/json" {
+			t.Errorf("expected Gemini responseMimeType=application/json")
+		}
+		if len(body.Contents) > 0 {
+			for _, p := range body.Contents[0].Parts {
+				if p.InlineData != nil && p.InlineData.MimeType == "image/png" && p.InlineData.Data == captured[0].DataBase64 {
+					geminiSawInlineData = true
+				}
+				if strings.Contains(p.Text, "快捷标准 Q&A 对照参考") && strings.Contains(p.Text, "20点10分") {
+					geminiSawQuickQACrossRef = true
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{
+				{
+					"content": map[string]any{
+						"parts": []map[string]string{
+							{"text": `{"should_reply":true,"needs_human":false,"matched_profile":"快捷标准 Q&A","intent_summary":"截图提示可提现金额不足","segments":["增值单参与后资金流入市场了，要等20点10分跟单结算结束再去申请提现"],"reason":"识图命中快捷Q&A"}`},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer gemSrv.Close()
+
+	cfgGem := DefaultConfig()
+	cfgGem.AIReplyPrimaryProto = "gemini"
+	cfgGem.AIReplyPrimaryURL = gemSrv.URL
+	cfgGem.AIReplyPrimaryModel = "gemini-flash-lite-latest"
+	cfgGem.AIReplyPrimaryKey = "test-gem-key"
+	resGem, err := GenerateAIReply(context.Background(), cfgGem, AIReplyRequest{
+		ContactName:   "张哥",
+		Messages:      []ChatMessageContext{{Role: "customer", ContentType: 6, Text: "[图片消息]"}},
+		Images:        captured,
+		MemoryArchive: baseArchive,
+		QuickQAs:      cfg.AIReplyQuickQAs,
+		SplitSegments: true,
+	})
+	if err != nil {
+		t.Fatalf("Gemini multimodal GenerateAIReply failed: %v", err)
+	}
+	if !geminiSawInlineData || !geminiSawQuickQACrossRef {
+		t.Fatalf("expected Gemini inline_data=%v and QuickQA image-only cross-ref=%v", geminiSawInlineData, geminiSawQuickQACrossRef)
+	}
+	if !resGem.ShouldReply || resGem.NeedsHuman || len(resGem.Segments) == 0 || !strings.Contains(resGem.Segments[0], "20点10分") {
+		t.Fatalf("unexpected Gemini multimodal result: %+v", resGem)
+	}
+
+	// 6) OpenAI-compatible vision payload + HTTP 400 text-only graceful downgrade
+	var oaCalls atomic.Int32
+	var oaSawImageURL bool
+	var oaSawTextDowngrade bool
+	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := oaCalls.Add(1)
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if m.Role != "user" {
+				continue
+			}
+			switch v := m.Content.(type) {
+			case []any:
+				oaSawImageURL = true
+			case string:
+				if strings.Contains(v, "资金不足") {
+					oaSawTextDowngrade = true
+				}
+			}
+		}
+		if n == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"This model does not support image_url multimodal content"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": `{"should_reply":true,"needs_human":false,"matched_profile":"快捷标准 Q&A","intent_summary":"提现显示资金不足","segments":["增值单参与后资金已流入市场，20点10分结算结束后再申请提现就行"],"reason":"降级纯文本命中Q&A"}`}},
+			},
+		})
+	}))
+	defer oaSrv.Close()
+
+	cfgOA := DefaultConfig()
+	cfgOA.AIReplyPrimaryProto = "openai"
+	cfgOA.AIReplyPrimaryURL = oaSrv.URL
+	cfgOA.AIReplyPrimaryModel = "text-only-mock"
+	cfgOA.AIReplyPrimaryKey = "sk-test"
+	resOA, err := GenerateAIReply(context.Background(), cfgOA, AIReplyRequest{
+		ContactName:   "张哥",
+		Messages:      []ChatMessageContext{{Role: "customer", ContentType: 8, Text: "我留了13000现在显示资金不足"}},
+		Images:        captured,
+		MemoryArchive: baseArchive,
+		QuickQAs:      cfg.AIReplyQuickQAs,
+		SplitSegments: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenAI multimodal HTTP 400 downgrade failed: %v", err)
+	}
+	if !oaSawImageURL || !oaSawTextDowngrade || oaCalls.Load() != 2 {
+		t.Fatalf("expected OpenAI vision attempt + text-only HTTP 400 downgrade (calls=2, img=%v, text=%v)", oaSawImageURL, oaSawTextDowngrade)
+	}
+	if len(resOA.Segments) == 0 || !strings.Contains(resOA.Segments[0], "20点10分") {
+		t.Fatalf("unexpected OpenAI downgraded reply: %+v", resOA)
+	}
+}
+
+
 
 
 

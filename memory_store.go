@@ -387,6 +387,58 @@ func LoadCombinedMemoryArchive(appDir string) (string, MemoryMeta) {
 	return base + "\n\n## 【人工审核通过的最新实战学习增量（最高优先级对齐）】\n\n" + learned, meta
 }
 
+// FormatQuickQAsMarkdown renders user-authored QuickQAItem pairs as atomic high-priority Markdown chunks.
+// Each Q&A stays under one H3 heading without "- **" bullet prefixes so question and answer never split apart.
+func FormatQuickQAsMarkdown(items []QuickQAItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 【快捷标准 Q&A（最高优先级问答库）】\n\n")
+	idx := 0
+	for _, qa := range items {
+		q := strings.TrimSpace(strings.ReplaceAll(qa.Question, "\r\n", "\n"))
+		a := strings.TrimSpace(strings.ReplaceAll(qa.Answer, "\r\n", "\n"))
+		if q == "" || a == "" {
+			continue
+		}
+		idx++
+		headTitle := strings.ReplaceAll(q, "\n", " ")
+		headTitle = strings.Join(strings.Fields(headTitle), " ")
+		headTitle = truncateRunes(headTitle, 36)
+		sb.WriteString(fmt.Sprintf("### 快捷问答 #%d：%s\n", idx, headTitle))
+		sb.WriteString("客户常见提问：" + q + "\n")
+		sb.WriteString("标准回答：" + a + "\n\n")
+	}
+	if idx == 0 {
+		return ""
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// MergeMemoryWithQuickQAs appends formatted Quick Q&As to an existing memory archive string.
+func MergeMemoryWithQuickQAs(base string, qas []QuickQAItem) string {
+	qaMd := FormatQuickQAsMarkdown(qas)
+	base = strings.TrimSpace(base)
+	if qaMd == "" {
+		return base
+	}
+	if base == "" {
+		return qaMd
+	}
+	return base + "\n\n" + qaMd
+}
+
+// LoadCombinedMemoryArchiveWithQuickQAs returns base memory + approved learned addenda + configured Quick Q&As.
+func LoadCombinedMemoryArchiveWithQuickQAs(appDir string, qas []QuickQAItem) (string, MemoryMeta) {
+	combined, meta := LoadCombinedMemoryArchive(appDir)
+	merged := MergeMemoryWithQuickQAs(combined, qas)
+	if strings.TrimSpace(merged) != "" {
+		meta.HasContent = true
+	}
+	return merged, meta
+}
+
 // ExtractMemoryOutline returns a compact heading outline of the archive for the hourly learning prompt.
 func ExtractMemoryOutline(fullText string) string {
 	lines := strings.Split(strings.ReplaceAll(fullText, "\r\n", "\n"), "\n")
@@ -668,6 +720,8 @@ func buildChunkSectionPath(headings [4]string, leafTitle string) string {
 func classifyMemoryChunkKind(sectionPath, title, content string) string {
 	head := strings.ToLower(sectionPath + " " + title)
 	switch {
+	case containsAnySubstr(head, "快捷标准 q&a", "快捷问答", "标准问答库"):
+		return "quick_qa"
 	case containsAnySubstr(head, "人工审核", "学习增量", "实战学习", "审核归档"):
 		return "learned"
 	case containsAnySubstr(head, "更新记录", "协作与更新", "版本记录", "修改日志", "修订记录", "变更记录", "交接记录", "待办清单", "更新日志"):
@@ -872,6 +926,11 @@ var universalScenarioSynonymClusters = [][]string{
 	{
 		"充值", "入金", "打款", "转账", "提现", "提款", "出金", "到账", "手续费", "额度",
 		"加仓", "本金", "钱包", "账户", "绑卡",
+	},
+	{
+		"资金不足", "余额不足", "金额不足", "可提现金额不足", "可提金额不足", "提现失败",
+		"操作失败", "提不了现", "提不出来", "无法提现", "不能提现", "增值单", "跟单",
+		"跟单结束", "结算", "结算后", "流入市场", "资金占用", "冻结中",
 	},
 	{
 		"底仓", "锁仓", "解仓", "退出", "退本", "本金结算", "收回奖励", "原路退回", "不做了", "撤资",
@@ -1118,6 +1177,8 @@ func extractRetrievalQueryText(messages []ChatMessageContext) (string, string) {
 
 func chunkKindMultiplier(kind string) float64 {
 	switch kind {
+	case "quick_qa":
+		return 1.65
 	case "learned":
 		return 1.45
 	case "playbook":
@@ -1133,6 +1194,8 @@ func chunkKindMultiplier(kind string) float64 {
 
 func chunkKindDisplayName(kind string) string {
 	switch kind {
+	case "quick_qa":
+		return "快捷标准 Q&A"
 	case "learned":
 		return "人工审核学习增量"
 	case "playbook":

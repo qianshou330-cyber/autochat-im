@@ -33,6 +33,14 @@ func DefaultAmountTiers() []AmountTier {
 	}
 }
 
+// QuickQAItem defines one user-authored standard customer Q&A entry stored in Config (auto-synced with Cloud).
+type QuickQAItem struct {
+	ID        string `json:"id"`
+	Question  string `json:"question"`
+	Answer    string `json:"answer"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
 // Config holds all user-editable settings persisted ONLY locally in config.json next to AutoChat.exe.
 // No real credentials are ever hardcoded in the binary or uploaded to GitHub.
 type Config struct {
@@ -95,42 +103,43 @@ type Config struct {
 	SyncToken              string       `json:"sync_token,omitempty"`
 
 	// Standalone Manual-Start AI Red-Dot Customer Service Auto-Reply (v1.5.0+)
-	AIReplyAccount           string  `json:"ai_reply_account"`            // designated IM customer-service account (blank = reuse current browser login)
-	AIReplyPassword          string  `json:"ai_reply_password,omitempty"` // designated IM customer-service password (local/server private config only)
-	AIReplyAutoRelogin       bool    `json:"ai_reply_auto_relogin"`       // auto-relogin designated account if dropped back to login screen (24x7 guard)
-	AIReplyMode              string  `json:"ai_reply_mode"`               // "draft" (default) or "auto"
-	AIReplyKeywords          string  `json:"ai_reply_keywords"`           // comma/newline separated OR keywords
-	AIReplyIgnoreKeywords    string  `json:"ai_reply_ignore_keywords"`    // optional blacklist keywords to skip
-	AIReplySensitiveKeywords string  `json:"ai_reply_sensitive_keywords"` // force human review in auto mode when customer mentions any of these
-	AIReplyPrivateOnly       bool    `json:"ai_reply_private_only"`       // monitor private chats (chatmode==1) only
-	AIReplyAlertOnMedia      bool    `json:"ai_reply_alert_on_media"`     // flag image/mixed/voice/video/file/redpacket for human review
-	AIReplyAutoOpenInDraft    bool    `json:"ai_reply_auto_open_in_draft"`  // true: auto-open & pre-generate draft; false: preserve red dot until manual click
-	AIReplyExitChatAfterReply bool    `json:"ai_reply_exit_chat_after_reply"` // auto-refresh to exit chat window after replying/drafting so Tio-IM restores red-dot alerts (default true)
-	AIReplySplitSegments      bool    `json:"ai_reply_split_segments"`      // send segmented short lines with natural 1.5~3.5s pause
-	AIReplyPollSec            int     `json:"ai_reply_poll_sec"`            // unread scan interval in seconds (3~60, default 5)
-	AIReplyDebounceSec        int     `json:"ai_reply_debounce_sec"`        // burst wait before replying (2~30, default 6)
-	AIReplyHistoryCount       int     `json:"ai_reply_history_count"`       // recent messages to scrape per chat (5~40, default 20)
-	AIReplyCooldownSec        int     `json:"ai_reply_cooldown_sec"`        // per-contact auto-reply cooldown (0~600, default 10)
-	AIReplyMaxPerHour        int     `json:"ai_reply_max_per_hour"`       // hourly auto-send safety cap (1~300, default 60)
-	AIReplyMemorySyncURL     string  `json:"ai_reply_memory_sync_url"`    // Google Docs share/export URL or private Apps Script URL
-	AIReplyMemorySyncMin     int     `json:"ai_reply_memory_sync_min"`    // auto-refresh interval in minutes (0=manual, default 10)
-	AIReplyMemoryUploadURL   string  `json:"ai_reply_memory_upload_url"`  // optional Google Apps Script doPost URL (blank = auto-reuse sync URL if Apps Script)
-	AIReplyLearnEnabled      bool    `json:"ai_reply_learn_enabled"`      // capture manual human replies and distill learning proposals
-	AIReplyLearnIntervalMin  int     `json:"ai_reply_learn_interval_min"` // hourly learning digest cadence in minutes (15~1440, default 60)
-	AIReplyHardRedlines      string  `json:"ai_reply_hard_redlines"`      // highest-priority per-line business redlines & fact overrides (hot-reloaded & cloud-synced)
-	AIReplyExtraPrompt       string  `json:"ai_reply_extra_prompt"`       // optional user custom instructions appended to system prompt
-	AIReplyTemperature       float64 `json:"ai_reply_temperature"`        // model temperature (0.0~1.2, default 0.55)
-	AIReplyPrimaryPreset     string  `json:"ai_reply_primary_preset"`     // e.g. "gemini_free", "zhipu_free", "deepseek", ...
-	AIReplyPrimaryProto      string  `json:"ai_reply_primary_proto"`      // "gemini" or "openai"
-	AIReplyPrimaryURL        string  `json:"ai_reply_primary_url"`        // base API URL
-	AIReplyPrimaryModel      string  `json:"ai_reply_primary_model"`      // model identifier
-	AIReplyPrimaryKey        string  `json:"ai_reply_primary_key,omitempty"`
-	AIReplyFallbackEnabled   bool    `json:"ai_reply_fallback_enabled"`
-	AIReplyFallbackPreset    string  `json:"ai_reply_fallback_preset"`
-	AIReplyFallbackProto     string  `json:"ai_reply_fallback_proto"`
-	AIReplyFallbackURL       string  `json:"ai_reply_fallback_url"`
-	AIReplyFallbackModel     string  `json:"ai_reply_fallback_model"`
-	AIReplyFallbackKey       string  `json:"ai_reply_fallback_key,omitempty"`
+	AIReplyAccount           string        `json:"ai_reply_account"`            // designated IM customer-service account (blank = reuse current browser login)
+	AIReplyPassword          string        `json:"ai_reply_password,omitempty"` // designated IM customer-service password (local/server private config only)
+	AIReplyAutoRelogin       bool          `json:"ai_reply_auto_relogin"`       // auto-relogin designated account if dropped back to login screen (24x7 guard)
+	AIReplyMode              string        `json:"ai_reply_mode"`               // "draft" (default) or "auto"
+	AIReplyKeywords          string        `json:"ai_reply_keywords"`           // comma/newline separated OR keywords
+	AIReplyIgnoreKeywords    string        `json:"ai_reply_ignore_keywords"`    // optional blacklist keywords to skip
+	AIReplySensitiveKeywords string        `json:"ai_reply_sensitive_keywords"` // force human review in auto mode when customer mentions any of these
+	AIReplyPrivateOnly       bool          `json:"ai_reply_private_only"`       // monitor private chats (chatmode==1) only
+	AIReplyAlertOnMedia      bool          `json:"ai_reply_alert_on_media"`     // flag image/mixed/voice/video/file/redpacket for human review
+	AIReplyAutoOpenInDraft    bool          `json:"ai_reply_auto_open_in_draft"`  // true: auto-open & pre-generate draft; false: preserve red dot until manual click
+	AIReplyExitChatAfterReply bool          `json:"ai_reply_exit_chat_after_reply"` // auto-refresh to exit chat window after replying/drafting so Tio-IM restores red-dot alerts (default true)
+	AIReplySplitSegments      bool          `json:"ai_reply_split_segments"`      // send segmented short lines with natural 1.5~3.5s pause
+	AIReplyPollSec            int           `json:"ai_reply_poll_sec"`            // unread scan interval in seconds (3~60, default 5)
+	AIReplyDebounceSec        int           `json:"ai_reply_debounce_sec"`        // burst wait before replying (2~30, default 6)
+	AIReplyHistoryCount       int           `json:"ai_reply_history_count"`       // recent messages to scrape per chat (5~40, default 20)
+	AIReplyCooldownSec        int           `json:"ai_reply_cooldown_sec"`        // per-contact auto-reply cooldown (0~600, default 10)
+	AIReplyMaxPerHour        int           `json:"ai_reply_max_per_hour"`       // hourly auto-send safety cap (1~300, default 60)
+	AIReplyMemorySyncURL     string        `json:"ai_reply_memory_sync_url"`    // Google Docs share/export URL or private Apps Script URL
+	AIReplyMemorySyncMin     int           `json:"ai_reply_memory_sync_min"`    // auto-refresh interval in minutes (0=manual, default 10)
+	AIReplyMemoryUploadURL   string        `json:"ai_reply_memory_upload_url"`  // optional Google Apps Script doPost URL (blank = auto-reuse sync URL if Apps Script)
+	AIReplyLearnEnabled      bool          `json:"ai_reply_learn_enabled"`      // capture manual human replies and distill learning proposals
+	AIReplyLearnIntervalMin  int           `json:"ai_reply_learn_interval_min"` // hourly learning digest cadence in minutes (15~1440, default 60)
+	AIReplyHardRedlines      string        `json:"ai_reply_hard_redlines"`      // highest-priority per-line business redlines & fact overrides (hot-reloaded & cloud-synced)
+	AIReplyQuickQAs          []QuickQAItem `json:"ai_reply_quick_qas,omitempty"` // highest-priority structured Q&A entries (1-click CRUD + cloud-synced)
+	AIReplyExtraPrompt       string        `json:"ai_reply_extra_prompt"`       // optional user custom instructions appended to system prompt
+	AIReplyTemperature       float64       `json:"ai_reply_temperature"`        // model temperature (0.0~1.2, default 0.55)
+	AIReplyPrimaryPreset     string        `json:"ai_reply_primary_preset"`     // e.g. "gemini_free", "zhipu_free", "deepseek", ...
+	AIReplyPrimaryProto      string        `json:"ai_reply_primary_proto"`      // "gemini" or "openai"
+	AIReplyPrimaryURL        string        `json:"ai_reply_primary_url"`        // base API URL
+	AIReplyPrimaryModel      string        `json:"ai_reply_primary_model"`      // model identifier
+	AIReplyPrimaryKey        string        `json:"ai_reply_primary_key,omitempty"`
+	AIReplyFallbackEnabled   bool          `json:"ai_reply_fallback_enabled"`
+	AIReplyFallbackPreset    string        `json:"ai_reply_fallback_preset"`
+	AIReplyFallbackProto     string        `json:"ai_reply_fallback_proto"`
+	AIReplyFallbackURL       string        `json:"ai_reply_fallback_url"`
+	AIReplyFallbackModel     string        `json:"ai_reply_fallback_model"`
+	AIReplyFallbackKey       string        `json:"ai_reply_fallback_key,omitempty"`
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
@@ -218,6 +227,7 @@ func DefaultConfig() Config {
 		AIReplyLearnEnabled:      true,
 		AIReplyLearnIntervalMin:  60,
 		AIReplyHardRedlines:      "",
+		AIReplyQuickQAs:          []QuickQAItem{},
 		AIReplyExtraPrompt:       "",
 		AIReplyTemperature:       0.55,
 		AIReplyPrimaryPreset:     "gemini_free",
@@ -450,6 +460,33 @@ func (c *Config) Normalize() {
 		c.AIReplyLearnIntervalMin = 1440
 	}
 	c.AIReplyHardRedlines = strings.TrimSpace(strings.ReplaceAll(c.AIReplyHardRedlines, "\r\n", "\n"))
+	cleanQAs := make([]QuickQAItem, 0, len(c.AIReplyQuickQAs))
+	seenQAIDs := make(map[string]struct{}, len(c.AIReplyQuickQAs))
+	for _, qa := range c.AIReplyQuickQAs {
+		q := strings.TrimSpace(strings.ReplaceAll(qa.Question, "\r\n", "\n"))
+		a := strings.TrimSpace(strings.ReplaceAll(qa.Answer, "\r\n", "\n"))
+		if q == "" || a == "" {
+			continue
+		}
+		id := strings.TrimSpace(qa.ID)
+		if id == "" {
+			id = "qa_" + shortSHA256([]byte(q+"\n"+a))[:10]
+		}
+		if _, dup := seenQAIDs[id]; dup {
+			id = "qa_" + shortSHA256([]byte(id+":"+strconv.Itoa(len(cleanQAs))+":"+q))[:10]
+		}
+		seenQAIDs[id] = struct{}{}
+		cleanQAs = append(cleanQAs, QuickQAItem{
+			ID:        id,
+			Question:  q,
+			Answer:    a,
+			UpdatedAt: strings.TrimSpace(qa.UpdatedAt),
+		})
+		if len(cleanQAs) >= 200 {
+			break
+		}
+	}
+	c.AIReplyQuickQAs = cleanQAs
 	c.AIReplyExtraPrompt = strings.TrimSpace(c.AIReplyExtraPrompt)
 	if c.AIReplyTemperature < 0 || c.AIReplyTemperature > 1.2 || math.IsNaN(c.AIReplyTemperature) {
 		c.AIReplyTemperature = 0.55

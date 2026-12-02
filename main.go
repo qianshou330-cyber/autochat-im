@@ -1810,9 +1810,12 @@ func main() {
 			return
 		}
 		t0 := time.Now()
-		memText, _ := LoadCombinedMemoryArchive(appDir)
+		cfgMu.RLock()
+		quickQAs := append([]QuickQAItem(nil), cfg.AIReplyQuickQAs...)
+		cfgMu.RUnlock()
+		memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(appDir, quickQAs)
 		if strings.TrimSpace(memText) == "" {
-			writeJSON(w, map[string]any{"ok": false, "error": "当前尚未导入或同步记忆档案"})
+			writeJSON(w, map[string]any{"ok": false, "error": "当前尚未导入记忆档案或添加快捷标准 Q&A"})
 			return
 		}
 		allChunks := SplitMemoryArchiveChunks(memText)

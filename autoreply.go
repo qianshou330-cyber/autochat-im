@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,6 +57,8 @@ type ReplyDraftItem struct {
 	Reason             string               `json:"reason"`
 	MediaAlert         bool                 `json:"media_alert"`
 	MediaTypes         []string             `json:"media_types,omitempty"`
+	VisionAnalyzed     bool                 `json:"vision_analyzed,omitempty"`
+	VisionImageCount   int                  `json:"vision_image_count,omitempty"`
 	RiskAlert          bool                 `json:"risk_alert"`
 	RiskKeyword        string               `json:"risk_keyword,omitempty"`
 	UsedChannel        string               `json:"used_channel,omitempty"`
@@ -1008,6 +1013,89 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 			}
 		};
 
+		const resolveUrl = (raw) => {
+			let u = String(raw || '').trim();
+			if (!u || u.startsWith('javascript:')) return '';
+			if (u.startsWith('data:image/')) return u;
+			try {
+				const abs = new URL(u, location.href).href;
+				if (/^https?:\/\//i.test(abs)) return abs;
+			} catch (e) {}
+			return '';
+		};
+		const isLikelyEmojiOrAvatar = (u, imgEl) => {
+			const low = String(u || '').toLowerCase();
+			if (!low) return true;
+			if (/\/(emoji|face|emotion|bq|avatar|head|icon|logo)\b|emoji_|face_|\.(svg)(\?|$)/i.test(low)) return true;
+			if (imgEl) {
+				const cls = String(imgEl.className || '').toLowerCase();
+				if (cls.includes('emoji') || cls.includes('face') || cls.includes('avatar') || cls.includes('head')) return true;
+				const nw = Number(imgEl.naturalWidth || 0);
+				const nh = Number(imgEl.naturalHeight || 0);
+				const rw = Number(imgEl.clientWidth || 0);
+				const rh = Number(imgEl.clientHeight || 0);
+				if ((nw > 0 && nw <= 60 && nh > 0 && nh <= 60) || (nw === 0 && rw > 0 && rw <= 60 && rh > 0 && rh <= 60)) return true;
+			}
+			return false;
+		};
+		const extractDomImages = (li) => {
+			if (!li) return [];
+			const bodyEl = li.querySelector('.msg-bot') || li;
+			const outImgs = [];
+			const seen = new Set();
+			for (const imgEl of Array.from(bodyEl.querySelectorAll('img'))) {
+				const cand = imgEl.getAttribute('data-original') || imgEl.getAttribute('data-src') || imgEl.currentSrc || imgEl.getAttribute('src') || '';
+				const u = resolveUrl(cand);
+				if (!u || seen.has(u) || isLikelyEmojiOrAvatar(u, imgEl)) continue;
+				seen.add(u);
+				outImgs.push(u);
+			}
+			return outImgs;
+		};
+		const domByMid = new Map();
+		for (const li of Array.from(document.querySelectorAll('#msgcontainer li.msg-col'))) {
+			const midKey = String(li.getAttribute('mid') || li.dataset.mid || '');
+			if (midKey) domByMid.set(midKey, li);
+		}
+		const extractVueImages = (m, ct, mid) => {
+			const outImgs = [];
+			const seen = new Set();
+			const pushUrl = (raw) => {
+				const u = resolveUrl(raw);
+				if (!u || seen.has(u) || isLikelyEmojiOrAvatar(u, null)) return;
+				seen.add(u);
+				outImgs.push(u);
+			};
+			// Prefer DOM rendered <img> (already carries full CDN/base URL in Tio-IM)
+			if (mid && domByMid.has(mid)) {
+				for (const u of extractDomImages(domByMid.get(mid))) pushUrl(u);
+			}
+			if (ct === 6 || ct === 8) {
+				const ic = m.ic || m.img || m.image || m.pic;
+				if (typeof ic === 'string') pushUrl(ic);
+				else if (ic && typeof ic === 'object') {
+					pushUrl(ic.url || ic.coverurl || ic.path || ic.src || '');
+				}
+				pushUrl(m.url || m.coverurl || '');
+				if (typeof m.c === 'string' && m.c.trim().startsWith('{')) {
+					try {
+						const parsed = JSON.parse(m.c);
+						if (parsed && typeof parsed === 'object') {
+							pushUrl(parsed.url || parsed.coverurl || parsed.path || parsed.img || '');
+						}
+					} catch (e) {}
+				}
+				if (typeof m.html === 'string' && m.html.includes('<img')) {
+					const div = document.createElement('div');
+					div.innerHTML = m.html;
+					for (const imgEl of Array.from(div.querySelectorAll('img'))) {
+						pushUrl(imgEl.getAttribute('data-original') || imgEl.getAttribute('data-src') || imgEl.getAttribute('src') || '');
+					}
+				}
+			}
+			return outImgs;
+		};
+
 		let list = ws && Array.isArray(ws.MessageList) ? ws.MessageList : null;
 		if (!list && appVue) {
 			const findComp = (vm, d = 0) => {
@@ -1033,13 +1121,16 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 				if (Number(m.type) === 1 || (currUid && String(m.uid || '') === currUid)) role = 'self';
 				else if (Number(m.type) === 2) role = 'customer';
 				const text = formatContent(ct, m.c, m.html);
-				if (!text) continue;
+				const mid = String(m.mid || '');
+				const imgUrls = extractVueImages(m, ct, mid);
+				if (!text && imgUrls.length === 0) continue;
 				out.push({
-					mid: String(m.mid || ''),
+					mid,
 					role,
 					sender: String(m.remarkname || m.nick || m.name || ''),
 					content_type: ct,
-					text,
+					text: text || '[图片消息]',
+					image_urls: imgUrls,
 					time: String(m.t || '')
 				});
 			}
@@ -1052,17 +1143,23 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 			let role = 'system';
 			if (li.classList.contains('msg-right-col')) role = 'self';
 			else if (li.classList.contains('msg-left-col')) role = 'customer';
-			const ct = Number(li.dataset.ct || 1);
+			let ct = Number(li.dataset.ct || 1);
 			const bodyEl = li.querySelector('.msg-bot') || li;
 			const timeEl = li.querySelector('.msg-time');
+			const imgUrls = extractDomImages(li);
+			if (ct === 1 && imgUrls.length > 0) {
+				const rawInner = (bodyEl.innerText || bodyEl.textContent || '').trim();
+				ct = rawInner ? 8 : 6;
+			}
 			const txt = formatContent(ct, bodyEl.innerText || bodyEl.textContent || '', '');
-			if (!txt) continue;
+			if (!txt && imgUrls.length === 0) continue;
 			out.push({
 				mid: String(li.getAttribute('mid') || ''),
 				role,
 				sender: '',
 				content_type: ct,
-				text: txt,
+				text: txt || '[图片消息]',
+				image_urls: imgUrls,
 				time: timeEl ? (timeEl.innerText || '').trim() : ''
 			});
 		}
@@ -1128,6 +1225,240 @@ func extractLatestCustomerBurst(msgs []ChatMessageContext) ([]ChatMessageContext
 		}
 	}
 	return burst, strings.Join(textParts, "\n"), mediaTypes
+}
+
+// classifyMediaBurst distinguishes image/mixed messages (ct=6,8) from non-image media (ct=4,5,9,12)
+// and collects deduplicated recent image URLs from the latest customer burst.
+func classifyMediaBurst(burst []ChatMessageContext) (hasImage bool, hasNonImage bool, imageURLs []string) {
+	seen := make(map[string]struct{}, 4)
+	allURLs := make([]string, 0, 4)
+	for _, m := range burst {
+		switch m.ContentType {
+		case 6, 8:
+			hasImage = true
+		case 4, 5, 9, 12:
+			hasNonImage = true
+		}
+		for _, u := range m.ImageURLs {
+			u = strings.TrimSpace(u)
+			if u == "" {
+				continue
+			}
+			if _, ok := seen[u]; ok {
+				continue
+			}
+			seen[u] = struct{}{}
+			allURLs = append(allURLs, u)
+			hasImage = true
+		}
+	}
+	if len(allURLs) > 2 {
+		allURLs = allURLs[len(allURLs)-2:]
+	}
+	return hasImage, hasNonImage, allURLs
+}
+
+// decideMediaHandlingPolicy enforces strict safety boundaries for non-text customer messages:
+//   - "none": no media or media guard disabled
+//   - "yellow_only": voice/video/file/redpacket in ALL modes, OR ANY media in full-auto mode (NEVER auto-send on images!)
+//   - "draft_vision": image/mixed-only burst in draft mode (or dry-run) -> multimodal vision pre-draft for human review
+func decideMediaHandlingPolicy(cfg Config, isDryRun bool, mediaTypes []string, hasImage, hasNonImage bool) string {
+	if len(mediaTypes) == 0 && !hasImage && !hasNonImage {
+		return "none"
+	}
+	if !isDryRun && !cfg.AIReplyAlertOnMedia {
+		return "none"
+	}
+	if hasNonImage {
+		if isDryRun {
+			return "none"
+		}
+		return "yellow_only"
+	}
+	if hasImage {
+		if !isDryRun && cfg.AIReplyMode == "auto" {
+			return "yellow_only"
+		}
+		return "draft_vision"
+	}
+	if isDryRun {
+		return "none"
+	}
+	return "yellow_only"
+}
+
+type browserCapturedImage struct {
+	URL        string `json:"url"`
+	MimeType   string `json:"mime_type"`
+	DataBase64 string `json:"data_base64"`
+}
+
+// captureChatImagesAsBase64 captures up to maxImages recent chat screenshots as compact Base64 JPEGs.
+// Primary path runs inside the live authenticated Chrome session (credentials:'include' + <=1280px canvas resize);
+// fallback path uses Go HTTP GET (4MB limit + MIME verification) if browser canvas hits CORS restrictions.
+func captureChatImagesAsBase64(browserCtx context.Context, imageURLs []string, maxImages int) []AIImageAttachment {
+	if len(imageURLs) == 0 {
+		return nil
+	}
+	if maxImages <= 0 || maxImages > 2 {
+		maxImages = 2
+	}
+	targets := imageURLs
+	if len(targets) > maxImages {
+		targets = targets[len(targets)-maxImages:]
+	}
+
+	capturedByURL := make(map[string]AIImageAttachment, len(targets))
+
+	// Step 1: Handle inline data:image/... URIs directly
+	fetchTargets := make([]string, 0, len(targets))
+	for _, u := range targets {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(u), "data:image/") {
+			if comma := strings.Index(u, ","); comma > 0 {
+				meta := u[5:comma]
+				mime := strings.SplitN(meta, ";", 2)[0]
+				b64 := strings.TrimSpace(u[comma+1:])
+				if mime != "" && b64 != "" && len(b64) <= 6*1024*1024 {
+					capturedByURL[u] = AIImageAttachment{MimeType: mime, DataBase64: b64, SourceURL: "data-uri"}
+					continue
+				}
+			}
+		}
+		fetchTargets = append(fetchTargets, u)
+	}
+
+	// Step 2: Authenticated in-browser capture & <=1280px JPEG resize via offscreen canvas
+	if browserCtx != nil && len(fetchTargets) > 0 {
+		rawURLsJSON, _ := json.Marshal(fetchTargets)
+		js := fmt.Sprintf(`(async (urls) => {
+			const maxEdge = 1280;
+			const drawToJpegBase64 = (srcObj, w, h) => {
+				if (!w || !h) return '';
+				let tw = w, th = h;
+				if (Math.max(tw, th) > maxEdge) {
+					const scale = maxEdge / Math.max(tw, th);
+					tw = Math.max(1, Math.round(tw * scale));
+					th = Math.max(1, Math.round(th * scale));
+				}
+				const canvas = document.createElement('canvas');
+				canvas.width = tw;
+				canvas.height = th;
+				const ctx = canvas.getContext('2d');
+				if (!ctx) return '';
+				ctx.drawImage(srcObj, 0, 0, tw, th);
+				const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+				const idx = dataUrl.indexOf(',');
+				return idx > 0 ? dataUrl.slice(idx + 1) : '';
+			};
+			const loadImgFromUrl = (u) => new Promise((resolve) => {
+				const img = new Image();
+				img.crossOrigin = 'anonymous';
+				const timer = setTimeout(() => resolve(null), 6000);
+				img.onload = () => { clearTimeout(timer); resolve(img); };
+				img.onerror = () => { clearTimeout(timer); resolve(null); };
+				img.src = u;
+			});
+			const results = [];
+			for (const u of urls) {
+				let b64 = '';
+				try {
+					const resp = await fetch(u, { credentials: 'include' });
+					if (resp && resp.ok) {
+						const blob = await resp.blob();
+						if (blob && blob.size > 0 && blob.size <= 6 * 1024 * 1024) {
+							const objUrl = URL.createObjectURL(blob);
+							try {
+								const img = await loadImgFromUrl(objUrl);
+								if (img) b64 = drawToJpegBase64(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+							} finally {
+								URL.revokeObjectURL(objUrl);
+							}
+						}
+					}
+				} catch (e) {}
+				if (!b64) {
+					try {
+						const domImg = Array.from(document.querySelectorAll('#msgcontainer img')).find(el => {
+							const s = el.currentSrc || el.getAttribute('src') || el.getAttribute('data-original') || '';
+							return s === u && el.complete && (el.naturalWidth || 0) > 60;
+						});
+						if (domImg) {
+							b64 = drawToJpegBase64(domImg, domImg.naturalWidth, domImg.naturalHeight);
+						}
+					} catch (e) {}
+				}
+				if (b64) {
+					results.push({ url: u, mime_type: 'image/jpeg', data_base64: b64 });
+				}
+			}
+			return results;
+		})(%s)`, string(rawURLsJSON))
+		cCtx, cancel := context.WithTimeout(browserCtx, 12*time.Second)
+		items, err := chromedp.Run(cCtx, chromedp.Evaluate[[]browserCapturedImage](js, chromedp.EvalAwaitPromise))
+		cancel()
+		if err == nil {
+			for _, it := range items {
+				if strings.TrimSpace(it.DataBase64) != "" {
+					mime := strings.TrimSpace(it.MimeType)
+					if mime == "" {
+						mime = "image/jpeg"
+					}
+					capturedByURL[it.URL] = AIImageAttachment{
+						MimeType:   mime,
+						DataBase64: strings.TrimSpace(it.DataBase64),
+						SourceURL:  it.URL,
+					}
+				}
+			}
+		}
+	}
+
+	// Step 3: Direct Go HTTP fallback for any URL blocked by browser canvas CORS
+	const maxDownloadBytes = 4 * 1024 * 1024
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	for _, u := range fetchTargets {
+		if _, ok := capturedByURL[u]; ok {
+			continue
+		}
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			continue
+		}
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			continue
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxDownloadBytes+1))
+		_ = resp.Body.Close()
+		if rerr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(body) == 0 || len(body) > maxDownloadBytes {
+			continue
+		}
+		mime := http.DetectContentType(body)
+		switch mime {
+		case "image/jpeg", "image/png", "image/webp", "image/gif":
+			capturedByURL[u] = AIImageAttachment{
+				MimeType:   mime,
+				DataBase64: base64.StdEncoding.EncodeToString(body),
+				SourceURL:  u,
+			}
+		}
+	}
+
+	out := make([]AIImageAttachment, 0, len(targets))
+	for _, u := range targets {
+		if att, ok := capturedByURL[strings.TrimSpace(u)]; ok {
+			out = append(out, att)
+		}
+	}
+	return out
 }
 
 func (s *AutoReplyService) upsertDraftLocked(item ReplyDraftItem) {
@@ -1602,7 +1933,9 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		}
 	}
 
-	_, latestCustText, mediaTypes := extractLatestCustomerBurst(scraped.Messages)
+	burst, latestCustText, mediaTypes := extractLatestCustomerBurst(scraped.Messages)
+	hasImageMedia, hasNonImageMedia, burstImgURLs := classifyMediaBurst(burst)
+	mediaPolicy := decideMediaHandlingPolicy(cfg, isDryRun, mediaTypes, hasImageMedia, hasNonImageMedia)
 	draftID := existingDraftID
 	if draftID == "" {
 		draftID = fmt.Sprintf("dr_%d_%s", time.Now().UnixMilli(), shortSHA256([]byte(chatID+":"+lastMsgID))[:8])
@@ -1620,13 +1953,21 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		IsDryRun:           isDryRun,
 	}
 
-	// Guard 1: Non-text media (image / mixed ct=8 / voice / video / file / red packet) -> Yellow Human Alert!
-	if !isDryRun && cfg.AIReplyAlertOnMedia && len(mediaTypes) > 0 {
+	// Guard 1: Non-text media guard
+	// - Voice/video/file/redpacket: ALWAYS yellow needs_human in all modes
+	// - Images in full-auto mode: ALWAYS yellow needs_human (NEVER auto-send!)
+	// - Images in draft mode (or dry-run): capture up to 2 images for multimodal pre-draft (still requires human send!)
+	var visionImages []AIImageAttachment
+	if mediaPolicy == "yellow_only" {
 		item.Status = "needs_human"
 		item.MediaAlert = true
 		item.MediaTypes = mediaTypes
 		item.IntentSummary = "客户发来了 " + strings.Join(mediaTypes, " / ") + " 消息"
-		item.Reason = "已按安全策略拦截非文本消息，标黄等待人工查看（可点「定位会话」直接查看，或点「重新生成」让 AI 起草过渡语）"
+		if hasImageMedia && !hasNonImageMedia && cfg.AIReplyMode == "auto" {
+			item.Reason = "全自动模式严格拦截图片/截图消息防误发，已标黄待人工查看（切换到草稿模式支持多模态识图预生成草稿，或点「重新生成」识图起草）"
+		} else {
+			item.Reason = "已按安全策略拦截非文本消息，标黄等待人工查看（可点「定位会话」直接查看，或点「重新生成」让 AI 起草过渡语）"
+		}
 		s.mu.Lock()
 		s.status.DetectedCount++
 		s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
@@ -1635,6 +1976,30 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		s.mu.Unlock()
 		s.bot.Log("warn", "🟡 客户「%s」发送了 [%s]，已标黄提醒人工查看（未盲目自动回复）", contactName, strings.Join(mediaTypes, "/"))
 		return item
+	} else if mediaPolicy == "draft_vision" {
+		visionImages = captureChatImagesAsBase64(browserCtx, burstImgURLs, 2)
+		if len(visionImages) > 0 {
+			item.MediaAlert = true
+			item.MediaTypes = mediaTypes
+			item.VisionAnalyzed = true
+			item.VisionImageCount = len(visionImages)
+			s.bot.Log("info", "🖼️ 客户「%s」发来图片/截图，草稿模式已抓取 %d 张图送入多模态 AI 预生成待审草稿（仍需人工核对后发送）", contactName, len(visionImages))
+		} else if !isDryRun {
+			// Seamless fallback to classic Guard 1 yellow alert if image couldn't be captured
+			item.Status = "needs_human"
+			item.MediaAlert = true
+			item.MediaTypes = mediaTypes
+			item.IntentSummary = "客户发来了 " + strings.Join(mediaTypes, " / ") + " 消息"
+			item.Reason = "草稿模式未能抓取到图片原图（可能受页面加载或跨域限制），已安全降级为标黄待人工查看"
+			s.mu.Lock()
+			s.status.DetectedCount++
+			s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+			s.persistSeenLocked()
+			s.upsertDraftLocked(item)
+			s.mu.Unlock()
+			s.bot.Log("warn", "🟡 客户「%s」发送了图片但暂未抓到图像数据，已安全标黄提醒人工查看", contactName)
+			return item
+		}
 	}
 
 	// Guard 1.5: Personal / physical / offline boundary requests (asking for personal photo/selfie,
@@ -1663,15 +2028,17 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		item.RiskKeyword = riskKw
 	}
 
-	// Invoke LLM with V3 Memory Archive (+ approved learned addenda) + Local Contact Notes + Recent Messages
-	memText, _ := LoadCombinedMemoryArchive(s.appDir)
+	// Invoke LLM with V3 Memory Archive (+ approved learned addenda + Quick Q&As) + Local Contact Notes + Recent Messages (+ Draft Vision Images)
+	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
 	contactNotes := GetContactNotes(s.appDir, chatID)
 	aiRes, aiErr := GenerateAIReply(runCtx, cfg, AIReplyRequest{
 		ContactName:    contactName,
 		MatchedKeyword: hitKw,
 		Messages:       scraped.Messages,
+		Images:         visionImages,
 		ContactNotes:   contactNotes,
 		MemoryArchive:  memText,
+		QuickQAs:       cfg.AIReplyQuickQAs,
 		HardRedlines:   cfg.AIReplyHardRedlines,
 		ExtraPrompt:    cfg.AIReplyExtraPrompt,
 		SplitSegments:  cfg.AIReplySplitSegments,
@@ -1726,8 +2093,8 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		return item
 	}
 
-	// Decide: Auto-Send vs Human Draft Review
-	shouldAutoSend := !isDryRun && cfg.AIReplyMode == "auto" && !item.RiskAlert && aiRes.ShouldReply && !aiRes.NeedsHuman && len(aiRes.Segments) > 0
+	// Decide: Auto-Send vs Human Draft Review (Hard invariant: NEVER auto-send on media/vision messages!)
+	shouldAutoSend := !isDryRun && cfg.AIReplyMode == "auto" && !item.RiskAlert && !item.MediaAlert && !item.VisionAnalyzed && aiRes.ShouldReply && !aiRes.NeedsHuman && len(aiRes.Segments) > 0
 	if shouldAutoSend {
 		// Safety caps: per-contact cooldown & hourly max auto-sends
 		s.mu.Lock()
@@ -2126,14 +2493,33 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 		return ReplyDraftItem{}, errors.New("未找到该草稿记录")
 	}
 
-	memText, _ := LoadCombinedMemoryArchive(s.appDir)
+	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
 	contactNotes := GetContactNotes(s.appDir, item.ChatID)
+	burst, _, _ := extractLatestCustomerBurst(item.ContextMessages)
+	_, _, burstImgURLs := classifyMediaBurst(burst)
+	var visionImages []AIImageAttachment
+	if len(burstImgURLs) > 0 {
+		var browserCtx context.Context
+		if s.bot != nil {
+			s.opMu.Lock()
+			bctx, berr := s.ensureLoggedInBrowser(ctx, cfg)
+			if berr == nil {
+				browserCtx = bctx
+			}
+			visionImages = captureChatImagesAsBase64(browserCtx, burstImgURLs, 2)
+			s.opMu.Unlock()
+		} else {
+			visionImages = captureChatImagesAsBase64(nil, burstImgURLs, 2)
+		}
+	}
 	aiRes, err := GenerateAIReply(ctx, cfg, AIReplyRequest{
 		ContactName:    item.ContactName,
 		MatchedKeyword: item.MatchedKeyword,
 		Messages:       item.ContextMessages,
+		Images:         visionImages,
 		ContactNotes:   contactNotes,
 		MemoryArchive:  memText,
+		QuickQAs:       cfg.AIReplyQuickQAs,
 		HardRedlines:   cfg.AIReplyHardRedlines,
 		ExtraPrompt:    cfg.AIReplyExtraPrompt,
 		RegenerateHint: strings.TrimSpace(hint),
@@ -2141,6 +2527,10 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 	})
 	if err != nil {
 		return item, err
+	}
+	if len(visionImages) > 0 {
+		item.VisionAnalyzed = true
+		item.VisionImageCount = len(visionImages)
 	}
 	item.MatchedProfile = aiRes.MatchedProfile
 	item.MatchedSections = append([]string(nil), aiRes.MatchedSections...)
