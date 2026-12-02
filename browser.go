@@ -248,6 +248,89 @@ func FindBrowserWithAppDir(appDir, customPath string) (string, error) {
 	return "", fmt.Errorf("未检测到本机安装 Chrome 或 Edge 浏览器，请点击「自动下载便携版 Chrome 内核」自动配置运行环境")
 }
 
+// isPortableChromePath reports whether browserPath points to an AutoChat-managed
+// portable Chrome for Testing binary rather than a standard installed Chrome/Edge.
+func isPortableChromePath(appDir, browserPath string) bool {
+	p := strings.TrimSpace(browserPath)
+	if p == "" {
+		return false
+	}
+	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(p)))
+	if strings.Contains(norm, "chrome-for-testing") ||
+		strings.Contains(norm, "/chrome-win64/") ||
+		strings.Contains(norm, "/chrome-win/") ||
+		strings.Contains(norm, "/chrome-linux64/") ||
+		strings.Contains(norm, "/chrome-mac-") {
+		return true
+	}
+	checkDir := func(dir string) bool {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return false
+		}
+		dn := strings.ToLower(filepath.ToSlash(filepath.Clean(dir)))
+		if !strings.HasSuffix(dn, "/") {
+			dn += "/"
+		}
+		return strings.HasPrefix(norm, dn)
+	}
+	if checkDir(PortableChromeDir(appDir)) {
+		return true
+	}
+	if appDir != "" && checkDir(filepath.Join(appDir, "chromium")) {
+		return true
+	}
+	return false
+}
+
+func selectUIBrowser(appDir, customPath, sysChrome, sysEdge, otherChrom, portableChrome string) (string, bool) {
+	// For the visible desktop control-panel window, ALWAYS prefer standard installed
+	// system browsers (Chrome -> Windows Edge -> Brave) so the user never sees
+	// Chrome for Testing's "only for automated testing" warning bar.
+	// Headless automation (chromedp) continues using InspectBrowserEnv (portable Chrome first).
+	if sysChrome != "" {
+		return sysChrome, false
+	}
+	if sysEdge != "" {
+		return sysEdge, false
+	}
+	customPath = strings.TrimSpace(customPath)
+	if customPath != "" && !isPortableChromePath(appDir, customPath) {
+		return customPath, false
+	}
+	if otherChrom != "" {
+		return otherChrom, false
+	}
+	if customPath != "" {
+		return customPath, isPortableChromePath(appDir, customPath)
+	}
+	if portableChrome != "" {
+		return portableChrome, true
+	}
+	return "", false
+}
+
+// FindUIBrowser picks the best browser executable for opening the visible desktop
+// control-panel window (preferring standard system Chrome/Edge over Chrome for Testing).
+// Returns (browserPath, isPortableCfT).
+func FindUIBrowser(appDir, customPath string) (string, bool) {
+	validCustom := ""
+	customPath = strings.TrimSpace(customPath)
+	if customPath != "" {
+		if st, err := os.Stat(customPath); err == nil && !st.IsDir() {
+			validCustom = customPath
+		}
+	}
+	return selectUIBrowser(
+		appDir,
+		validCustom,
+		FindSystemGoogleChrome(),
+		FindSystemEdge(),
+		findSystemOtherChromium(),
+		FindPortableChrome(appDir),
+	)
+}
+
 // GetProfileBaseDir returns a writable cache folder (e.g., %LOCALAPPDATA%\AutoChat on Windows)
 // so browser profile folders do not clutter the user's Desktop next to AutoChat.exe.
 func GetProfileBaseDir(fallbackDir string) string {
@@ -260,27 +343,45 @@ func GetProfileBaseDir(fallbackDir string) string {
 	return fallbackDir
 }
 
+func buildControlPanelArgs(url, uiProfile string, isPortableCfT bool) []string {
+	args := []string{
+		"--app=" + url,
+		"--user-data-dir=" + uiProfile,
+		"--window-size=1400,880",
+		"--no-first-run",
+		"--no-default-browser-check",
+		// Control panel serves exclusively from local 127.0.0.1; bypass system proxy / WPAD
+		// so fresh temp profiles never stall on white screen when Clash/v2rayN/PAC is active.
+		"--no-proxy-server",
+		"--disable-background-mode",
+		"--disable-background-networking",
+		"--disable-features=Translate",
+	}
+	if isPortableCfT {
+		// Bare-PC fallback using Chrome for Testing: suppress the "only for automated testing" infobar.
+		args = append(args, "--disable-infobars", "--test-type=gpu")
+	}
+	return args
+}
+
 // LaunchControlPanel opens the local web UI in a clean standalone app window (no address bar).
 // Returns the launched command, temporary profile dir to clean up on exit, and error if fallback failed.
 func LaunchControlPanel(browserPath, url, appDir string) (*exec.Cmd, string, error) {
+	return LaunchControlPanelWithMode(browserPath, url, appDir, isPortableChromePath(appDir, browserPath))
+}
+
+// LaunchControlPanelWithMode opens the standalone app window with explicit Chrome-for-Testing awareness.
+func LaunchControlPanelWithMode(browserPath, url, appDir string, isPortableCfT bool) (*exec.Cmd, string, error) {
 	if browserPath != "" {
 		uiProfile, err := os.MkdirTemp("", "autochat-ui-*")
 		if err != nil {
 			uiProfile = filepath.Join(GetProfileBaseDir(appDir), "ui_profile")
 			_ = os.MkdirAll(uiProfile, 0755)
 		}
-		args := []string{
-			"--app=" + url,
-			"--user-data-dir=" + uiProfile,
-			"--window-size=1400,880",
-			"--no-first-run",
-			"--no-default-browser-check",
-			"--disable-background-mode",
-			"--disable-background-networking",
-			"--disable-features=Translate",
-		}
+		args := buildControlPanelArgs(url, uiProfile, isPortableCfT)
 		cmd := exec.Command(browserPath, args...)
-		hideConsole(cmd)
+		// Do NOT call hideConsole(cmd) on a visible GUI browser window: chrome.exe/msedge.exe
+		// are Windows GUI executables (no console flash) and SW_HIDE can interfere with first paint.
 		if err := cmd.Start(); err == nil {
 			return cmd, uiProfile, nil
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1218,6 +1219,118 @@ if (bootOpen) {
 		t.Fatalf("Layer 1 FAILED: expected clean idle state (chatOn=='') after auto-exit reload, got %q", chatOnAfter)
 	}
 }
+
+func TestMemoryArchiveScenarioRetrievalAndAntiStallingPrompt(t *testing.T) {
+	// Build a realistic >12,000-rune generic Markdown archive with lengthy historical update logs
+	// and multiple unrelated customer profiles placed AHEAD of core playbook methods at the end.
+	var sb strings.Builder
+	sb.WriteString("# 团队沟通与业务记忆档案\n\n")
+	sb.WriteString("## 1. 重点跟进客户档案\n\n")
+	sb.WriteString("- **对象：陈小姐-华东区**：上班族，平时白天带娃较忙，习惯晚上九点后沟通，关注稳健起步方式。\n")
+	for i := 1; i <= 16; i++ {
+		sb.WriteString(fmt.Sprintf("- **对象：示例客户%d号**：平时聊天喜欢聊做饭和旅游，暂时处于观望阶段，不要硬推市场方法，保持轻柔问候即可。\n", i))
+	}
+	sb.WriteString("\n## 2. 协作与更新记录\n\n")
+	for i := 1; i <= 95; i++ {
+		sb.WriteString(fmt.Sprintf("- **2026-10-%02d 更新记录第 %d 条**：整理了市场拓展和团队报销的文档排版顺序，微调了几个标点与群聊开会记录归档位置，后续继续补充各类场景沟通素材与日常跟进笔记，方便同事协作查阅历史修改轨迹。\n", (i%28)+1, i))
+	}
+	sb.WriteString("\n## 3. 核心奖励与费用支持规则\n\n")
+	sb.WriteString("| 支持项目 | 报销与补贴标准 | 申请说明 |\n")
+	sb.WriteString("| --- | --- | --- |\n")
+	sb.WriteString("| 团队聚餐与请客吃饭 | 每次邀约核心朋友吃饭聚餐或小型团建，可按活动人数申请餐补报销 | 留存小票发主管核销 |\n")
+	sb.WriteString("| 开车跑市场路费油费 | 跨城开车跑市场拜访客户，油费过路费及差旅路费实报实销 | 提前报备行程即可 |\n\n")
+
+	sb.WriteString("## 4. 群聊分享风格与高频实战话术库\n\n")
+	sb.WriteString("### 高频实战话术库\n\n")
+	sb.WriteString("- **市场拓展方法**：起步做市场就抓三件事：第一张开嘴，约身边信任度高的老朋友吃饭喝茶轻松聊，团建聚餐费用团队都能报销；第二迈开腿，开车多跑周边市场面对面沟通，油费路费也能报销；第三坚持滚动发圈，每天固定四个黄金时段（7:30、11:50、17:50、21:30）发新删旧，保持朋友圈干净清爽又有真实生活感。\n")
+	sb.WriteString("- **常见质疑反驳**：遇到身边朋友怀疑是不是骗人、靠不靠谱时，千万别跟人抬杠争辩，先顺着对方承认现在网上项目鱼龙混杂、谨慎一点完全正常，再拿出真实落地案例与透明风控保障机制，邀请对方先小步体验看实效。\n")
+	sb.WriteString("- **新成员起步支持**：新手刚开始没经验、怕被拒绝很正常，前三次邀约都可以由老带新一起三方沟通，先旁听积累信心，不用一个人硬扛。\n")
+
+	archive := sb.String()
+	if len([]rune(archive)) < 10000 {
+		t.Fatalf("expected test archive > 10,000 runes, got %d", len([]rune(archive)))
+	}
+
+	// Case 1: Market expansion question MUST hit "市场拓展方法" at #1 despite 95 historical update log entries ahead of it!
+	hitsMarket := RetrieveRelevantMemoryChunks(archive, "测试客户", []ChatMessageContext{
+		{Role: "customer", Text: "我下定决心跟着做市场了，具体怎么拓展比较好"},
+	}, 6)
+	if len(hitsMarket) == 0 {
+		t.Fatalf("expected non-empty retrieval hits for market expansion query")
+	}
+	if !strings.Contains(hitsMarket[0].Chunk.Title, "市场拓展方法") {
+		t.Fatalf("expected Top-1 hit to be 市场拓展方法, got #%d=%q (kind=%s score=%.1f)", 1, hitsMarket[0].Chunk.SectionPath, hitsMarket[0].Chunk.Kind, hitsMarket[0].Score)
+	}
+	if !strings.Contains(hitsMarket[0].Chunk.Content, "7:30") || !strings.Contains(hitsMarket[0].Chunk.Content, "张开嘴") {
+		t.Fatalf("Top-1 hit missing concrete steps: %s", hitsMarket[0].Chunk.Content)
+	}
+
+	// Case 2: Scam/skepticism objection MUST hit "常见质疑反驳" at #1
+	hitsObj := RetrieveRelevantMemoryChunks(archive, "测试客户", []ChatMessageContext{
+		{Role: "customer", Text: "我身边朋友说这东西是不是骗人的，靠不靠谱呀"},
+	}, 6)
+	if len(hitsObj) == 0 || !strings.Contains(hitsObj[0].Chunk.Title, "常见质疑反驳") {
+		t.Fatalf("expected Top-1 hit to be 常见质疑反驳, got: %+v", RetrievedChunkLabels(hitsObj))
+	}
+
+	// Case 3: Dinner / travel reimbursement MUST retrieve the reimbursement table chunk
+	hitsReimb := RetrieveRelevantMemoryChunks(archive, "测试客户", []ChatMessageContext{
+		{Role: "customer", Text: "请朋友吃饭和开车跑市场的路费油费怎么报销呀"},
+	}, 6)
+	foundReimb := false
+	for _, h := range hitsReimb {
+		if strings.Contains(h.Chunk.Content, "餐补报销") || strings.Contains(h.Chunk.Content, "实报实销") {
+			foundReimb = true
+			break
+		}
+	}
+	if !foundReimb {
+		t.Fatalf("expected reimbursement rule table to be retrieved, got: %+v", RetrievedChunkLabels(hitsReimb))
+	}
+
+	// Case 4: Contact profile match pulls ONLY matching contact and suppresses other 16 unrelated profiles
+	hitsProfile := RetrieveRelevantMemoryChunks(archive, "陈小姐-华东区", []ChatMessageContext{
+		{Role: "customer", Text: "刚把孩子哄睡着，今晚有空聊聊"},
+	}, 6)
+	if len(hitsProfile) == 0 || !strings.Contains(hitsProfile[0].Chunk.Title, "陈小姐") {
+		t.Fatalf("expected Top-1 hit to be 陈小姐 profile, got: %+v", RetrievedChunkLabels(hitsProfile))
+	}
+	for _, h := range hitsProfile {
+		if strings.Contains(h.Chunk.Title, "示例客户") {
+			t.Fatalf("unrelated customer profile leaked into retrieval hits: %s", h.Chunk.SectionPath)
+		}
+	}
+
+	// Case 5: Pure casual exhaustion should NOT inject market-expansion / objection playbooks
+	hitsCasual := RetrieveRelevantMemoryChunks(archive, "陌生新客", []ChatMessageContext{
+		{Role: "customer", Text: "今天外面下大雨堵车两小时，刚到家好累啊"},
+	}, 6)
+	for _, h := range hitsCasual {
+		if strings.Contains(h.Chunk.Title, "市场拓展") || strings.Contains(h.Chunk.Title, "质疑反驳") {
+			t.Fatalf("casual empathy chat should not pull sales playbook %q (score=%.1f)", h.Chunk.SectionPath, h.Score)
+		}
+	}
+
+	// Case 6: Verify buildReplyPromptsWithRetrieval injects retrieved scenario block + anti-stalling & 2-3 bubble rules
+	sysPrompt, userPrompt, matchedLabels := buildReplyPromptsWithRetrieval(AIReplyRequest{
+		ContactName:   "陈小姐-华东区",
+		MemoryArchive: archive,
+		SplitSegments: true,
+		Messages: []ChatMessageContext{
+			{Role: "customer", Text: "我下定决心跟着做市场了，具体怎么拓展比较好"},
+		},
+	})
+	if len(matchedLabels) == 0 {
+		t.Fatalf("expected non-empty matchedLabels")
+	}
+	if !strings.Contains(userPrompt, "🎯 【本次对话精准命中的档案情景原条") || !strings.Contains(userPrompt, "7:30") {
+		t.Fatalf("userPrompt missing highlighted retrieved scenario block")
+	}
+	if !strings.Contains(sysPrompt, "严禁空洞敷衍与画饼拖延") || !strings.Contains(sysPrompt, "2~3 条短气泡连发") {
+		t.Fatalf("sysPrompt missing anti-stalling or 2-3 bubble guidance")
+	}
+}
+
 
 
 

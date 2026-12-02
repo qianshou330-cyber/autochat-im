@@ -1789,6 +1789,63 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "changed": changed, "meta": meta})
 	})
 
+	mux.HandleFunc("/api/ai/memory/test-retrieve", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Query       string `json:"query"`
+			ContactName string `json:"contact_name"`
+			MaxChunks   int    `json:"max_chunks"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		q := strings.TrimSpace(req.Query)
+		contact := strings.TrimSpace(req.ContactName)
+		if q == "" && contact == "" {
+			writeJSON(w, map[string]any{"ok": false, "error": "请输入一句模拟客户提问或备注名再测试"})
+			return
+		}
+		t0 := time.Now()
+		memText, _ := LoadCombinedMemoryArchive(appDir)
+		if strings.TrimSpace(memText) == "" {
+			writeJSON(w, map[string]any{"ok": false, "error": "当前尚未导入或同步记忆档案"})
+			return
+		}
+		allChunks := SplitMemoryArchiveChunks(memText)
+		var msgs []ChatMessageContext
+		if q != "" {
+			msgs = []ChatMessageContext{{Role: "customer", Text: q}}
+		}
+		maxC := req.MaxChunks
+		if maxC <= 0 || maxC > 10 {
+			maxC = 6
+		}
+		hits := RetrieveRelevantMemoryChunks(memText, contact, msgs, maxC)
+		items := make([]map[string]any, 0, len(hits))
+		for _, h := range hits {
+			items = append(items, map[string]any{
+				"section_path": h.Chunk.SectionPath,
+				"title":        h.Chunk.Title,
+				"kind":         h.Chunk.Kind,
+				"kind_label":   chunkKindDisplayName(h.Chunk.Kind),
+				"score":        h.Score,
+				"preview":      truncateRunes(h.Chunk.Content, 160),
+				"content":      h.Chunk.Content,
+			})
+		}
+		writeJSON(w, map[string]any{
+			"ok":           true,
+			"total_chunks": len(allChunks),
+			"elapsed_us":   time.Since(t0).Microseconds(),
+			"labels":       RetrievedChunkLabels(hits),
+			"chunks":       items,
+		})
+	})
+
 	mux.HandleFunc("/api/ai/notes/export", func(w http.ResponseWriter, r *http.Request) {
 		md, count := ExportAllContactNotesMarkdown(appDir)
 		writeJSON(w, map[string]any{"ok": true, "markdown": md, "count": count})
@@ -2115,8 +2172,25 @@ func main() {
 
 	var uiMu sync.Mutex
 	var uiProfile string
-	launchUIWindow := func(browserPath string) {
-		cmd, prof, _ := LaunchControlPanel(browserPath, uiURL, appDir)
+	waitLocalServerReady := func(targetURL string, maxWait time.Duration) {
+		deadline := time.Now().Add(maxWait)
+		probeClient := &http.Client{
+			Timeout:   150 * time.Millisecond,
+			Transport: &http.Transport{Proxy: nil},
+		}
+		pingURL := strings.TrimRight(targetURL, "/") + "/api/ping"
+		for time.Now().Before(deadline) {
+			resp, rerr := probeClient.Get(pingURL)
+			if rerr == nil {
+				_ = resp.Body.Close()
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	launchUIWindow := func(browserPath string, isPortableCfT bool) {
+		waitLocalServerReady(uiURL, 500*time.Millisecond)
+		cmd, prof, _ := LaunchControlPanelWithMode(browserPath, uiURL, appDir, isPortableCfT)
 		if prof != "" {
 			uiMu.Lock()
 			uiProfile = prof
@@ -2131,8 +2205,9 @@ func main() {
 	}
 
 	// Startup environment check: detect Google Chrome / Portable Chrome / Microsoft Edge.
-	// If NO Chromium browser exists on the machine, automatically download & extract a portable
-	// Google Chrome kernel (zero admin rights) and auto-open the desktop window once ready.
+	// Headless automation (chromedp) uses startupEnv.ActivePath (preferring downloaded portable Chrome),
+	// while the visible desktop UI window uses FindUIBrowser (preferring standard system Chrome / Edge
+	// so users never see Chrome for Testing's warning bar).
 	startupEnv := InspectBrowserEnv(appDir, cfg.BrowserPath)
 	if startupEnv.Ready {
 		bot.Log("ok", "运行环境检测通过：%s（%s）", startupEnv.ActiveEngine, startupEnv.ActivePath)
@@ -2143,7 +2218,12 @@ func main() {
 			go bot.BootEmbeddedBrowser(bootCfg)
 		}
 		if !*noOpen {
-			launchUIWindow(startupEnv.ActivePath)
+			uiBrowser, isPortableUI := FindUIBrowser(appDir, cfg.BrowserPath)
+			if uiBrowser == "" {
+				uiBrowser = startupEnv.ActivePath
+				isPortableUI = isPortableChromePath(appDir, uiBrowser)
+			}
+			launchUIWindow(uiBrowser, isPortableUI)
 		}
 	} else {
 		bot.Log("warn", "运行环境检测：未检测到本机安装 Chrome 或 Edge 浏览器，正在自动下载便携版谷歌 Chrome 内核...")
@@ -2154,7 +2234,7 @@ func main() {
 				"检测到当前电脑未安装谷歌 Chrome 或 Edge 浏览器。\n\n软件正在后台自动从高速镜像下载【内置便携版谷歌 Chrome 内核】（免安装、无需管理员权限），完成后会自动弹出主界面，请稍候...",
 			)
 			// Try opening fallback system browser if any exists so the user can watch the live progress bar.
-			launchUIWindow("")
+			launchUIWindow("", false)
 		}
 		if !*noBootBrowser {
 			_ = envInstaller.StartInstall(func(chromePath string) {
@@ -2168,7 +2248,7 @@ func main() {
 					bot.broadcast("env_status", InspectBrowserEnv(appDir, c.BrowserPath))
 				}()
 				if !*noOpen && !lifecycle.everStreamed.Load() {
-					launchUIWindow(chromePath)
+					launchUIWindow(chromePath, true)
 				}
 			}, func(installErr error) {
 				if !*noOpen && !lifecycle.everStreamed.Load() {

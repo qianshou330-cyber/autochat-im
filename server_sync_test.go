@@ -428,11 +428,12 @@ func TestEmbeddedNunitoFontAndAuthBypass(t *testing.T) {
 		t.Fatalf("expected 200 on /login, got %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "/fonts/nunito-latin.woff2") || !strings.Contains(body, `referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css"`) {
-		t.Fatalf("expected /login page to include embedded Nunito and no-referrer LXGW 975 Yuan SC font declarations")
+	if !strings.Contains(body, "/fonts/nunito-latin.woff2") || !strings.Contains(body, `referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css"`) || !strings.Contains(body, `media="print"`) {
+		t.Fatalf("expected /login page to include embedded Nunito and non-blocking no-referrer LXGW 975 Yuan SC font declarations")
 	}
-	if !strings.Contains(string(indexHTML), `referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css"`) {
-		t.Fatalf("expected ui/index.html to include no-referrer LXGW 975 Yuan SC font declaration")
+	htmlStr := string(indexHTML)
+	if !strings.Contains(htmlStr, "https://fontsapi.zeoseven.com/184/main/result.css") || !strings.Contains(htmlStr, "no-referrer") {
+		t.Fatalf("expected ui/index.html to include async no-referrer LXGW 975 Yuan SC font loader")
 	}
 }
 

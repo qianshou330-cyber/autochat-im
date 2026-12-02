@@ -6,8 +6,6 @@
   <meta name="referrer" content="no-referrer" />
   <title>算力IM 自动登录发言助手 · 作者：新一</title>
   <link rel="icon" type="image/png" href="/avatar.png" />
-  <link rel="preconnect" href="https://fontsapi.zeoseven.com" crossorigin />
-  <link rel="stylesheet" referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css" />
   <style>
     @font-face {
       font-family: "Nunito Variable";
@@ -1905,6 +1903,62 @@
     .ai-tag.amber { background: #fef3c7; color: #b45309; border-color: #fcd34d; }
     .ai-tag.emerald { background: #dcfce7; color: #15803d; border-color: #86efac; }
     .ai-tag.violet { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+    .ai-tag.cyan { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+    .ai-mem-test-box {
+      border: 1px dashed #67e8f9;
+      background: #f8fdff;
+      border-radius: 10px;
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ai-mem-test-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 800;
+      color: #0e7490;
+    }
+    .ai-mem-test-row {
+      display: grid;
+      grid-template-columns: 1fr 86px auto;
+      gap: 5px;
+      align-items: center;
+    }
+    .ai-mem-test-results {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+    .ai-mem-hit-card {
+      background: #ffffff;
+      border: 1px solid #cffafe;
+      border-radius: 8px;
+      padding: 5px 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ai-mem-hit-head {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .ai-mem-hit-body {
+      font-size: 11px;
+      color: #334155;
+      line-height: 1.42;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
     .ai-draft-cust {
       font-size: 11.5px;
       color: #334155;
@@ -2061,7 +2115,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.5.3</span>
+      <span id="headerVersion" class="version-tag">v1.5.4</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2089,7 +2143,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.5.3</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.5.4</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2683,7 +2737,7 @@
           </div>
         </div>
 
-        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.3) -->
+        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.4) -->
         <div id="pane-ai" class="tab-panel" style="--tree-c:var(--c-rose);">
           <!-- Node 1: Watcher Control & Keyword Rules -->
           <div id="node-ai-control" class="m-node" data-node-id="node-ai-control" style="--nc:var(--c-rose);">
@@ -2898,6 +2952,20 @@
                   <button type="button" class="btn btn-outline btn-xs" onclick="toggleMemoryEditor(false)">收起</button>
                   <button type="button" id="btnAISaveMem" class="btn btn-primary btn-xs" onclick="saveLocalMemoryEditor()">保存到私有目录</button>
                 </div>
+              </div>
+
+              <!-- Local Sub-Millisecond Scenario Retrieval Self-Check (v1.5.4) -->
+              <div class="ai-mem-test-box">
+                <div class="ai-mem-test-head">
+                  <span>🎯 档案情景命中测试（毫秒级本地自检 · 0 消耗）</span>
+                  <span id="aiMemTestMeta" style="font-weight:600;color:#64748b;"></span>
+                </div>
+                <div class="ai-mem-test-row">
+                  <input type="text" id="aiMemTestQuery" placeholder="输入客户模拟提问，如：我想做市场怎么拓展" onkeydown="if(event.key==='Enter'){event.preventDefault();testMemoryScenarioRetrieve();}" />
+                  <input type="text" id="aiMemTestContact" placeholder="备注名(选填)" onkeydown="if(event.key==='Enter'){event.preventDefault();testMemoryScenarioRetrieve();}" />
+                  <button type="button" id="btnAIMemTestRetrieve" class="btn btn-soft-primary btn-xs" onclick="testMemoryScenarioRetrieve()">测试命中</button>
+                </div>
+                <div id="aiMemTestResult" class="ai-mem-test-results hidden"></div>
               </div>
 
               <!-- Hourly Manual-Reply Learning & Human-Approval Upload Section -->
@@ -3310,7 +3378,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.5.3</div>
+            <div id="modalCurVer" class="ver-pill">v1.5.4</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3390,7 +3458,7 @@ function doPost(e) {
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.5.3';
+    let currentVersion = '1.5.4';
     let latestUpdateInfo = null;
     let isUpdating = false;
     let isApplyingConfig = false;
@@ -3410,7 +3478,7 @@ function doPost(e) {
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
-    // Standalone AI Red-Dot Customer Service state (v1.5.3)
+    // Standalone AI Red-Dot Customer Service state (v1.5.4)
     let currentAIReplyMode = 'draft';
     let aiWatcherRunning = false;
     let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
@@ -5462,7 +5530,7 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
-        // AI Red-Dot Customer Service settings (v1.5.3)
+        // AI Red-Dot Customer Service settings (v1.5.4)
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
         setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
@@ -5572,7 +5640,7 @@ function doPost(e) {
         'ref_nick_style', 'ref_nick_count', 'newbie_nick_style', 'newbie_nick_count',
         'start_account_index', 'avatarFolderInput', 'avatarFileInput',
         'diningFolderInput', 'diningFileInput', 'accountTxtInput', 'syncImportInput',
-        'aiMemoryFileInput', 'aiMemoryEditorText'
+        'aiMemoryFileInput', 'aiMemoryEditorText', 'aiMemTestQuery', 'aiMemTestContact'
       ]);
       const handler = (e) => {
         if (isApplyingConfig) return;
@@ -6414,7 +6482,7 @@ function doPost(e) {
       updateRightNodeSummaries();
     }
 
-    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.3) ----
+    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.4) ----
     const DEFAULT_AI_PRESETS = [
       { id: 'gemini_free', label: 'Google Gemini（免费额度 · 推荐主力）', tag: '免费优先', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', hint: '100万上下文轻松吃下完整档案，海外直连极速，自动防 503/404 同 Key 级联切换' },
       { id: 'zhipu_free', label: '智谱 GLM-4-Flash（国内官方免费）', tag: '国内免费', proto: 'openai', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', hint: '国内直连免翻墙、128K 上下文，适合国内电脑或免费备用通道' },
@@ -6708,6 +6776,9 @@ function doPost(e) {
         if (item.matched_keyword) addTag('命中：' + item.matched_keyword, 'rose');
         if (item.unread_count > 0) addTag('未读 ' + item.unread_count, 'amber');
         if (item.matched_profile) addTag('档案：' + item.matched_profile, 'violet');
+        if (Array.isArray(item.matched_sections) && item.matched_sections.length > 0) {
+          addTag('🎯 命中情景：' + item.matched_sections.slice(0, 2).join(' · ') + (item.matched_sections.length > 2 ? (' +' + (item.matched_sections.length - 2)) : ''), 'cyan');
+        }
         if (item.used_model) addTag(item.used_model + (item.latency_ms ? (' · ' + item.latency_ms + 'ms') : ''), '');
         if (item.updated_at) addTag(item.updated_at, '');
         card.appendChild(tagsRow);
@@ -7393,6 +7464,77 @@ function doPost(e) {
       }
     }
 
+    async function testMemoryScenarioRetrieve() {
+      const qEl = document.getElementById('aiMemTestQuery');
+      const cEl = document.getElementById('aiMemTestContact');
+      const resEl = document.getElementById('aiMemTestResult');
+      const metaEl = document.getElementById('aiMemTestMeta');
+      const btn = document.getElementById('btnAIMemTestRetrieve');
+      const query = qEl ? qEl.value.trim() : '';
+      const contactName = cEl ? cEl.value.trim() : '';
+      if (!query && !contactName) {
+        showToast('请输入一句客户模拟提问或备注名再测试');
+        if (qEl) qEl.focus();
+        return;
+      }
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '检索中...'; }
+      try {
+        const res = await fetch('/api/ai/memory/test-retrieve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, contact_name: contactName, max_chunks: 6 })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast(data.error || '检索测试失败');
+          return;
+        }
+        const chunks = Array.isArray(data.chunks) ? data.chunks : [];
+        const us = Number(data.elapsed_us || 0);
+        const timeStr = us < 1000 ? (us + 'µs') : ((us / 1000).toFixed(1) + 'ms');
+        if (metaEl) {
+          metaEl.textContent = '共切块 ' + (data.total_chunks || 0) + ' 条 · 命中 ' + chunks.length + ' 条 · ' + timeStr;
+        }
+        if (resEl) {
+          resEl.classList.remove('hidden');
+          resEl.innerHTML = '';
+          if (chunks.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'dining-gallery-empty';
+            empty.style.padding = '8px';
+            empty.textContent = '未命中特定业务/方法条目（此类日常寒暄将自动保持纯温暖共情回复，不生硬推销）。';
+            resEl.appendChild(empty);
+          } else {
+            chunks.forEach((h, idx) => {
+              const card = document.createElement('div');
+              card.className = 'ai-mem-hit-card';
+              const head = document.createElement('div');
+              head.className = 'ai-mem-hit-head';
+              const pathTag = document.createElement('span');
+              pathTag.className = 'ai-tag cyan';
+              pathTag.textContent = '#' + (idx + 1) + ' ' + (h.section_path || h.title || '情景条目');
+              const kindTag = document.createElement('span');
+              kindTag.className = 'ai-tag';
+              kindTag.textContent = (h.kind_label || h.kind || '') + ' · 分值 ' + (h.score != null ? h.score : '-');
+              head.appendChild(pathTag);
+              head.appendChild(kindTag);
+              const body = document.createElement('div');
+              body.className = 'ai-mem-hit-body';
+              body.textContent = h.preview || h.content || '';
+              card.appendChild(head);
+              card.appendChild(body);
+              resEl.appendChild(card);
+            });
+          }
+        }
+      } catch (e) {
+        showToast('检索测试异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
     async function exportContactNotesMarkdown() {
       try {
         const res = await fetch('/api/ai/notes/export', { cache: 'no-store' });
@@ -7535,7 +7677,7 @@ function doPost(e) {
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.5.3';
+        currentVersion = data.version || '1.5.4';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
@@ -7782,6 +7924,18 @@ function doPost(e) {
     loadState();
     connectSSE();
     connectBrowserWS();
+
+    // Load optional Chinese rounded webfont asynchronously AFTER initial paint so
+    // unstable external CDN/Cloudflare latency can never block desktop window startup.
+    setTimeout(() => {
+      try {
+        const fontLink = document.createElement('link');
+        fontLink.rel = 'stylesheet';
+        fontLink.referrerPolicy = 'no-referrer';
+        fontLink.href = 'https://fontsapi.zeoseven.com/184/main/result.css';
+        document.head.appendChild(fontLink);
+      } catch (e) {}
+    }, 180);
   </script>
 </body>
 </html>

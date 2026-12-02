@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -597,4 +599,651 @@ func truncateRunes(s string, max int) string {
 		return s
 	}
 	return string(r[:max]) + "…"
+}
+
+// ---- Local Sub-Millisecond Markdown Scenario Precision Retrieval Engine (v1.5.4) ----
+
+// MemoryChunk represents one semantically meaningful section, scenario entry, table, or profile
+// parsed from the local Markdown memory archive.
+type MemoryChunk struct {
+	SectionPath string `json:"section_path"`
+	Title       string `json:"title"`
+	Content     string `json:"content"`
+	Kind        string `json:"kind"` // "learned" | "playbook" | "rule" | "profile" | "log" | "general"
+}
+
+// RetrievedMemoryChunk pairs a matched archive chunk with its retrieval relevance score.
+type RetrievedMemoryChunk struct {
+	Chunk MemoryChunk `json:"chunk"`
+	Score float64     `json:"score"`
+}
+
+var (
+	mdHeadingRe         = regexp.MustCompile(`^(#{1,4})\s+(.+?)\s*$`)
+	mdBoldBulletRe      = regexp.MustCompile(`^(?:[-*•]|\d+[.)、])\s+\*\*([^*]{2,48})\*\*(.*)$`)
+	mdDividerOnlyRe     = regexp.MustCompile(`^[-=*_\s]{3,}$`)
+	mdTableSepRe        = regexp.MustCompile(`^\|?[\s:|-]+\|[\s:|-]*$`)
+	mdProfileItemHeadRe = regexp.MustCompile(`对象[一二三四五六七八九十百0-9]*[：:]`)
+)
+
+func cleanMarkdownHeading(s string) string {
+	s = strings.TrimSpace(s)
+	// Unescape common Google Docs Markdown export backslash escapes (e.g. "5\.", "\+", "\=")
+	replacer := strings.NewReplacer(`\.`, ".", `\+`, "+", `\=`, "=", `\-`, "-", `\(`, "(", `\)`, ")", `\_`, "_")
+	s = replacer.Replace(s)
+	s = strings.TrimRight(s, "#：:")
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.TrimSpace(s)
+}
+
+func buildChunkSectionPath(headings [4]string, leafTitle string) string {
+	parts := make([]string, 0, 4)
+	for i, h := range headings {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		// Skip top-level H1 document title when deeper sub-headings or leaf title exist
+		if i == 0 && (strings.TrimSpace(headings[1]) != "" || strings.TrimSpace(headings[2]) != "" || strings.TrimSpace(leafTitle) != "") {
+			continue
+		}
+		parts = append(parts, h)
+	}
+	leafTitle = strings.TrimSpace(leafTitle)
+	if leafTitle != "" {
+		if len(parts) == 0 || !strings.EqualFold(parts[len(parts)-1], leafTitle) {
+			parts = append(parts, leafTitle)
+		}
+	}
+	if len(parts) > 2 {
+		parts = parts[len(parts)-2:]
+	}
+	if len(parts) == 0 {
+		return "通用档案条目"
+	}
+	return strings.Join(parts, " > ")
+}
+
+func classifyMemoryChunkKind(sectionPath, title, content string) string {
+	head := strings.ToLower(sectionPath + " " + title)
+	switch {
+	case containsAnySubstr(head, "人工审核", "学习增量", "实战学习", "审核归档"):
+		return "learned"
+	case containsAnySubstr(head, "更新记录", "协作与更新", "版本记录", "修改日志", "修订记录", "变更记录", "交接记录", "待办清单", "更新日志"):
+		return "log"
+	case mdProfileItemHeadRe.MatchString(head) || containsAnySubstr(head, "对象档案", "跟进对象", "客户档案", "重点跟进", "重点对象", "个人档案", "联系人档案", "客户画像", "单客"):
+		if !containsAnySubstr(head, "话术", "方法", "模板") {
+			return "profile"
+		}
+		return "playbook"
+	case containsAnySubstr(head, "话术", "方法", "实战", "应对", "异议", "质疑", "反驳", "拓展", "沟通", "技巧", "模板", "示例", "问答", "faq", "场景", "破冰", "激励", "分享", "发圈", "带团队"):
+		return "playbook"
+	case containsAnySubstr(head, "规则", "制度", "奖励", "报销", "补贴", "补助", "分润", "返佣", "提现", "充值", "流程", "标准", "政策", "阶梯", "机制", "条件", "待遇", "扶持", "支持", "表"):
+		return "rule"
+	}
+	if strings.Contains(content, "| ---") || strings.Contains(content, "|---") {
+		return "rule"
+	}
+	return "general"
+}
+
+func containsAnySubstr(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if sub != "" && strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// SplitMemoryArchiveChunks parses a Markdown memory archive (including learned addenda)
+// into fine-grained scenario, rule, table, and profile chunks with hierarchical breadcrumbs.
+func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
+	text := strings.TrimSpace(strings.ReplaceAll(fullText, "\r\n", "\n"))
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+
+	var headings [4]string
+	var chunks []MemoryChunk
+
+	curLeaf := ""
+	var buf []string
+
+	flush := func() {
+		body := strings.TrimSpace(strings.Join(buf, "\n"))
+		buf = nil
+		if body == "" || mdDividerOnlyRe.MatchString(body) {
+			curLeaf = ""
+			return
+		}
+		if len([]rune(body)) < 8 {
+			curLeaf = ""
+			return
+		}
+		title := curLeaf
+		if title == "" {
+			for i := 3; i >= 0; i-- {
+				if headings[i] != "" {
+					title = headings[i]
+					break
+				}
+			}
+		}
+		secPath := buildChunkSectionPath(headings, title)
+		kind := classifyMemoryChunkKind(secPath, title, body)
+		chunks = append(chunks, MemoryChunk{
+			SectionPath: secPath,
+			Title:       title,
+			Content:     body,
+			Kind:        kind,
+		})
+		curLeaf = ""
+	}
+
+	isTableRow := func(trimmed string) bool {
+		return strings.HasPrefix(trimmed, "|") && strings.Count(trimmed, "|") >= 2
+	}
+
+	for i := 0; i < len(lines); i++ {
+		rawLine := lines[i]
+		trimmed := strings.TrimSpace(rawLine)
+
+		// 1) Markdown heading (# / ## / ### / ####)
+		if m := mdHeadingRe.FindStringSubmatch(trimmed); len(m) == 3 {
+			flush()
+			lvl := len(m[1]) - 1
+			if lvl < 0 {
+				lvl = 0
+			}
+			if lvl > 3 {
+				lvl = 3
+			}
+			headings[lvl] = cleanMarkdownHeading(m[2])
+			for j := lvl + 1; j < 4; j++ {
+				headings[j] = ""
+			}
+			continue
+		}
+
+		// 2) Horizontal rule separator
+		if mdDividerOnlyRe.MatchString(trimmed) {
+			flush()
+			continue
+		}
+
+		// 3) Markdown table block (split huge tables in groups of 10 rows while preserving header)
+		if isTableRow(trimmed) && i+1 < len(lines) && mdTableSepRe.MatchString(strings.TrimSpace(lines[i+1])) {
+			flush()
+			headerLine := rawLine
+			sepLine := lines[i+1]
+			i += 2
+			var rows []string
+			for i < len(lines) && isTableRow(strings.TrimSpace(lines[i])) {
+				rows = append(rows, lines[i])
+				i++
+			}
+			i-- // outer loop increments
+			if len(rows) == 0 {
+				continue
+			}
+			const rowsPerChunk = 10
+			for start := 0; start < len(rows); start += rowsPerChunk {
+				end := start + rowsPerChunk
+				if end > len(rows) {
+					end = len(rows)
+				}
+				var tb strings.Builder
+				tb.WriteString(headerLine)
+				tb.WriteString("\n")
+				tb.WriteString(sepLine)
+				for _, r := range rows[start:end] {
+					tb.WriteString("\n")
+					tb.WriteString(r)
+				}
+				buf = []string{tb.String()}
+				flush()
+			}
+			continue
+		}
+
+		// 4) Top-level bold scenario/item bullet (no leading indentation):
+		// e.g. "- **市场拓展方法**：..." or "1. **常见质疑反驳**：..."
+		leadingSpaces := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
+		if leadingSpaces <= 1 {
+			if m := mdBoldBulletRe.FindStringSubmatch(trimmed); len(m) == 3 {
+				flush()
+				curLeaf = cleanMarkdownHeading(m[1])
+				buf = append(buf, rawLine)
+				continue
+			}
+		}
+
+		// 5) Regular content line
+		if trimmed == "" {
+			if len(buf) > 0 && buf[len(buf)-1] != "" {
+				buf = append(buf, "")
+			}
+			continue
+		}
+		buf = append(buf, rawLine)
+	}
+	flush()
+
+	return chunks
+}
+
+var commonChineseStopBigrams = map[string]struct{}{
+	"的是": {}, "了呢": {}, "了吗": {}, "什么": {}, "怎么": {}, "怎样": {}, "如何": {},
+	"这个": {}, "那个": {}, "一下": {}, "可以": {}, "我们": {}, "你们": {}, "他们": {},
+	"咱们": {}, "自己": {}, "现在": {}, "就是": {}, "还是": {}, "已经": {}, "因为": {},
+	"所以": {}, "如果": {}, "但是": {}, "然后": {}, "没有": {}, "不是": {}, "一个": {},
+	"一些": {}, "比较": {}, "非常": {}, "有点": {}, "真的": {}, "确实": {}, "其实": {},
+	"应该": {}, "知道": {}, "觉得": {}, "感觉": {}, "今天": {}, "明天": {}, "最近": {},
+	"这边": {}, "那边": {}, "哈哈": {}, "好的": {}, "嗯嗯": {}, "谢谢": {}, "您好": {},
+	"你好": {}, "请问": {}, "一下吧": {}, "有没有": {}, "能不能": {}, "是不是": {},
+}
+
+// Universal generic Chinese sales/customer-service synonym clusters (zero private terms).
+// When a customer's query matches any cue in a cluster, companion concepts are added as
+// retrieval expansion tokens so natural phrasing reliably hits formal playbook headings.
+var universalScenarioSynonymClusters = [][]string{
+	{
+		"做市场", "搞市场", "跑市场", "市场", "拓客", "拓展", "推广", "拉人", "招人", "拉新",
+		"引流", "开发客户", "带团队", "做团队", "团队", "发圈", "朋友圈", "邀约", "邀请",
+		"分享", "转介绍", "地推", "裂变", "起步", "怎么干", "怎么做", "怎么推", "怎么拓", "从哪入手", "方法", "实操",
+	},
+	{
+		"收益", "赚钱", "赚多少", "盈利", "利润", "回报", "复利", "分红", "利息", "奖励",
+		"提成", "佣金", "返佣", "分润", "补助", "补贴", "工资", "底薪", "收入", "待遇",
+		"政策", "阶梯", "级别", "升级", "业绩",
+	},
+	{
+		"报销", "吃饭", "请客", "聚餐", "餐补", "团建", "饭钱", "路费", "油费", "差旅",
+		"车费", "开车", "补贴", "费用", "扶持", "活动", "经费",
+	},
+	{
+		"骗人", "骗子", "骗局", "传销", "资金盘", "跑路", "合法", "合规", "靠谱", "安全",
+		"真假", "质疑", "怀疑", "反驳", "担心", "怕亏", "亏了", "赔了", "亏损", "包赔",
+		"保障", "风控", "稳不稳", "风险", "背书", "信任",
+	},
+	{
+		"充值", "入金", "打款", "转账", "提现", "提款", "出金", "到账", "手续费", "额度",
+		"加仓", "本金", "钱包", "账户", "绑卡",
+	},
+	{
+		"新人", "新手", "小白", "不会", "没经验", "培训", "学习", "带教", "指导", "开会",
+		"听课", "教程", "步骤", "流程", "操作", "上手", "成长",
+	},
+	{
+		"没时间", "太忙", "怕被拒绝", "拉不下脸", "不好意思", "没人脉", "朋友不信",
+		"家人反对", "犹豫", "观望", "再看看", "没信心", "坚持", "心态", "鼓励",
+	},
+}
+
+func normalizeRetrievalText(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			sb.WriteRune(r)
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			sb.WriteRune(r)
+		default:
+			sb.WriteByte(' ')
+		}
+	}
+	return sb.String()
+}
+
+func extractWeightedQueryTokens(text string, baseWeight float64, out map[string]float64) {
+	norm := normalizeRetrievalText(text)
+	if strings.TrimSpace(norm) == "" || baseWeight <= 0 {
+		return
+	}
+	addTok := func(tok string, w float64) {
+		if tok == "" {
+			return
+		}
+		if _, stop := commonChineseStopBigrams[tok]; stop {
+			return
+		}
+		if prev, ok := out[tok]; !ok || w > prev {
+			out[tok] = w
+		}
+	}
+
+	// Walk runs of contiguous Han runes or ASCII alphanumerics.
+	runes := []rune(norm)
+	for i := 0; i < len(runes); {
+		r := runes[i]
+		if unicode.Is(unicode.Han, r) {
+			j := i
+			for j < len(runes) && unicode.Is(unicode.Han, runes[j]) {
+				j++
+			}
+			seg := runes[i:j]
+			if len(seg) == 2 {
+				addTok(string(seg), baseWeight)
+			} else if len(seg) >= 3 {
+				for k := 0; k+2 <= len(seg); k++ {
+					addTok(string(seg[k:k+2]), baseWeight)
+				}
+				for k := 0; k+3 <= len(seg); k++ {
+					addTok(string(seg[k:k+3]), baseWeight*1.35)
+				}
+			}
+			i = j
+			continue
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			j := i
+			for j < len(runes) && ((runes[j] >= 'a' && runes[j] <= 'z') || (runes[j] >= '0' && runes[j] <= '9')) {
+				j++
+			}
+			if j-i >= 2 {
+				addTok(string(runes[i:j]), baseWeight)
+			}
+			i = j
+			continue
+		}
+		i++
+	}
+
+	// Universal synonym bridge expansion
+	compact := strings.ReplaceAll(norm, " ", "")
+	for _, cluster := range universalScenarioSynonymClusters {
+		matched := false
+		for _, cue := range cluster {
+			if strings.Contains(compact, cue) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			for _, companion := range cluster {
+				addTok(companion, baseWeight*0.75)
+			}
+		}
+	}
+}
+
+func extractContactNameKeys(contactName string) []string {
+	raw := strings.TrimSpace(contactName)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '-', '_', '/', '|', '·', '—', '(', ')', '（', '）', '[', ']', '【', '】', ',', '，', ':', '：':
+			return true
+		}
+		return false
+	})
+	seen := make(map[string]struct{}, len(parts)+1)
+	out := make([]string, 0, len(parts)+1)
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if len([]rune(s)) < 2 {
+			return
+		}
+		switch s {
+		case "客户", "好友", "微信", "联系人", "团队", "新人", "代理", "群友", "默认":
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	add(raw)
+	for _, p := range parts {
+		add(p)
+	}
+	return out
+}
+
+func extractRetrievalQueryText(messages []ChatMessageContext) (string, string) {
+	if len(messages) == 0 {
+		return "", ""
+	}
+	// Find trailing customer burst (or most recent customer burst if self spoke last)
+	end := len(messages) - 1
+	for end >= 0 && messages[end].Role != "customer" {
+		end--
+	}
+	var latestParts []string
+	if end >= 0 {
+		start := end
+		for start > 0 && messages[start-1].Role == "customer" {
+			start--
+		}
+		for i := start; i <= end; i++ {
+			if t := strings.TrimSpace(messages[i].Text); t != "" {
+				latestParts = append(latestParts, t)
+			}
+		}
+	}
+
+	// Up to 4 preceding context messages (excluding system notices)
+	var ctxParts []string
+	for i := len(messages) - 1; i >= 0 && len(ctxParts) < 4; i-- {
+		if messages[i].Role == "system" {
+			continue
+		}
+		if t := strings.TrimSpace(messages[i].Text); t != "" {
+			ctxParts = append(ctxParts, t)
+		}
+	}
+	return strings.Join(latestParts, " "), strings.Join(ctxParts, " ")
+}
+
+func chunkKindMultiplier(kind string) float64 {
+	switch kind {
+	case "learned":
+		return 1.45
+	case "playbook":
+		return 1.35
+	case "rule":
+		return 1.25
+	case "log":
+		return 0.25
+	default:
+		return 1.0
+	}
+}
+
+func chunkKindDisplayName(kind string) string {
+	switch kind {
+	case "learned":
+		return "人工审核学习增量"
+	case "playbook":
+		return "实战话术/方法"
+	case "rule":
+		return "制度/规则"
+	case "profile":
+		return "客户专属档案"
+	case "log":
+		return "历史记录"
+	default:
+		return "档案条目"
+	}
+}
+
+// RetrieveRelevantMemoryChunks runs sub-millisecond local hybrid retrieval over a Markdown
+// memory archive, returning the highest-signal scenario, playbook, rule, and contact-profile
+// chunks for the current customer conversation.
+func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatMessageContext, maxChunks int) []RetrievedMemoryChunk {
+	chunks := SplitMemoryArchiveChunks(fullText)
+	if len(chunks) == 0 {
+		return nil
+	}
+	if maxChunks <= 0 {
+		maxChunks = 6
+	}
+
+	latestBurst, recentCtx := extractRetrievalQueryText(messages)
+	queryTokens := make(map[string]float64, 64)
+	extractWeightedQueryTokens(latestBurst, 3.0, queryTokens)
+	extractWeightedQueryTokens(recentCtx, 1.0, queryTokens)
+	contactKeys := extractContactNameKeys(contactName)
+
+	if len(queryTokens) == 0 && len(contactKeys) == 0 {
+		return nil
+	}
+
+	type scored struct {
+		idx   int
+		chunk MemoryChunk
+		score float64
+	}
+	results := make([]scored, 0, len(chunks))
+
+	for idx, ch := range chunks {
+		titleNorm := strings.ReplaceAll(normalizeRetrievalText(ch.SectionPath+" "+ch.Title), " ", "")
+		bodyNorm := strings.ReplaceAll(normalizeRetrievalText(ch.Content), " ", "")
+		rawHeadLow := strings.ToLower(ch.SectionPath + " " + ch.Title)
+		rawBodyLow := strings.ToLower(ch.Content)
+
+		score := 0.0
+		for tok, w := range queryTokens {
+			if tok == "" {
+				continue
+			}
+			inTitle := strings.Contains(titleNorm, tok)
+			inBody := strings.Contains(bodyNorm, tok)
+			if inTitle {
+				score += 3.2 * w
+			}
+			if inBody {
+				score += 1.0 * w
+			}
+		}
+
+		// Contact-name专属档案匹配 & 防止其他客户档案串联干扰
+		contactHit := false
+		for _, ck := range contactKeys {
+			if strings.Contains(rawHeadLow, ck) || strings.Contains(rawBodyLow, ck) {
+				contactHit = true
+				break
+			}
+		}
+		if contactHit {
+			if ch.Kind == "profile" {
+				score += 24.0
+			} else {
+				score += 4.5
+			}
+		} else if ch.Kind == "profile" {
+			// Other customers' profiles should almost never pollute this customer's reply
+			score *= 0.18
+		}
+
+		// Kind weighting (boosts learned/playbook/rule, strongly down-weights historical logs)
+		score *= chunkKindMultiplier(ch.Kind)
+
+		// Mild length normalization so concise scenario cards aren't drowned out by huge blocks
+		runeLen := len([]rune(ch.Content))
+		if runeLen > 0 {
+			score /= 1.0 + 0.12*math.Log1p(float64(runeLen)/180.0)
+		}
+
+		if score >= 5.0 {
+			results = append(results, scored{idx: idx, chunk: ch, score: math.Round(score*10) / 10})
+		}
+	}
+
+	if len(results) == 0 {
+		return nil
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].score != results[j].score {
+			return results[i].score > results[j].score
+		}
+		return results[i].idx < results[j].idx
+	})
+
+	const maxTotalRunes = 3200
+	const maxSingleChunkRunes = 950
+	out := make([]RetrievedMemoryChunk, 0, maxChunks)
+	seenContent := make(map[string]struct{}, maxChunks)
+	usedRunes := 0
+
+	for _, r := range results {
+		if len(out) >= maxChunks {
+			break
+		}
+		sig := r.chunk.SectionPath + "|" + truncateRunes(r.chunk.Content, 60)
+		if _, dup := seenContent[sig]; dup {
+			continue
+		}
+		contentRunes := []rune(r.chunk.Content)
+		trimmedContent := r.chunk.Content
+		if len(contentRunes) > maxSingleChunkRunes {
+			trimmedContent = string(contentRunes[:maxSingleChunkRunes]) + "…"
+		}
+		cLen := len([]rune(trimmedContent))
+		if len(out) > 0 && usedRunes+cLen > maxTotalRunes {
+			continue
+		}
+		seenContent[sig] = struct{}{}
+		usedRunes += cLen
+		chCopy := r.chunk
+		chCopy.Content = trimmedContent
+		out = append(out, RetrievedMemoryChunk{
+			Chunk: chCopy,
+			Score: r.score,
+		})
+	}
+
+	return out
+}
+
+// FormatRetrievedMemorySection renders the top retrieved verbatim archive chunks
+// for high-priority injection right above the recent chat transcript in userPrompt.
+func FormatRetrievedMemorySection(chunks []RetrievedMemoryChunk) string {
+	if len(chunks) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for i, item := range chunks {
+		sb.WriteString(fmt.Sprintf("[%d] 《%s》（%s）\n", i+1, item.Chunk.SectionPath, chunkKindDisplayName(item.Chunk.Kind)))
+		sb.WriteString(strings.TrimSpace(item.Chunk.Content))
+		sb.WriteString("\n\n")
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// RetrievedChunkLabels returns deduplicated human-readable section labels for UI badges and logs.
+// Prefers the crisp leaf scenario Title so UI cyan pills never clip off the specific scenario name.
+func RetrievedChunkLabels(chunks []RetrievedMemoryChunk) []string {
+	if len(chunks) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(chunks))
+	out := make([]string, 0, len(chunks))
+	for _, c := range chunks {
+		lbl := strings.TrimSpace(c.Chunk.Title)
+		if lbl == "" {
+			lbl = strings.TrimSpace(c.Chunk.SectionPath)
+		}
+		if lbl == "" {
+			continue
+		}
+		lbl = truncateRunes(lbl, 28)
+		if _, ok := seen[lbl]; ok {
+			continue
+		}
+		seen[lbl] = struct{}{}
+		out = append(out, lbl)
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
 }

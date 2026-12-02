@@ -42,6 +42,7 @@ type ReplyDraftItem struct {
 	ContactName        string               `json:"contact_name"`
 	MatchedKeyword     string               `json:"matched_keyword"`
 	MatchedProfile     string               `json:"matched_profile"`
+	MatchedSections    []string             `json:"matched_sections,omitempty"`
 	Status             string               `json:"status"` // unread_pending | needs_review | needs_human | sending | sent | dismissed | error
 	UnreadCount        int                  `json:"unread_count"`
 	LastMsgID          string               `json:"last_msg_id"`
@@ -1627,6 +1628,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	}
 
 	item.MatchedProfile = aiRes.MatchedProfile
+	item.MatchedSections = append([]string(nil), aiRes.MatchedSections...)
 	item.IntentSummary = aiRes.IntentSummary
 	item.Segments = aiRes.Segments
 	item.Reason = aiRes.Reason
@@ -1634,6 +1636,9 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	item.UsedModel = aiRes.UsedModel
 	item.LatencyMs = aiRes.LatencyMs
 	item.FallbackNote = aiRes.FallbackNote
+	if len(item.MatchedSections) > 0 {
+		s.bot.Log("info", "🎯 客户「%s」精准命中档案情景：%s", contactName, strings.Join(item.MatchedSections, " ｜ "))
+	}
 	if aiRes.FallbackNote != "" {
 		s.bot.Log("warn", "🤖 %s", aiRes.FallbackNote)
 	}
@@ -2065,6 +2070,7 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 		return item, err
 	}
 	item.MatchedProfile = aiRes.MatchedProfile
+	item.MatchedSections = append([]string(nil), aiRes.MatchedSections...)
 	item.IntentSummary = aiRes.IntentSummary
 	item.Segments = aiRes.Segments
 	item.Reason = aiRes.Reason
@@ -2083,6 +2089,9 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 	s.mu.Lock()
 	s.upsertDraftLocked(item)
 	s.mu.Unlock()
+	if len(item.MatchedSections) > 0 {
+		s.bot.Log("info", "🎯 客户「%s」重生成命中档案情景：%s", item.ContactName, strings.Join(item.MatchedSections, " ｜ "))
+	}
 	s.bot.Log("ok", "🔄 已重新为「%s」生成 %d 段话术草稿（模型 %s · %dms）", item.ContactName, len(item.Segments), item.UsedModel, item.LatencyMs)
 	s.broadcastUpdate()
 	return item, nil

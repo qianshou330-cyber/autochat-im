@@ -268,3 +268,62 @@ func TestEnvInstallerRunSeqMarkBrowserReadyAndPortablePriority(t *testing.T) {
 	}
 }
 
+func TestUIBrowserPrefersStandardAndSuppressesCfTInfobar(t *testing.T) {
+	appDir := t.TempDir()
+	portable := filepath.Join(PortableChromeDir(appDir), "chrome-win64", "chrome.exe")
+	sysChrome := `C:\Program Files\Google\Chrome\Application\chrome.exe`
+	sysEdge := `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
+
+	if !isPortableChromePath(appDir, portable) {
+		t.Fatalf("expected portable path %q to be detected as portable Chrome for Testing", portable)
+	}
+	if isPortableChromePath(appDir, sysChrome) || isPortableChromePath(appDir, sysEdge) {
+		t.Fatalf("standard Chrome/Edge must not be flagged as portable Chrome for Testing")
+	}
+
+	// 1) System Chrome + Portable -> UI window chooses System Chrome (isPortable=false)
+	gotPath, isCfT := selectUIBrowser(appDir, "", sysChrome, sysEdge, "", portable)
+	if gotPath != sysChrome || isCfT {
+		t.Fatalf("expected System Chrome for UI shell, got (%q, %v)", gotPath, isCfT)
+	}
+
+	// 2) System Edge + Portable (most common Windows case after downloading portable Chrome) -> UI chooses Edge!
+	gotPath, isCfT = selectUIBrowser(appDir, "", "", sysEdge, "", portable)
+	if gotPath != sysEdge || isCfT {
+		t.Fatalf("expected System Edge for UI shell when Chrome absent, got (%q, %v)", gotPath, isCfT)
+	}
+
+	// 3) Bare PC (only Portable Chrome available) -> UI falls back to Portable Chrome with isPortable=true
+	gotPath, isCfT = selectUIBrowser(appDir, "", "", "", "", portable)
+	if gotPath != portable || !isCfT {
+		t.Fatalf("expected bare-PC portable fallback (%q, true), got (%q, %v)", portable, gotPath, isCfT)
+	}
+
+	// 4) Verify launch args: always --no-proxy-server; CfT-only --disable-infobars & --test-type=gpu
+	stdArgs := strings.Join(buildControlPanelArgs("http://127.0.0.1:18080", "/tmp/p", false), " ")
+	if !strings.Contains(stdArgs, "--no-proxy-server") || !strings.Contains(stdArgs, "--app=http://127.0.0.1:18080") {
+		t.Fatalf("standard UI args missing --no-proxy-server or --app: %s", stdArgs)
+	}
+	if strings.Contains(stdArgs, "--test-type=gpu") || strings.Contains(stdArgs, "--disable-infobars") {
+		t.Fatalf("standard Chrome/Edge UI args should not include CfT infobar flags: %s", stdArgs)
+	}
+
+	cftArgs := strings.Join(buildControlPanelArgs("http://127.0.0.1:18080", "/tmp/p", true), " ")
+	if !strings.Contains(cftArgs, "--no-proxy-server") || !strings.Contains(cftArgs, "--disable-infobars") || !strings.Contains(cftArgs, "--test-type=gpu") {
+		t.Fatalf("portable CfT fallback args must include --no-proxy-server, --disable-infobars, and --test-type=gpu: %s", cftArgs)
+	}
+}
+
+func TestIndexHTMLHasNoRenderBlockingExternalStylesheet(t *testing.T) {
+	html := string(indexHTML)
+	headEnd := strings.Index(strings.ToLower(html), "</head>")
+	if headEnd <= 0 {
+		t.Fatalf("missing </head> in embedded indexHTML")
+	}
+	head := html[:headEnd]
+	if strings.Contains(head, `<link rel="stylesheet"`) && strings.Contains(head, "https://") {
+		t.Fatalf("embedded indexHTML <head> must NOT contain synchronous render-blocking external stylesheets (causes white screen on slow/offline networks)")
+	}
+}
+
+

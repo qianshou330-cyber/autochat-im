@@ -277,8 +277,7 @@ func (a *ServerAuth) serveLoginPage(w http.ResponseWriter, r *http.Request) {
   <meta name="referrer" content="no-referrer" />
   <title>算力IM 助手 · 云端控制台登录</title>
   <link rel="icon" type="image/png" href="/avatar.png" />
-  <link rel="preconnect" href="https://fontsapi.zeoseven.com" crossorigin />
-  <link rel="stylesheet" referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css" />
+  <link rel="stylesheet" media="print" onload="this.media='all'" referrerpolicy="no-referrer" href="https://fontsapi.zeoseven.com/184/main/result.css" />
   <style>
     @font-face {
       font-family: "Nunito Variable";

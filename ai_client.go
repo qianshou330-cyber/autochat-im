@@ -146,16 +146,17 @@ type AIReplyRequest struct {
 
 // AIReplyResult holds the parsed AI reply segments and diagnostic metadata.
 type AIReplyResult struct {
-	ShouldReply    bool     `json:"should_reply"`
-	NeedsHuman     bool     `json:"needs_human,omitempty"`
-	MatchedProfile string   `json:"matched_profile"`
-	IntentSummary  string   `json:"intent_summary"`
-	Segments       []string `json:"segments"`
-	Reason         string   `json:"reason"`
-	UsedChannel    string   `json:"used_channel"` // "primary" or "fallback"
-	UsedModel      string   `json:"used_model"`
-	LatencyMs      int64    `json:"latency_ms"`
-	FallbackNote   string   `json:"fallback_note,omitempty"`
+	ShouldReply     bool     `json:"should_reply"`
+	NeedsHuman      bool     `json:"needs_human,omitempty"`
+	MatchedProfile  string   `json:"matched_profile"`
+	MatchedSections []string `json:"matched_sections,omitempty"`
+	IntentSummary   string   `json:"intent_summary"`
+	Segments        []string `json:"segments"`
+	Reason          string   `json:"reason"`
+	UsedChannel     string   `json:"used_channel"` // "primary" or "fallback"
+	UsedModel       string   `json:"used_model"`
+	LatencyMs       int64    `json:"latency_ms"`
+	FallbackNote    string   `json:"fallback_note,omitempty"`
 }
 
 type llmHTTPError struct {
@@ -394,8 +395,16 @@ func TestLLMChannel(ctx context.Context, ch LLMChannelConfig) (usedModel string,
 }
 
 func buildReplyPrompts(req AIReplyRequest) (string, string) {
+	sysPrompt, userPrompt, _ := buildReplyPromptsWithRetrieval(req)
+	return sysPrompt, userPrompt
+}
+
+func buildReplyPromptsWithRetrieval(req AIReplyRequest) (string, string, []string) {
+	retrieved := RetrieveRelevantMemoryChunks(req.MemoryArchive, req.ContactName, req.Messages, 6)
+	matchedLabels := RetrievedChunkLabels(retrieved)
+
 	var sys strings.Builder
-	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】中的角色设定、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
+	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
 	if mem := BuildEffectiveMemoryPrompt(req.MemoryArchive, req.ContactName, 48000); mem != "" {
 		sys.WriteString("========== 【前置记忆与话术标准档案】 ==========\n")
 		sys.WriteString(mem)
@@ -408,21 +417,21 @@ func buildReplyPrompts(req AIReplyRequest) (string, string) {
 		sys.WriteString(strings.TrimSpace(req.ExtraPrompt))
 		sys.WriteString("\n\n")
 	}
-	sys.WriteString("【1 对 1 私聊口吻与篇幅硬约束】\n")
-	sys.WriteString("1. 场景隔离：这是 1 对 1 私聊日常聊天，切忌把档案里大群开会/演讲的长篇大论、说教或制度清单照搬进来。\n")
-	sys.WriteString("2. 极其接地气、温和、共情力强：用熟人唠家常的大白话，先真正接住对方当下的情绪和现实处境，语气柔和踏实，绝不端架子、不生硬催促、不说官方客服套话。\n")
-	sys.WriteString("3. 标点与表情：基本纯文字大白话，偶尔顺着语气用逗号或空格断句，极少用表情（情绪特别暖时最多偶尔 1 个 😊 或 👍，不要每句都发表情）。\n")
-	sys.WriteString("4. 共情与业务分寸：客户只是聊日常、分享生活或倾诉辛苦时，就纯共情暖心接话，绝不生硬硬拐业务；只有对方主动问到或话题自然搭上边时，才轻柔顺嘴带一句。\n")
-	sys.WriteString("5. 简短就能把问题讲清楚：一次只回应客户当下最关心的这 1 件事，绝不长篇大论，不一次性堆砌多条数字和规则；日常总字数尽量控制在 20~85 字以内。\n")
+	sys.WriteString("【1 对 1 私聊口吻、干货直出与篇幅硬约束】\n")
+	sys.WriteString("1. 干货保真 + 口吻私聊自然化：只要【🎯 本次对话精准命中的档案情景原条】或【前置记忆档案】里写明了具体做法、实操步骤、时间点、报销/奖励数字、异议反驳或生动比喻，当客户问到对应情景时【必须原汁原味保留这些核心干货并直接讲清楚】，仅去掉“各位伙伴晚上好、今天开会讲三点”这类大群主持腔，自然转成 1 对 1 接地气私聊口吻（可顺带称呼对方昵称/姐/哥），绝不能因为条款位于开会或话术章节就回避或丢掉里面的实操方法！\n")
+	sys.WriteString("2. 严禁空洞敷衍与画饼拖延：只要档案或命中原条里已经写明了具体方法、规则、时间点或话术，必须当场用大白话直接把干货讲给对方听！严禁回复“回头我把实用的拓展方法发你”“回头把方法发你”“晚点整理给你”“回头把表发你瞅瞅”等空洞搪塞话术！\n")
+	sys.WriteString("3. 极其接地气、温和、共情力强：用熟人唠家常的大白话，先真正接住对方当下的情绪和现实处境，语气柔和踏实，绝不端架子、不生硬催促、不说官方客服套话。\n")
+	sys.WriteString("4. 标点与表情：基本纯文字大白话，偶尔顺着语气用逗号或空格断句，极少用表情（情绪特别暖时最多偶尔 1 个 😊 或 👍，不要每句都发表情）。\n")
+	sys.WriteString("5. 共情与干货分寸（绝不长篇大论）：客户只是聊日常、分享生活或倾诉辛苦时，保持 1~2 句简短温暖纯共情（约 20~60 字），绝不硬拐业务；当客户明确问到具体做法、拓展方法、规则、报销、收益或质疑且命中了档案情景原条时，先简短接住情绪或肯定决心，紧接着把命中原条里最核心的实操动作、关键时间点或数字一次讲透（总计约 70~150 字），绝不长篇大论也不藏着掖着。\n")
 	if req.SplitSegments {
-		sys.WriteString("6. 按真人习惯拆成 1~2 句短消息（复杂问题最多 3 句，每句约 8~35 字，禁止出现“1. 2. 3.”条列或大段落），放入 segments 数组。\n")
+		sys.WriteString("6. 按真人私聊打字习惯分气泡发送：纯日常闲聊拆 1~2 条短气泡（每条 10~35 字）；命中具体方法/规则情景时，自然拆成 2~3 条短气泡连发（每条约 20~60 字，禁止“1. 2. 3.”公文编号或大段落），第 1 条接住情绪或给出核心动作一，第 2~3 条把具体步骤、时间点、报销或保障要点直接讲透，放入 segments 数组。\n")
 	} else {
-		sys.WriteString("6. 合并为 1 条精炼温和的大白话短回复放入 segments 数组（仅 1 个元素）。\n")
+		sys.WriteString("6. 合并为 1 条接地气大白话短回复放入 segments 数组（仅 1 个元素）；命中具体方法/规则时直接把核心实操动作与关键时间点讲透，不画大饼。\n")
 	}
 	sys.WriteString("7. 未知与核查类事项【严禁盲回】：如果客户询问具体的个人账目/提现到账查询、申请加仓/特批/报销审批，或问到档案里根本没写过的细节，严禁编造或客套敷衍，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
 	sys.WriteString("8. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔或括号舞台说明。\n")
 	sys.WriteString("9. 必须严格输出一个合法 JSON 对象（不要加多余解释），字段格式如下：\n")
-	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一句简短大白话","第二句自然接话"],"reason":"简短说明依据"}`)
+	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条接地气短气泡","第二条直给具体做法与关键时间点"],"reason":"简短说明依据（若采用了命中原条，请写明引用了哪一条情景）"}`)
 
 	var usr strings.Builder
 	usr.WriteString(fmt.Sprintf("【客户完整备注名】：%s\n", strings.TrimSpace(req.ContactName)))
@@ -434,6 +443,11 @@ func buildReplyPrompts(req AIReplyRequest) (string, string) {
 		for _, n := range req.ContactNotes {
 			usr.WriteString(fmt.Sprintf("- [%s] 客户曾说「%s」｜意图：%s｜我方曾回：%s\n", n.Time, n.CustomerMsg, n.IntentSummary, n.ReplySummary))
 		}
+	}
+	if formatted := FormatRetrievedMemorySection(retrieved); formatted != "" {
+		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 必须优先直接采用）】 ==========\n")
+		usr.WriteString(formatted)
+		usr.WriteString("\n========== 【精准命中原条结束（若与客户最新提问相关，请保真里面的核心动作/时间点/数字，转成 2~3 条接地气私聊短气泡直给，严禁回复“回头发你”）】 ==========\n")
 	}
 	usr.WriteString("\n【近期私聊记录（按时间从旧到新）】：\n")
 	if len(req.Messages) == 0 {
@@ -457,8 +471,8 @@ func buildReplyPrompts(req AIReplyRequest) (string, string) {
 	if strings.TrimSpace(req.RegenerateHint) != "" {
 		usr.WriteString("\n【人工微调重写要求】：" + strings.TrimSpace(req.RegenerateHint) + "\n")
 	}
-	usr.WriteString("\n请结合档案和上述最新上下文，输出严格 JSON 格式的结果。")
-	return sys.String(), usr.String()
+	usr.WriteString("\n请结合【🎯 本次对话精准命中的档案情景原条】、完整档案和上述最新上下文，输出严格 JSON 格式的结果。")
+	return sys.String(), usr.String(), matchedLabels
 }
 
 var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
@@ -572,12 +586,13 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		Temperature: cfg.AIReplyTemperature,
 	}
 
-	sysPrompt, userPrompt := buildReplyPrompts(req)
+	sysPrompt, userPrompt, matchedSections := buildReplyPromptsWithRetrieval(req)
 	t0 := time.Now()
 
 	raw, usedModel, err := invokeLLMChannel(ctx, primary, sysPrompt, userPrompt)
 	if err == nil {
 		res := ParseAIReplyOutput(raw, req.SplitSegments)
+		res.MatchedSections = matchedSections
 		res.UsedChannel = "primary"
 		res.UsedModel = usedModel
 		res.LatencyMs = time.Since(t0).Milliseconds()
@@ -601,6 +616,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		return AIReplyResult{}, fmt.Errorf("主通道失败(%v)，备用通道也失败(%v)", primaryErr, fbErr)
 	}
 	res := ParseAIReplyOutput(rawFB, req.SplitSegments)
+	res.MatchedSections = matchedSections
 	res.UsedChannel = "fallback"
 	res.UsedModel = fbModel
 	res.LatencyMs = time.Since(t1).Milliseconds()
