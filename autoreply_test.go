@@ -1326,10 +1326,132 @@ func TestMemoryArchiveScenarioRetrievalAndAntiStallingPrompt(t *testing.T) {
 	if !strings.Contains(userPrompt, "🎯 【本次对话精准命中的档案情景原条") || !strings.Contains(userPrompt, "7:30") {
 		t.Fatalf("userPrompt missing highlighted retrieved scenario block")
 	}
-	if !strings.Contains(sysPrompt, "严禁空洞敷衍与画饼拖延") || !strings.Contains(sysPrompt, "2~3 条短气泡连发") {
+	if !strings.Contains(sysPrompt, "严禁任何形式的推迟与画饼拖延") || !strings.Contains(sysPrompt, "2~3 条短气泡连发") {
 		t.Fatalf("sysPrompt missing anti-stalling or 2-3 bubble guidance")
 	}
 }
+
+func TestAntiStallingSelfCheckAndEmojiIntentCarryover(t *testing.T) {
+	archive := "# 团队沟通档案\n\n### 高频实战话术库\n\n" +
+		"- **市场拓展方法**：起步做市场就抓三件事：第一张开嘴，请身边信任的朋友吃饭喝茶轻松聊，团建聚餐提前报备可报销；第二迈开腿，开车跑周边市场面对面沟通，路费也能报销；第三坚持滚动发圈，每天锁定 7:30、11:50、17:50、21:30 四个时段发新删旧。\n"
+
+	// 1) Cross-emoji intent carryover: customer asked "怎么发展市场" earlier, then sent "[微笑]"
+	msgs := []ChatMessageContext{
+		{Role: "customer", Text: "我想跟着好好干，具体怎么发展市场呢"},
+		{Role: "self", Text: "有想法很好，身体先注意休息"},
+		{Role: "customer", Text: "[微笑]"},
+	}
+	primaryQ, carried := ExtractPrimaryCustomerQuestion(msgs)
+	if !carried || !strings.Contains(primaryQ, "怎么发展市场") {
+		t.Fatalf("expected carried primary question containing 怎么发展市场, got (%q, %v)", primaryQ, carried)
+	}
+	hits := RetrieveRelevantMemoryChunks(archive, "测试客户", msgs, 6)
+	if len(hits) == 0 || !strings.Contains(hits[0].Chunk.Title, "市场拓展方法") {
+		t.Fatalf("expected Top-1 hit to be 市场拓展方法 across trailing emoji, got: %+v", RetrievedChunkLabels(hits))
+	}
+
+	// 2) Guard A: Must catch disguised time-deferral stalling ("等明天精神了，我直接把张开嘴迈开腿还有发圈的实招教你")
+	stallingDraft := AIReplyResult{
+		ShouldReply: true,
+		Segments: []string{
+			"看到你笑眯眯的，看来这劲头已经拿出来了呀。",
+			"今天先把身子骨养好，等明天精神了，我直接把张开嘴迈开腿还有发圈的实招教你，保准你上手顺溜。",
+		},
+	}
+	if issue, need := detectStallingOrHollowReply(stallingDraft, hits, msgs); !need || issue == "" {
+		t.Fatalf("expected detectStallingOrHollowReply to catch disguised tomorrow-stalling draft")
+	}
+
+	// 3) Guard B: Must catch hollow short teaser missing all concrete details
+	hollowDraft := AIReplyResult{
+		ShouldReply: true,
+		Segments:    []string{"做市场其实就是张开嘴、迈开腿、多发圈，咱们一起加油干就行。"},
+	}
+	if issue, need := detectStallingOrHollowReply(hollowDraft, hits, msgs); !need || issue == "" {
+		t.Fatalf("expected detectStallingOrHollowReply to catch hollow heading-only teaser")
+	}
+
+	// 4) Concrete direct-delivery reply MUST PASS without rewrite
+	goodDraft := AIReplyResult{
+		ShouldReply: true,
+		Segments: []string{
+			"起步做市场其实就三招：先约身边信得过的朋友吃饭喝茶聊，团建聚餐提前报备公司给报销；想跑周边市场开车去，路费也能报销。",
+			"线上就坚持每天 7:30、11:50、17:50、21:30 四个时段滚动发圈，发新删旧保持朋友圈清爽真实。",
+		},
+	}
+	if issue, need := detectStallingOrHollowReply(goodDraft, hits, msgs); need {
+		t.Fatalf("concrete direct-delivery reply should NOT trigger rewrite, got issue=%q", issue)
+	}
+
+	// 5) Pure casual chat with no high-score actionable chunk MUST NOT trigger rewrite
+	if issue, need := detectStallingOrHollowReply(stallingDraft, nil, []ChatMessageContext{{Role: "customer", Text: "今天好累刚到家"}}); need {
+		t.Fatalf("casual chat with no matched playbook should NOT trigger rewrite, got issue=%q", issue)
+	}
+
+	// 6) End-to-end 1-shot automatic corrective rewrite via mock OpenAI server
+	var calls atomic.Int32
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		var content string
+		if n == 1 {
+			// Simulate lightweight LLM slipping into disguised stalling on attempt #1
+			content = `{"should_reply":true,"needs_human":false,"matched_profile":"测试","intent_summary":"问发展市场","segments":["今天先养好身子骨，等明天精神了再把张开嘴迈开腿发圈实招教你"],"reason":"测试"}`
+		} else {
+			// Verify corrective rewrite prompt was sent on attempt #2
+			bodyBytes, _ := readAllLimit(r.Body, 256*1024)
+			if !strings.Contains(string(bodyBytes), "自动质检拦截") {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			content = `{"should_reply":true,"needs_human":false,"matched_profile":"测试","intent_summary":"问发展市场","segments":["做市场直接抓三件事：先约信得过的朋友吃饭喝茶聊，团建聚餐提前报备都能报销；开车跑周边市场路费也给报销。","平时坚持每天 7:30、11:50、17:50、21:30 四个时段滚动发圈，发新删旧保持真实感。"],"reason":"纠偏重写直给干货"}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": content}}},
+		})
+	}))
+	defer mockSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.AIReplyPrimaryProto = "openai"
+	cfg.AIReplyPrimaryURL = mockSrv.URL
+	cfg.AIReplyPrimaryModel = "mock-fast"
+	cfg.AIReplyPrimaryKey = "sk-test"
+	cfg.AIReplySplitSegments = true
+
+	res, err := GenerateAIReply(context.Background(), cfg, AIReplyRequest{
+		ContactName:   "测试客户",
+		MemoryArchive: archive,
+		ExtraPrompt:   "通常 1~2 句短消息（每句 8~30 字）",
+		SplitSegments: true,
+		Messages:      msgs,
+	})
+	if err != nil {
+		t.Fatalf("GenerateAIReply failed: %v", err)
+	}
+	if calls.Load() != 2 || !res.GuardRewritten {
+		t.Fatalf("expected 1-shot guard rewrite (calls=2, GuardRewritten=true), got calls=%d GuardRewritten=%v", calls.Load(), res.GuardRewritten)
+	}
+	joined := strings.Join(res.Segments, " ")
+	if !strings.Contains(joined, "7:30") || !strings.Contains(joined, "报销") || strings.Contains(joined, "明天") {
+		t.Fatalf("rewritten reply did not deliver concrete methods cleanly: %s", joined)
+	}
+}
+
+func readAllLimit(r interface{ Read([]byte) (int, error) }, max int64) ([]byte, error) {
+	var buf bytes.Buffer
+	tmp := make([]byte, 4096)
+	for int64(buf.Len()) < max {
+		n, err := r.Read(tmp)
+		if n > 0 {
+			buf.Write(tmp[:n])
+		}
+		if err != nil {
+			break
+		}
+	}
+	return buf.Bytes(), nil
+}
+
 
 
 

@@ -851,7 +851,7 @@ var commonChineseStopBigrams = map[string]struct{}{
 // retrieval expansion tokens so natural phrasing reliably hits formal playbook headings.
 var universalScenarioSynonymClusters = [][]string{
 	{
-		"做市场", "搞市场", "跑市场", "市场", "拓客", "拓展", "推广", "拉人", "招人", "拉新",
+		"做市场", "搞市场", "跑市场", "发展市场", "发展团队", "市场", "拓客", "拓展", "推广", "拉人", "招人", "拉新",
 		"引流", "开发客户", "带团队", "做团队", "团队", "发圈", "朋友圈", "邀约", "邀请",
 		"分享", "转介绍", "地推", "裂变", "起步", "怎么干", "怎么做", "怎么推", "怎么拓", "从哪入手", "方法", "实操",
 	},
@@ -1007,31 +1007,98 @@ func extractContactNameKeys(contactName string) []string {
 	return out
 }
 
-func extractRetrievalQueryText(messages []ChatMessageContext) (string, string) {
-	if len(messages) == 0 {
-		return "", ""
+var bracketEmojiRe = regexp.MustCompile(`\[[^\]]{1,10}\]`)
+
+var lowSignalAckWords = map[string]struct{}{
+	"好": {}, "好的": {}, "好嘞": {}, "好哒": {}, "好呀": {}, "行": {}, "行的": {}, "行吧": {},
+	"嗯": {}, "嗯嗯": {}, "嗯呢": {}, "哦": {}, "哦哦": {}, "收到": {}, "明白": {}, "知道了": {},
+	"了解": {}, "谢谢": {}, "感谢": {}, "多谢": {}, "哈哈": {}, "哈哈哈": {}, "呵呵": {}, "嘿嘿": {},
+	"ok": {}, "yes": {}, "666": {}, "厉害": {}, "牛": {}, "赞": {}, "加油": {}, "可以": {},
+	"没问题": {}, "太好了": {}, "辛苦了": {}, "早安": {}, "晚安": {}, "在吗": {}, "在么": {}, "你好": {}, "您好": {},
+}
+
+func isLowSignalCustomerText(text string) bool {
+	stripped := bracketEmojiRe.ReplaceAllString(strings.TrimSpace(text), "")
+	core := strings.ReplaceAll(normalizeRetrievalText(stripped), " ", "")
+	if core == "" {
+		return true
 	}
-	// Find trailing customer burst (or most recent customer burst if self spoke last)
+	if _, ok := lowSignalAckWords[core]; ok {
+		return true
+	}
+	if len([]rune(core)) <= 2 {
+		// Short 2-char domain terms like "报销"/"提现"/"发圈"/"市场" still carry real intent.
+		if containsAnySubstr(core, "市场", "报销", "提现", "提款", "发圈", "骗人", "收益", "复利", "加仓", "团队", "拓展", "推广", "奖励", "补助", "亏损", "包赔") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// ExtractPrimaryCustomerQuestion locates the customer's most recent substantive question.
+// If the trailing customer message(s) are only emojis (e.g. "[微笑]", "😊") or short fillers
+// ("好的", "嗯嗯"), it carries over the most recent substantive customer question from recent turns
+// so neither retrieval nor the LLM loses focus on what the customer actually asked.
+func ExtractPrimaryCustomerQuestion(messages []ChatMessageContext) (string, bool) {
+	if len(messages) == 0 {
+		return "", false
+	}
 	end := len(messages) - 1
 	for end >= 0 && messages[end].Role != "customer" {
 		end--
 	}
-	var latestParts []string
-	if end >= 0 {
-		start := end
-		for start > 0 && messages[start-1].Role == "customer" {
-			start--
+	if end < 0 {
+		return "", false
+	}
+	start := end
+	for start > 0 && messages[start-1].Role == "customer" {
+		start--
+	}
+	var substantiveLatest []string
+	var rawLatest []string
+	for i := start; i <= end; i++ {
+		t := strings.TrimSpace(messages[i].Text)
+		if t == "" {
+			continue
 		}
-		for i := start; i <= end; i++ {
-			if t := strings.TrimSpace(messages[i].Text); t != "" {
-				latestParts = append(latestParts, t)
-			}
+		rawLatest = append(rawLatest, t)
+		if !isLowSignalCustomerText(t) {
+			substantiveLatest = append(substantiveLatest, t)
 		}
 	}
+	if len(substantiveLatest) > 0 {
+		return strings.Join(substantiveLatest, " "), false
+	}
 
-	// Up to 4 preceding context messages (excluding system notices)
+	// Trailing customer burst was only emoji / short acknowledgement -> look back up to 8 turns
+	// for the most recent substantive customer question.
+	checked := 0
+	for i := start - 1; i >= 0 && checked < 8; i-- {
+		if messages[i].Role == "system" {
+			continue
+		}
+		checked++
+		if messages[i].Role != "customer" {
+			continue
+		}
+		t := strings.TrimSpace(messages[i].Text)
+		if t != "" && !isLowSignalCustomerText(t) {
+			return t, true
+		}
+	}
+	return strings.Join(rawLatest, " "), false
+}
+
+func extractRetrievalQueryText(messages []ChatMessageContext) (string, string) {
+	if len(messages) == 0 {
+		return "", ""
+	}
+	primary, _ := ExtractPrimaryCustomerQuestion(messages)
+
+	// Up to 6 recent non-system messages as secondary context
 	var ctxParts []string
-	for i := len(messages) - 1; i >= 0 && len(ctxParts) < 4; i-- {
+	for i := len(messages) - 1; i >= 0 && len(ctxParts) < 6; i-- {
 		if messages[i].Role == "system" {
 			continue
 		}
@@ -1039,7 +1106,7 @@ func extractRetrievalQueryText(messages []ChatMessageContext) (string, string) {
 			ctxParts = append(ctxParts, t)
 		}
 	}
-	return strings.Join(latestParts, " "), strings.Join(ctxParts, " ")
+	return primary, strings.Join(ctxParts, " ")
 }
 
 func chunkKindMultiplier(kind string) float64 {

@@ -157,6 +157,7 @@ type AIReplyResult struct {
 	UsedModel       string   `json:"used_model"`
 	LatencyMs       int64    `json:"latency_ms"`
 	FallbackNote    string   `json:"fallback_note,omitempty"`
+	GuardRewritten  bool     `json:"guard_rewritten,omitempty"`
 }
 
 type llmHTTPError struct {
@@ -395,13 +396,19 @@ func TestLLMChannel(ctx context.Context, ch LLMChannelConfig) (usedModel string,
 }
 
 func buildReplyPrompts(req AIReplyRequest) (string, string) {
-	sysPrompt, userPrompt, _ := buildReplyPromptsWithRetrieval(req)
+	sysPrompt, userPrompt, _, _ := buildReplyPromptsDetailed(req)
 	return sysPrompt, userPrompt
 }
 
 func buildReplyPromptsWithRetrieval(req AIReplyRequest) (string, string, []string) {
+	sysPrompt, userPrompt, matchedLabels, _ := buildReplyPromptsDetailed(req)
+	return sysPrompt, userPrompt, matchedLabels
+}
+
+func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []RetrievedMemoryChunk) {
 	retrieved := RetrieveRelevantMemoryChunks(req.MemoryArchive, req.ContactName, req.Messages, 6)
 	matchedLabels := RetrievedChunkLabels(retrieved)
+	primaryQ, carriedFromEarlier := ExtractPrimaryCustomerQuestion(req.Messages)
 
 	var sys strings.Builder
 	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
@@ -413,30 +420,40 @@ func buildReplyPromptsWithRetrieval(req AIReplyRequest) (string, string, []strin
 		sys.WriteString("（当前尚未载入专属记忆档案，请以自然接地气、温和有共情力的中文日常口语回复。）\n\n")
 	}
 	if strings.TrimSpace(req.ExtraPrompt) != "" {
-		sys.WriteString("【专属私聊风格与附加指令（高优先级）】\n")
+		sys.WriteString("【基础日常语气与称呼参考（注意：仅用于称呼和日常闲聊风格；当客户问具体方法/规则并命中档案情景时，若此处存在“每句 8~30 字”或“只带一句”等旧版简短限制，必须以下方「干货落地直出铁律」为最高优先级！）】\n")
 		sys.WriteString(strings.TrimSpace(req.ExtraPrompt))
 		sys.WriteString("\n\n")
 	}
-	sys.WriteString("【1 对 1 私聊口吻、干货直出与篇幅硬约束】\n")
-	sys.WriteString("1. 干货保真 + 口吻私聊自然化：只要【🎯 本次对话精准命中的档案情景原条】或【前置记忆档案】里写明了具体做法、实操步骤、时间点、报销/奖励数字、异议反驳或生动比喻，当客户问到对应情景时【必须原汁原味保留这些核心干货并直接讲清楚】，仅去掉“各位伙伴晚上好、今天开会讲三点”这类大群主持腔，自然转成 1 对 1 接地气私聊口吻（可顺带称呼对方昵称/姐/哥），绝不能因为条款位于开会或话术章节就回避或丢掉里面的实操方法！\n")
-	sys.WriteString("2. 严禁空洞敷衍与画饼拖延：只要档案或命中原条里已经写明了具体方法、规则、时间点或话术，必须当场用大白话直接把干货讲给对方听！严禁回复“回头我把实用的拓展方法发你”“回头把方法发你”“晚点整理给你”“回头把表发你瞅瞅”等空洞搪塞话术！\n")
-	sys.WriteString("3. 极其接地气、温和、共情力强：用熟人唠家常的大白话，先真正接住对方当下的情绪和现实处境，语气柔和踏实，绝不端架子、不生硬催促、不说官方客服套话。\n")
+	sys.WriteString("【1 对 1 私聊口吻、干货落地直出与反画饼铁律（最高优先级 · 高于上方附加指令的字数限制）】\n")
+	sys.WriteString("1. 干货保真 + 当场展开实操细节（严禁只报名词空壳，数字时间点零误差）：只要【🎯 本次对话精准命中的档案情景原条】或【前置记忆档案】里写明了具体做法、实操动作、关键时间点、报销/奖励数字、异议反驳或生动比喻，当客户问到对应情景时【必须当场把具体怎么做、时间点和费用/保障细节直接展开讲透】！原条里出现的具体时间点、金额档位、比例和天数必须 100% 原样精准保留，严禁四舍五入、顺口改错或瞎编！严禁只丢出几个概念名词（例如只说“把张开嘴迈开腿发圈的实招教你”却不解释怎么请客报销、怎么跑市场报销、每天哪几个时间点发新删旧）！仅去掉“各位伙伴晚上好、今天开会讲三点”这类大群主持腔，自然转成 1 对 1 接地气私聊口吻。\n")
+	sys.WriteString("2. 严禁任何形式的推迟与画饼拖延：只要档案或命中原条里已经写明了具体方法、规则、时间点或话术，必须当下立刻用大白话直接讲给对方听！严禁回复任何把干货推到以后的话术（包括但不限于“回头再发你”“晚点整理给你”“等明天精神了再教你”“等你养好身子骨再教你”“改天细聊”“后面一步步教你”“慢慢跟你讲”）！\n")
+	sys.WriteString("3. 干净利落的大白话，拒绝油腻戏精腔：极其接地气、温和踏实、共情力强，用熟人直爽聊天的大白话；严禁出现“看到你笑眯眯的”“先把身子骨养好”“保准你上手顺溜”等悬浮戏精或老气套话，也不说官方客服套话。\n")
 	sys.WriteString("4. 标点与表情：基本纯文字大白话，偶尔顺着语气用逗号或空格断句，极少用表情（情绪特别暖时最多偶尔 1 个 😊 或 👍，不要每句都发表情）。\n")
-	sys.WriteString("5. 共情与干货分寸（绝不长篇大论）：客户只是聊日常、分享生活或倾诉辛苦时，保持 1~2 句简短温暖纯共情（约 20~60 字），绝不硬拐业务；当客户明确问到具体做法、拓展方法、规则、报销、收益或质疑且命中了档案情景原条时，先简短接住情绪或肯定决心，紧接着把命中原条里最核心的实操动作、关键时间点或数字一次讲透（总计约 70~150 字），绝不长篇大论也不藏着掖着。\n")
+	sys.WriteString("5. 共情与干货分寸（绝不长篇大论）：客户只是聊日常、分享生活或倾诉辛苦时，保持 1~2 句简短温暖纯共情（约 20~60 字），绝不硬拐业务；当客户问到具体做法、发展/拓展市场、规则、报销、收益或质疑且命中了档案情景原条时，干货完整度高于短句偏好，先一句简短肯定想法，紧接着把命中原条里的核心实操动作、关键时间点和报销/保障要点一次讲透（总计约 80~180 字），绝不长篇大论也不藏着掖着。\n")
 	if req.SplitSegments {
-		sys.WriteString("6. 按真人私聊打字习惯分气泡发送：纯日常闲聊拆 1~2 条短气泡（每条 10~35 字）；命中具体方法/规则情景时，自然拆成 2~3 条短气泡连发（每条约 20~60 字，禁止“1. 2. 3.”公文编号或大段落），第 1 条接住情绪或给出核心动作一，第 2~3 条把具体步骤、时间点、报销或保障要点直接讲透，放入 segments 数组。\n")
+		sys.WriteString("6. 按真人私聊打字习惯分气泡发送：纯日常闲聊拆 1~2 条短气泡（每条 10~35 字）；命中具体方法/规则情景时，自然拆成 2~3 条短气泡连发（每条约 25~75 字，禁止“1. 2. 3.”公文编号或大段落），第 1 条肯定想法并直接讲清前 1~2 个核心动作与费用支持，第 2~3 条把具体时间点、实操技巧和当下就能开始的一小步讲明白，放入 segments 数组。\n")
 	} else {
-		sys.WriteString("6. 合并为 1 条接地气大白话短回复放入 segments 数组（仅 1 个元素）；命中具体方法/规则时直接把核心实操动作与关键时间点讲透，不画大饼。\n")
+		sys.WriteString("6. 合并为 1 条接地气大白话回复放入 segments 数组（仅 1 个元素）；命中具体方法/规则时直接把核心实操动作、费用支持与关键时间点一次讲透，不画大饼。\n")
 	}
+	sys.WriteString("【反面画饼 vs 满分落地示范（仅供领会表达结构，具体方法/数字/时间点必须严格以本次命中原条为准）】\n")
+	sys.WriteString("- ❌ 错误（拖延画饼+只报名词空壳+油腻腔）：“看到你笑眯眯的，今天先把身子骨养好，等明天精神了，我直接把拓展和发圈的实招教你，保准你上手顺溜。”\n")
+	sys.WriteString("- ✅ 满分（不拖延、直给具体动作+费用报销+固定时段+轻松落地一步）：[\"有这个想法挺好，其实起步做市场没那么复杂，第一步就是约身边信得过的朋友吃饭喝茶聊聊，按规矩提前报备聚餐费都能报销；想跑周边市场开车去，路费也能按标准报销。\",\"平时线上就坚持每天固定四个黄金时段滚动发圈，发新删旧保持朋友圈干净真实，分享时先展示自己的真实成果，朋友看得见自然愿意了解。\",\"你这几天先想想身边哪几个朋友平时聊得来，想约哪位提前跟我说，我帮着一起聊就行。\"]\n")
 	sys.WriteString("7. 未知与核查类事项【严禁盲回】：如果客户询问具体的个人账目/提现到账查询、申请加仓/特批/报销审批，或问到档案里根本没写过的细节，严禁编造或客套敷衍，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
 	sys.WriteString("8. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔或括号舞台说明。\n")
 	sys.WriteString("9. 必须严格输出一个合法 JSON 对象（不要加多余解释），字段格式如下：\n")
-	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条接地气短气泡","第二条直给具体做法与关键时间点"],"reason":"简短说明依据（若采用了命中原条，请写明引用了哪一条情景）"}`)
+	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条接地气短气泡（直给核心动作与费用支持）","第二条直给具体时间点与实操细节"],"reason":"简短说明依据（写明引用了哪一条命中情景的哪些具体实操点）"}`)
 
 	var usr strings.Builder
 	usr.WriteString(fmt.Sprintf("【客户完整备注名】：%s\n", strings.TrimSpace(req.ContactName)))
 	if strings.TrimSpace(req.MatchedKeyword) != "" {
 		usr.WriteString(fmt.Sprintf("【命中监控关键词】：%s\n", strings.TrimSpace(req.MatchedKeyword)))
+	}
+	if primaryQ != "" {
+		if carriedFromEarlier {
+			usr.WriteString(fmt.Sprintf("【⚠️ 客户当前核心待答主问（最新一条仅为表情/短附和，切勿只围着表情寒暄或推到明天，请直接围绕此主问用命中原条给出具体实操答案）】：%s\n", primaryQ))
+		} else if len(retrieved) > 0 {
+			usr.WriteString(fmt.Sprintf("【客户当前核心待答主问】：%s\n", primaryQ))
+		}
 	}
 	if len(req.ContactNotes) > 0 {
 		usr.WriteString("\n【本机沉淀的该客户近期交互备忘】：\n")
@@ -445,9 +462,9 @@ func buildReplyPromptsWithRetrieval(req AIReplyRequest) (string, string, []strin
 		}
 	}
 	if formatted := FormatRetrievedMemorySection(retrieved); formatted != "" {
-		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 必须优先直接采用）】 ==========\n")
+		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 必须当场把具体做法/时间点/数字讲透）】 ==========\n")
 		usr.WriteString(formatted)
-		usr.WriteString("\n========== 【精准命中原条结束（若与客户最新提问相关，请保真里面的核心动作/时间点/数字，转成 2~3 条接地气私聊短气泡直给，严禁回复“回头发你”）】 ==========\n")
+		usr.WriteString("\n========== 【精准命中原条结束（必须直接展开原条中的具体动作、时间点与费用/保障规则，转成 2~3 条接地气私聊短气泡直给，严禁只报名词或说“等明天/回头教你”）】 ==========\n")
 	}
 	usr.WriteString("\n【近期私聊记录（按时间从旧到新）】：\n")
 	if len(req.Messages) == 0 {
@@ -471,8 +488,58 @@ func buildReplyPromptsWithRetrieval(req AIReplyRequest) (string, string, []strin
 	if strings.TrimSpace(req.RegenerateHint) != "" {
 		usr.WriteString("\n【人工微调重写要求】：" + strings.TrimSpace(req.RegenerateHint) + "\n")
 	}
-	usr.WriteString("\n请结合【🎯 本次对话精准命中的档案情景原条】、完整档案和上述最新上下文，输出严格 JSON 格式的结果。")
-	return sys.String(), usr.String(), matchedLabels
+	usr.WriteString("\n请结合【🎯 本次对话精准命中的档案情景原条】、完整档案和上述最新上下文，当场给出落地干货，输出严格 JSON 格式的结果。")
+	return sys.String(), usr.String(), matchedLabels, retrieved
+}
+
+var (
+	stallingDeferRe   = regexp.MustCompile(`(?:回头|改天|明天|后天|晚点|过两天|过几天|有空|等有空|精神了|养好|休息好|歇好了|好点了|方便了|后面|待会|稍后|下回|之后|一步步).{0,18}(?:发你|给你|教你|细说|细聊|再聊|再讲|讲给你|整理|展开|实招|方法|干货|表格)`)
+	stallingReverseRe = regexp.MustCompile(`(?:方法|实招|干货|技巧|步骤|细节|表格).{0,12}(?:回头|改天|明天|晚点|过两天|有空|精神了|休息好|后面|待会|稍后).{0,8}(?:发|给|教|讲|聊)`)
+	concreteDetailRe  = regexp.MustCompile(`(?:\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|随时退|到账|复利|手续费|实盘|三方|旁听|案例|执照)`)
+)
+
+// detectStallingOrHollowReply runs a sub-millisecond deterministic quality check after the
+// LLM's first reply. When a high-signal playbook/rule archive chunk matched, it catches
+// disguised time-deferral ("等明天精神了再教你") and hollow heading-only teasers so GenerateAIReply
+// can trigger one silent corrective rewrite.
+func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryChunk, messages []ChatMessageContext) (string, bool) {
+	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
+		return "", false
+	}
+	var topActionable *RetrievedMemoryChunk
+	for i := range retrieved {
+		k := retrieved[i].Chunk.Kind
+		if (k == "playbook" || k == "rule" || k == "learned") && retrieved[i].Score >= 15.0 {
+			topActionable = &retrieved[i]
+			break
+		}
+	}
+	if topActionable == nil {
+		return "", false
+	}
+
+	joined := strings.TrimSpace(strings.Join(res.Segments, " "))
+	if joined == "" {
+		return "", false
+	}
+
+	// Guard A: Any disguised time-deferral stalling ("等明天精神了把实招教你" / "回头我把方法发你")
+	if stallingDeferRe.MatchString(joined) || stallingReverseRe.MatchString(joined) {
+		return "回复包含推迟/画饼拖延话术（如明天/回头再教），未当场把档案里的具体方法讲出来", true
+	}
+
+	// Guard B: Hollow teaser (top matched archive chunk has concrete details/numbers/times/reimbursement,
+	// yet the generated reply is very short or omits all concrete actionable details)
+	chunkHasConcrete := concreteDetailRe.MatchString(topActionable.Chunk.Content)
+	if chunkHasConcrete {
+		replyConcreteHits := len(concreteDetailRe.FindAllString(joined, -1))
+		totalRunes := len([]rune(joined))
+		if replyConcreteHits == 0 && totalRunes < 95 {
+			return fmt.Sprintf("精准命中了《%s》但回复仅 %d 字且未展开原条里的具体动作/时间点/费用或保障细节", topActionable.Chunk.Title, totalRunes), true
+		}
+	}
+
+	return "", false
 }
 
 var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
@@ -586,16 +653,47 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		Temperature: cfg.AIReplyTemperature,
 	}
 
-	sysPrompt, userPrompt, matchedSections := buildReplyPromptsWithRetrieval(req)
-	t0 := time.Now()
+	sysPrompt, userPrompt, matchedSections, retrieved := buildReplyPromptsDetailed(req)
 
-	raw, usedModel, err := invokeLLMChannel(ctx, primary, sysPrompt, userPrompt)
-	if err == nil {
+	invokeAndGuard := func(ch LLMChannelConfig, channelName string) (AIReplyResult, error) {
+		t0 := time.Now()
+		raw, usedModel, err := invokeLLMChannel(ctx, ch, sysPrompt, userPrompt)
+		if err != nil {
+			return AIReplyResult{}, err
+		}
 		res := ParseAIReplyOutput(raw, req.SplitSegments)
+		if issue, needRewrite := detectStallingOrHollowReply(res, retrieved, req.Messages); needRewrite && ctx.Err() == nil {
+			rewritePrompt := userPrompt + fmt.Sprintf(
+				"\n\n【🚨 自动质检拦截 · 请立即纠偏重写（最高优先级）】\n"+
+					"你刚才生成的草稿是：%s\n"+
+					"被拦截原因：%s\n"+
+					"请立即按以下 3 条硬标准重写：\n"+
+					"1. 彻底删除任何“等明天/回头/改天/休息好了再教你/发你”等推迟话术，也不要围着表情或“笑眯眯/身子骨/上手顺溜”凑字数；\n"+
+					"2. 必须当场把上方【🎯 本次对话精准命中的档案情景原条】里的具体实操动作、费用/报销规则、具体时间点或核心论据用大白话直接讲透；\n"+
+					"3. 输出 2~3 条接地气自然短气泡（总计 90~180 字，每条 25~75 字，无公文编号），严格返回合法 JSON 对象！",
+				strings.Join(res.Segments, " / "),
+				issue,
+			)
+			if raw2, model2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt); err2 == nil {
+				res2 := ParseAIReplyOutput(raw2, req.SplitSegments)
+				if res2.ShouldReply && !res2.NeedsHuman && len(res2.Segments) > 0 {
+					res = res2
+					res.GuardRewritten = true
+					if model2 != "" {
+						usedModel = model2
+					}
+				}
+			}
+		}
 		res.MatchedSections = matchedSections
-		res.UsedChannel = "primary"
+		res.UsedChannel = channelName
 		res.UsedModel = usedModel
 		res.LatencyMs = time.Since(t0).Milliseconds()
+		return res, nil
+	}
+
+	res, err := invokeAndGuard(primary, "primary")
+	if err == nil {
 		return res, nil
 	}
 
@@ -610,18 +708,12 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		return AIReplyResult{}, fmt.Errorf("主模型通道调用失败: %w", primaryErr)
 	}
 
-	t1 := time.Now()
-	rawFB, fbModel, fbErr := invokeLLMChannel(ctx, fallback, sysPrompt, userPrompt)
+	resFB, fbErr := invokeAndGuard(fallback, "fallback")
 	if fbErr != nil {
 		return AIReplyResult{}, fmt.Errorf("主通道失败(%v)，备用通道也失败(%v)", primaryErr, fbErr)
 	}
-	res := ParseAIReplyOutput(rawFB, req.SplitSegments)
-	res.MatchedSections = matchedSections
-	res.UsedChannel = "fallback"
-	res.UsedModel = fbModel
-	res.LatencyMs = time.Since(t1).Milliseconds()
-	res.FallbackNote = fmt.Sprintf("主通道异常已自动切换至备用模型 %s", fbModel)
-	return res, nil
+	resFB.FallbackNote = fmt.Sprintf("主通道异常已自动切换至备用模型 %s", resFB.UsedModel)
+	return resFB, nil
 }
 
 // LearningDigestResult holds the structured Markdown addendum distilled from human replies.

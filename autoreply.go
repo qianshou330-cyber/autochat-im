@@ -1639,6 +1639,9 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	if len(item.MatchedSections) > 0 {
 		s.bot.Log("info", "🎯 客户「%s」精准命中档案情景：%s", contactName, strings.Join(item.MatchedSections, " ｜ "))
 	}
+	if aiRes.GuardRewritten {
+		s.bot.Log("info", "🛡️ 客户「%s」检测到空壳/拖延草稿，已自动纠偏重写为档案落地干货", contactName)
+	}
 	if aiRes.FallbackNote != "" {
 		s.bot.Log("warn", "🤖 %s", aiRes.FallbackNote)
 	}
@@ -2091,6 +2094,9 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 	s.mu.Unlock()
 	if len(item.MatchedSections) > 0 {
 		s.bot.Log("info", "🎯 客户「%s」重生成命中档案情景：%s", item.ContactName, strings.Join(item.MatchedSections, " ｜ "))
+	}
+	if aiRes.GuardRewritten {
+		s.bot.Log("info", "🛡️ 客户「%s」重生成触发反画饼质检，已自动纠偏重写为落地干货", item.ContactName)
 	}
 	s.bot.Log("ok", "🔄 已重新为「%s」生成 %d 段话术草稿（模型 %s · %dms）", item.ContactName, len(item.Segments), item.UsedModel, item.LatencyMs)
 	s.broadcastUpdate()
