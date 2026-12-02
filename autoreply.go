@@ -1672,6 +1672,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		Messages:       scraped.Messages,
 		ContactNotes:   contactNotes,
 		MemoryArchive:  memText,
+		HardRedlines:   cfg.AIReplyHardRedlines,
 		ExtraPrompt:    cfg.AIReplyExtraPrompt,
 		SplitSegments:  cfg.AIReplySplitSegments,
 	})
@@ -1700,7 +1701,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		s.bot.Log("info", "🎯 客户「%s」精准命中档案情景：%s", contactName, strings.Join(item.MatchedSections, " ｜ "))
 	}
 	if aiRes.GuardRewritten {
-		s.bot.Log("info", "🛡️ 客户「%s」触发质量哨兵（去AI味/称呼辈分/地点核对/反画饼），已自动静默纠偏重写", contactName)
+		s.bot.Log("info", "🛡️ 客户「%s」触发五合一质检哨兵（硬红线/去AI味/称呼辈分/地点核对/反画饼），已自动静默纠偏重写", contactName)
 	}
 	if aiRes.FallbackNote != "" {
 		s.bot.Log("warn", "🤖 %s", aiRes.FallbackNote)
@@ -2133,6 +2134,7 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 		Messages:       item.ContextMessages,
 		ContactNotes:   contactNotes,
 		MemoryArchive:  memText,
+		HardRedlines:   cfg.AIReplyHardRedlines,
 		ExtraPrompt:    cfg.AIReplyExtraPrompt,
 		RegenerateHint: strings.TrimSpace(hint),
 		SplitSegments:  cfg.AIReplySplitSegments,

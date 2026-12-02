@@ -1764,6 +1764,114 @@ func TestV157ConciseToneBoundaryAddressingLocationAndJSONHardening(t *testing.T)
 	}
 }
 
+func TestV158HardRedlinesConfigRetrievalAndPolicyContradictionSentinel(t *testing.T) {
+	// 1) Config.AIReplyHardRedlines round-trip normalization
+	cfg := DefaultConfig()
+	cfg.AIReplyHardRedlines = "1. 没充值不能进群，必须完成充值成为正式成员后才能进群\r\n2. 平时保留底仓有锁仓，严禁说“不搞锁仓/无锁仓”，想退随时可申请退出、推荐人奖励收回\r\n3. 严禁再说“11月30日”"
+	cfg.Normalize()
+	if strings.Contains(cfg.AIReplyHardRedlines, "\r\n") {
+		t.Fatalf("expected Normalize to convert CRLF to LF in AIReplyHardRedlines")
+	}
+	items := parseHardRedlineItems(cfg.AIReplyHardRedlines)
+	if len(items) != 3 {
+		t.Fatalf("expected 3 parsed redline items, got %d: %v", len(items), items)
+	}
+
+	// 2) Hybrid RAG retrieval hits both group-entry threshold and base-position lockup/exit rules
+	archive := "# 团队沟通档案\n\n### 报销与业务底线\n\n" +
+		"- **进群硬规矩**：没充值/未充值一律不能进群，必须先完成充值成为正式成员后才能进群；未充值前可发官网、看真实提现记录或约吃饭喝茶聊了解。\n\n" +
+		"- **锁仓底仓与退出**：平时账户有锁仓/保留底仓，除底仓外盈利满 800 随时提现；不想做了随时可以申请退出结算本金，推荐人对应的推荐奖励按规收回。\n"
+
+	hitsGroup := RetrieveRelevantMemoryChunks(archive, "测试客户", []ChatMessageContext{{Role: "customer", Text: "朋友还没充值，能先拉他进大群旁听看看吗"}}, 4)
+	if len(hitsGroup) == 0 || !strings.Contains(hitsGroup[0].Chunk.Title, "进群") {
+		t.Fatalf("expected Top-1 hit for unpaid group-entry query to be 进群 rule, got: %+v", RetrievedChunkLabels(hitsGroup))
+	}
+	hitsLock := RetrieveRelevantMemoryChunks(archive, "测试客户", []ChatMessageContext{{Role: "customer", Text: "平时有没有锁仓呀，不想做了怎么退出"}}, 4)
+	if len(hitsLock) == 0 || !strings.Contains(hitsLock[0].Chunk.Title, "锁仓") {
+		t.Fatalf("expected Top-1 hit for lockup/exit query to be 锁仓 rule, got: %+v", RetrievedChunkLabels(hitsLock))
+	}
+
+	// 3) Prompt injects top-pinned hard redlines + real current date
+	req := AIReplyRequest{
+		ContactName:   "测试客户",
+		MemoryArchive: archive,
+		HardRedlines:  cfg.AIReplyHardRedlines,
+		SplitSegments: true,
+		Messages:      []ChatMessageContext{{Role: "customer", Text: "平时有锁仓吗"}},
+	}
+	_, usrPrompt := buildReplyPrompts(req)
+	for _, must := range []string{"【硬性业务红线（最高优先级", "【今日真实日期】：", "没充值/未充值一律不能进群", "平时账户有锁仓/保留底仓机制"} {
+		if !strings.Contains(usrPrompt, must) {
+			t.Fatalf("expected userPrompt to contain %q", must)
+		}
+	}
+
+	// 4) Policy contradiction sentinel: unpaid group entry, lockup denial, and dynamic custom bans
+	// 4a) Unpaid group entry violations MUST be caught
+	for _, bad := range []string{
+		"可以先拉你朋友进群看看氛围",
+		"让你朋友先进大群旁听了解下",
+		"没充值也可以进群先感受一下",
+	} {
+		if issues, hit := detectPolicyContradiction(AIReplyResult{ShouldReply: true, Segments: []string{bad}}, req); !hit || len(issues) == 0 {
+			t.Fatalf("expected unpaid group-entry violation to be caught: %q", bad)
+		}
+	}
+	// Compliant refusal MUST NOT trigger false positive
+	if issues, hit := detectPolicyContradiction(AIReplyResult{ShouldReply: true, Segments: []string{"没充值是不能进群的，必须先充值成为正式成员才能进，未充值前发官网或看你自己真实提现记录就行"}}, req); hit {
+		t.Fatalf("compliant unpaid group-entry refusal must NOT be flagged: %v", issues)
+	}
+
+	// 4b) Lockup / base-position denials MUST be caught (exact screenshot phrasing!)
+	for _, bad := range []string{
+		"而且提现随时自由，不搞那些虚头巴脑的锁仓套路。",
+		"放心吧我们没有锁仓，随时进出。",
+		"我们这边是零锁仓，不用留底仓。",
+	} {
+		if issues, hit := detectPolicyContradiction(AIReplyResult{ShouldReply: true, Segments: []string{bad}}, req); !hit || len(issues) == 0 {
+			t.Fatalf("expected lockup denial to be caught: %q", bad)
+		}
+	}
+	// Compliant lockup/exit explanation MUST NOT trigger false positive
+	if issues, hit := detectPolicyContradiction(AIReplyResult{ShouldReply: true, Segments: []string{"平时是需要保留底仓有锁仓的，除底仓外盈利满800随时提现，不想做了随时可以申请退出结算本金，推荐人奖励按规收回"}}, req); hit {
+		t.Fatalf("compliant lockup/exit explanation must NOT be flagged: %v", issues)
+	}
+
+	// 4c) Dynamic custom forbidden phrase ("严禁再说“11月30日”") MUST be caught
+	if issues, hit := detectPolicyContradiction(AIReplyResult{ShouldReply: true, Segments: []string{"本月提款补贴日是11月30日，记得提前申请"}}, req); !hit || len(issues) == 0 {
+		t.Fatalf("expected dynamic forbidden phrase 11月30日 to be caught")
+	}
+
+	// 5) End-to-end 1-shot silent corrective rewrite when LLM violates lockup redline on attempt #1
+	var calls atomic.Int32
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		content := `{"should_reply":true,"needs_human":false,"matched_profile":"答疑","intent_summary":"问锁仓","segments":["直接把我们的底牌亮出来给他看：提现随时自由，不搞那些虚头巴脑的锁仓套路。"],"reason":"初稿"}`
+		if n >= 2 {
+			content = `{"should_reply":true,"needs_human":false,"matched_profile":"答疑","intent_summary":"问锁仓","segments":["平时是需要保留底仓有锁仓的，除底仓外盈利满800随时提现","如果后面不想做了，随时可以申请退出结算本金，推荐人对应的奖励按规收回就行"],"reason":"纠偏合规"}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": content}},
+			},
+		})
+	}))
+	defer mockSrv.Close()
+	cfgOA := DefaultConfig()
+	cfgOA.AIReplyPrimaryProto = "openai"
+	cfgOA.AIReplyPrimaryURL = mockSrv.URL
+	cfgOA.AIReplyPrimaryModel = "mock-policy"
+	cfgOA.AIReplyPrimaryKey = "sk-test"
+	resRW, err := GenerateAIReply(context.Background(), cfgOA, req)
+	if err != nil || calls.Load() != 2 || !resRW.GuardRewritten {
+		t.Fatalf("expected 1-shot policy contradiction rewrite (calls=2, GuardRewritten=true), got err=%v calls=%d res=%+v", err, calls.Load(), resRW)
+	}
+	joined := strings.Join(resRW.Segments, " ")
+	if strings.Contains(joined, "不搞") || !strings.Contains(joined, "保留底仓") || !strings.Contains(joined, "收回") {
+		t.Fatalf("rewritten reply did not adhere to lockup/exit redline: %s", joined)
+	}
+}
+
 
 
 

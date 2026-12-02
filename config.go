@@ -117,6 +117,7 @@ type Config struct {
 	AIReplyMemoryUploadURL   string  `json:"ai_reply_memory_upload_url"`  // optional Google Apps Script doPost URL (blank = auto-reuse sync URL if Apps Script)
 	AIReplyLearnEnabled      bool    `json:"ai_reply_learn_enabled"`      // capture manual human replies and distill learning proposals
 	AIReplyLearnIntervalMin  int     `json:"ai_reply_learn_interval_min"` // hourly learning digest cadence in minutes (15~1440, default 60)
+	AIReplyHardRedlines      string  `json:"ai_reply_hard_redlines"`      // highest-priority per-line business redlines & fact overrides (hot-reloaded & cloud-synced)
 	AIReplyExtraPrompt       string  `json:"ai_reply_extra_prompt"`       // optional user custom instructions appended to system prompt
 	AIReplyTemperature       float64 `json:"ai_reply_temperature"`        // model temperature (0.0~1.2, default 0.55)
 	AIReplyPrimaryPreset     string  `json:"ai_reply_primary_preset"`     // e.g. "gemini_free", "zhipu_free", "deepseek", ...
@@ -216,6 +217,7 @@ func DefaultConfig() Config {
 		AIReplyMemoryUploadURL:   "",
 		AIReplyLearnEnabled:      true,
 		AIReplyLearnIntervalMin:  60,
+		AIReplyHardRedlines:      "",
 		AIReplyExtraPrompt:       "",
 		AIReplyTemperature:       0.55,
 		AIReplyPrimaryPreset:     "gemini_free",
@@ -447,6 +449,7 @@ func (c *Config) Normalize() {
 	if c.AIReplyLearnIntervalMin > 1440 {
 		c.AIReplyLearnIntervalMin = 1440
 	}
+	c.AIReplyHardRedlines = strings.TrimSpace(strings.ReplaceAll(c.AIReplyHardRedlines, "\r\n", "\n"))
 	c.AIReplyExtraPrompt = strings.TrimSpace(c.AIReplyExtraPrompt)
 	if c.AIReplyTemperature < 0 || c.AIReplyTemperature > 1.2 || math.IsNaN(c.AIReplyTemperature) {
 		c.AIReplyTemperature = 0.55

@@ -2115,7 +2115,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.5.7</span>
+      <span id="headerVersion" class="version-tag">v1.5.8</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2143,7 +2143,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.5.7</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.5.8</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2737,7 +2737,7 @@
           </div>
         </div>
 
-        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.7) -->
+        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.8) -->
         <div id="pane-ai" class="tab-panel" style="--tree-c:var(--c-rose);">
           <!-- Node 1: Watcher Control & Keyword Rules -->
           <div id="node-ai-control" class="m-node" data-node-id="node-ai-control" style="--nc:var(--c-rose);">
@@ -2850,6 +2850,15 @@
                 </label>
               </div>
 
+              <div class="field" style="margin-top:4px;padding:8px 10px;border-radius:10px;background:rgba(244,63,94,0.05);border:1px solid rgba(244,63,94,0.22);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+                  <label class="field-label" for="ai_reply_hard_redlines" style="margin:0;color:#be123c;font-weight:700;">🚫 硬性业务红线（每行一条 · 最高优先级置顶 · 1 秒热生效）</label>
+                  <span id="aiRedlineCount" class="mini-badge" style="background:rgba(244,63,94,0.12);color:#be123c;border-color:rgba(244,63,94,0.28);">0 条</span>
+                </div>
+                <textarea id="ai_reply_hard_redlines" rows="4" oninput="updateAIRedlineCount()" style="min-height:84px;font-size:12px;line-height:1.5;background:rgba(255,255,255,0.85);" placeholder="每行写一条绝对不能说错的规矩或事实，自动保存并同步云端，例如：&#10;1. 没充值不能进群，必须完成充值成为正式成员后才能进群&#10;2. 平时保留底仓有锁仓（严禁说“不搞锁仓”），想退随时可申请退出、推荐人奖励收回&#10;3. 严禁再说“某过期日期或旧活动词”"></textarea>
+                <div style="font-size:11px;color:#64748b;margin-top:3px;">自动置顶注入对话并启用毫秒级违禁质检拦错，无需更新软件，加一行保存立即生效。</div>
+              </div>
+
               <details class="source-cfg" style="margin-top:2px;">
                 <summary>高级防风控与自定义规则（黑名单 / 敏感词熔断 / 冷却 / 附加指令）</summary>
                 <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
@@ -2954,7 +2963,7 @@
                 </div>
               </div>
 
-              <!-- Local Sub-Millisecond Scenario Retrieval Self-Check (v1.5.7) -->
+              <!-- Local Sub-Millisecond Scenario Retrieval Self-Check (v1.5.8) -->
               <div class="ai-mem-test-box">
                 <div class="ai-mem-test-head">
                   <span>🎯 档案情景命中测试（毫秒级本地自检 · 0 消耗）</span>
@@ -3378,7 +3387,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.5.7</div>
+            <div id="modalCurVer" class="ver-pill">v1.5.8</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3458,7 +3467,7 @@ function doPost(e) {
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.5.7';
+    let currentVersion = '1.5.8';
     let latestUpdateInfo = null;
     let lastAutoPromptedVersion = '';
     let isUpdating = false;
@@ -3479,7 +3488,7 @@ function doPost(e) {
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
-    // Standalone AI Red-Dot Customer Service state (v1.5.7)
+    // Standalone AI Red-Dot Customer Service state (v1.5.8)
     let currentAIReplyMode = 'draft';
     let aiWatcherRunning = false;
     let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
@@ -5457,6 +5466,7 @@ function doPost(e) {
         ai_reply_memory_upload_url: strVal('ai_reply_memory_upload_url'),
         ai_reply_learn_enabled: chkVal('ai_reply_learn_enabled', true),
         ai_reply_learn_interval_min: numVal('ai_reply_learn_interval_min', 60, 15, 1440),
+        ai_reply_hard_redlines: (document.getElementById('ai_reply_hard_redlines') ? document.getElementById('ai_reply_hard_redlines').value : ''),
         ai_reply_extra_prompt: (document.getElementById('ai_reply_extra_prompt') ? document.getElementById('ai_reply_extra_prompt').value : ''),
         ai_reply_temperature: floatVal('ai_reply_temperature', 0.55, 0, 1.2),
         ai_reply_primary_preset: strVal('ai_reply_primary_preset', 'gemini_free'),
@@ -5531,7 +5541,7 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
-        // AI Red-Dot Customer Service settings (v1.5.7)
+        // AI Red-Dot Customer Service settings (v1.5.8)
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
         setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
@@ -5554,6 +5564,7 @@ function doPost(e) {
         setEl('ai_reply_memory_upload_url', cfg.ai_reply_memory_upload_url || '');
         setChk('ai_reply_learn_enabled', cfg.ai_reply_learn_enabled !== false);
         setEl('ai_reply_learn_interval_min', cfg.ai_reply_learn_interval_min ?? 60);
+        setEl('ai_reply_hard_redlines', cfg.ai_reply_hard_redlines || '');
         setEl('ai_reply_extra_prompt', cfg.ai_reply_extra_prompt || '');
         setEl('ai_reply_temperature', (typeof cfg.ai_reply_temperature === 'number') ? cfg.ai_reply_temperature : 0.55);
         setEl('ai_reply_primary_preset', cfg.ai_reply_primary_preset || 'gemini_free');
@@ -5569,6 +5580,7 @@ function doPost(e) {
         setEl('ai_reply_fallback_key', cfg.ai_reply_fallback_key || '');
         syncAIFallbackVisibility();
         updateAIPresetMetaDisplay('primary', cfg.ai_reply_primary_preset || 'gemini_free');
+        updateAIRedlineCount();
         setTargetMode(cfg.target_mode || 'group_id');
         updateAccountCount();
         updateNickCount();
@@ -5580,6 +5592,14 @@ function doPost(e) {
       } finally {
         isApplyingConfig = false;
       }
+    }
+
+    function updateAIRedlineCount() {
+      const el = document.getElementById('ai_reply_hard_redlines');
+      const badge = document.getElementById('aiRedlineCount');
+      if (!el || !badge) return;
+      const lines = (el.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      badge.textContent = lines.length + ' 条';
     }
 
     function applySyncedConfigSoft(cfg) {
@@ -6486,7 +6506,7 @@ function doPost(e) {
       updateRightNodeSummaries();
     }
 
-    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.7) ----
+    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.8) ----
     const DEFAULT_AI_PRESETS = [
       { id: 'gemini_free', label: 'Google Gemini（免费额度 · 推荐主力）', tag: '免费优先', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', hint: '100万上下文轻松吃下完整档案，海外直连极速，自动防 503/404 同 Key 级联切换' },
       { id: 'zhipu_free', label: '智谱 GLM-4-Flash（国内官方免费）', tag: '国内免费', proto: 'openai', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', hint: '国内直连免翻墙、128K 上下文，适合国内电脑或免费备用通道' },
@@ -7681,7 +7701,7 @@ function doPost(e) {
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.5.7';
+        currentVersion = data.version || '1.5.8';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;

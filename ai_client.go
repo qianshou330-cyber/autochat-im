@@ -140,6 +140,7 @@ type AIReplyRequest struct {
 	Messages       []ChatMessageContext
 	ContactNotes   []ContactNoteEntry
 	MemoryArchive  string
+	HardRedlines   string
 	ExtraPrompt    string
 	RegenerateHint string
 	SplitSegments  bool
@@ -647,6 +648,71 @@ func extractLocationConstraints(extraPrompt, memoryArchive string) (selfLocation
 	return selfLocations, deniedLocations
 }
 
+var (
+	noUnpaidGroupRuleRe = regexp.MustCompile(`(?:(?:没|未|不)充值.{0,12}(?:不能|不可|不得|禁止|严禁|不许).{0,8}(?:进群|入群|拉群|拉进群|进大群)|(?:必须|只有|先).{0,8}充值.{0,12}(?:才能|方可|再).{0,8}(?:进群|入群|拉群|拉进群|进大群))`)
+	basePositionRuleRe  = regexp.MustCompile(`(?:有锁仓|保留底仓|除底仓外|锁底仓|需要留底仓|须留底仓)`)
+	explicitBanPhraseRe = regexp.MustCompile(`(?:严禁(?:再)?(?:说|提)|不要(?:再)?(?:说|提)|别(?:再)?(?:说|提)|禁说|禁止(?:再)?(?:说|提))[“"「『]([^”"」』\r\n]{2,28})[”"」』]`)
+	redlinePrefixTrimRe = regexp.MustCompile(`^(?:\d+[.、)]\s*|[•\-*]\s*)`)
+)
+
+func parseHardRedlineItems(raw string) []string {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if cleaned == "" {
+		return nil
+	}
+	lines := strings.Split(cleaned, "\n")
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		s := strings.TrimSpace(redlinePrefixTrimRe.ReplaceAllString(strings.TrimSpace(l), ""))
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func hasNoUnpaidGroupEntryRule(redlines, extraPrompt, memoryArchive string) bool {
+	for _, src := range []string{redlines, extraPrompt, memoryArchive} {
+		if noUnpaidGroupRuleRe.MatchString(src) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBasePositionLockupRule(redlines, extraPrompt, memoryArchive string) bool {
+	for _, src := range []string{redlines, extraPrompt, memoryArchive} {
+		if basePositionRuleRe.MatchString(src) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractExplicitForbiddenPhrases(redlines, extraPrompt string) []string {
+	seen := make(map[string]struct{}, 8)
+	out := make([]string, 0, 8)
+	for _, src := range []string{redlines, extraPrompt} {
+		for _, m := range explicitBanPhraseRe.FindAllStringSubmatch(src, -1) {
+			if len(m) != 2 {
+				continue
+			}
+			for _, part := range strings.Split(m[1], "/") {
+				tok := strings.TrimSpace(part)
+				if len([]rune(tok)) < 2 {
+					continue
+				}
+				if _, ok := seen[tok]; !ok {
+					seen[tok] = struct{}{}
+					out = append(out, tok)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func buildReplyPrompts(req AIReplyRequest) (string, string) {
 	sysPrompt, userPrompt, _, _ := buildReplyPromptsDetailed(req)
 	return sysPrompt, userPrompt
@@ -662,9 +728,12 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	matchedLabels := RetrievedChunkLabels(retrieved)
 	primaryQ, carriedFromEarlier := ExtractPrimaryCustomerQuestion(req.Messages)
 	addrPolicy := inferCustomerAddressingPolicy(req.ContactName, retrieved, req.Messages)
+	hardRedlineItems := parseHardRedlineItems(req.HardRedlines)
+	noUnpaidGroupActive := hasNoUnpaidGroupEntryRule(req.HardRedlines, req.ExtraPrompt, req.MemoryArchive)
+	baseLockupActive := hasBasePositionLockupRule(req.HardRedlines, req.ExtraPrompt, req.MemoryArchive)
 
 	var sys strings.Builder
-	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
+	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🚫 硬性业务红线】和【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
 	if mem := BuildEffectiveMemoryPrompt(req.MemoryArchive, req.ContactName, 48000); mem != "" {
 		sys.WriteString("========== 【前置记忆与话术标准档案】 ==========\n")
 		sys.WriteString(mem)
@@ -673,7 +742,7 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 		sys.WriteString("（当前尚未载入专属记忆档案，请以自然接地气、温和有共情力的中文日常口语回复。）\n\n")
 	}
 	if strings.TrimSpace(req.ExtraPrompt) != "" {
-		sys.WriteString("【我方本人基础事实与补充参考（注意：我方真实所在地、称呼偏好等本人事实必须严格遵守；但若此处与下方「三档极简真人准则」「年龄辈分称呼铁律」「干货落地直出铁律」存在旧版冲突，一律以下方铁律为最高优先级！）】\n")
+		sys.WriteString("【我方本人基础事实与补充参考（注意：我方真实所在地、称呼偏好等本人事实必须严格遵守；但若此处与下方「三档极简真人准则」「年龄辈分称呼铁律」「干货落地直出铁律」以及【🚫 硬性业务红线】存在旧版冲突，一律以红线与下方铁律为最高优先级！）】\n")
 		sys.WriteString(strings.TrimSpace(req.ExtraPrompt))
 		sys.WriteString("\n\n")
 	}
@@ -683,7 +752,7 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	sys.WriteString("   - 【档位 B · 日常闲聊 / 问候 / 分享生活 / 倾诉辛苦】：保持 1~2 句简短温暖纯共情（约 10~40 字），绝不硬拐业务、不说教。\n")
 	sys.WriteString("   - 【档位 C · 复杂实操方法 / 发展市场 / 全套奖励算账 / 深度异议反驳】：命中档案情景原条时【必须当场把具体动作、精确时间点、金额档位与报销/保障细节讲明白】，原条里的数字和时间点必须 100% 原样零误差保留，严禁只报名词空壳！但措辞同样要干脆利落，去废话精炼直给（总计约 55~125 字），绝不长篇大论。\n")
 	sys.WriteString("2. 严禁任何形式的推迟与画饼拖延：只要档案或命中原条里写明了具体方法、规则、时间点或话术，当客户问到对应情景时必须当下直接讲透！严禁“回头再发你”“晚点整理给你”“等明天精神了再教你”“改天细聊”“后面一步步教你”等任何推迟画饼话术！\n")
-	sys.WriteString("3. 拒绝尬演方言、油腻戏精腔与打鸡血尾巴：保持接地气、温和踏实、共情力强的正常人聊天口吻；严禁为了假装接地气而硬塞尬演方言或催单口号（包括但不限于“整安逸”“搞快点”“把人带起来”“把直推拉起来”“一直都在这摆着”“各种板块清清楚楚”“看到你笑眯眯的”“身子骨养好”“保准你上手顺溜”“安排上”“冲一波”），也不说官方客服套话。\n")
+	sys.WriteString("3. 拒绝尬演方言、油腻戏精腔与打鸡血尾巴：保持接地气、温和踏实、共情力强的正常人聊天口吻；严禁为了假装接地气而硬塞尬演方言或催单口号（包括但不限于“整安逸”“搞快点”“把人带起来”“把直推拉起来”“一直都在这摆着”“各种板块清清楚楚”“看到你笑眯眯的”“身子骨养好”“保准你上手顺溜”“安排上”“冲一波”“虚头巴脑”“把我们的底牌亮出来”），也不说官方客服套话。\n")
 	sys.WriteString("4. 标点与表情克制自然：基本纯文字短句，像真人随手打字一样用逗号或空格自然断句，少用感叹号（整轮最多 0~1 个，严禁每句末尾都挂“！”像打鸡血），极少用表情（情绪特别暖时最多偶尔 1 个 😊 或 👍）。\n")
 	sys.WriteString("5. 年龄辈分称呼与自称铁律（严禁对所有人自称“X哥”）：\n")
 	sys.WriteString("   - 遇到年纪较大的客户（或备注/档案/对话体现年长、退休、带哥/姐/叔/姨）：礼貌亲切喊对方「哥 / 姐」（有明确称呼就顺着叫），我方【一律只自称“我”】，绝对禁止在对方比自己大或喊对方哥/姐时还自称任何哥哥类称呼！\n")
@@ -701,12 +770,26 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	sys.WriteString("- ✅ 满分（复杂问题简洁直给动作+报销+时段）：[\"做市场起步就三步：先约信得过的朋友吃饭喝茶聊，提前报备聚餐费能报销；跑周边市场开车去，路费也能按规报销。\",\"线上每天固定四个时段滚动发圈，发新删旧保持朋友圈真实，朋友看得见成果自然会问。\",\"先想想最近方便约哪位朋友，定好了提前跟我说，我帮着一起聊。\"]\n")
 	sys.WriteString("7. 跨客户事实严格隔离 + 现实地址/承诺零编造 + 未知/私人请求【严禁盲回】：\n")
 	sys.WriteString("   - 档案中其他客户（不同姓名/对象条目）的城市、工作室名称、职业与家庭经历【仅属于那位对应客户】，严禁安到当前客户或我方本人头上（绝不能把其他伙伴的本地工作室说成“我方自己的工作室”或邀请对方“来某地工作室找我”）；涉及我方当前所在地严格以配置/档案明确写明的我方本人事实为准，未写明严禁编造！\n")
-	sys.WriteString("   - 如果客户索要本人照片/自拍、视频语音通话、私人微信/手机号、线下见面地址，或询问个人账目/提现到账查询、申请加仓/特批/报销审批、档案未覆盖细节，严禁编造或硬拐业务，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
+	sys.WriteString("   - 如果客户索要本人照片/自拍、视频语音通话、私人微信/手机号、线下见面地址，或询问个人账目/提现到账查询、申请加仓/特批/报销审批、本人明确要求办理退本/退出结算、档案未覆盖细节，严禁编造或硬拐业务，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
 	sys.WriteString("8. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔或括号舞台说明。\n")
 	sys.WriteString("9. 必须严格输出一个合法 JSON 对象（不要加多余解释），字段格式如下：\n")
 	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简真人短气泡","第二条简洁直给重点"],"reason":"简短说明依据"}`)
 
 	var usr strings.Builder
+	if len(hardRedlineItems) > 0 || noUnpaidGroupActive || baseLockupActive {
+		usr.WriteString("========== 🚫 【硬性业务红线（最高优先级 · 绝对高于历史档案与旧指令 · 严禁违背或说反）】 ==========\n")
+		for idx, item := range hardRedlineItems {
+			usr.WriteString(fmt.Sprintf("%d. %s\n", idx+1, item))
+		}
+		if noUnpaidGroupActive {
+			usr.WriteString("- 【强约束 · 进群门槛】：没充值/未充值一律不能进群，必须完成充值成为正式成员后才能进群！严禁建议或答应“先拉未充值朋友进群看看 / 先进群旁听 / 感受氛围”！\n")
+		}
+		if baseLockupActive {
+			usr.WriteString("- 【强约束 · 锁仓底仓与退出】：平时账户有锁仓/保留底仓机制（除底仓外盈利按规随时提现），严禁说“没有锁仓 / 不搞锁仓 / 零锁仓”；若想退出随时可以申请退出结算本金，推荐人对应的推荐奖励按规收回（若客户本人明确要办理退出结算则转人工）。\n")
+		}
+		usr.WriteString("========== 【硬性业务红线结束】 ==========\n\n")
+	}
+	usr.WriteString(fmt.Sprintf("【今日真实日期】：%s（涉及“本月/今天/最近”节点严禁直接照搬档案里已过期的旧月份日期！）\n", time.Now().Format("2006-01-02")))
 	usr.WriteString(fmt.Sprintf("【⚠️ 当前唯一对话客户备注名（严禁把档案中其他客户的城市、工作室或经历张冠李戴到本对话）】：%s\n", strings.TrimSpace(req.ContactName)))
 	switch addrPolicy.Tier {
 	case "senior":
@@ -739,7 +822,7 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	if formatted := FormatRetrievedMemorySection(retrieved); formatted != "" {
 		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 简单问答极简直给，复杂方法当场讲清实操不画饼）】 ==========\n")
 		usr.WriteString(formatted)
-		usr.WriteString("\n========== 【精准命中原条结束（严禁编造档案外地址/承诺，严禁尬演方言废话，严禁拖延画饼）】 ==========\n")
+		usr.WriteString("\n========== 【精准命中原条结束（严禁违背硬性业务红线，严禁编造档案外地址/承诺，严禁尬演方言废话，严禁拖延画饼）】 ==========\n")
 	}
 	usr.WriteString("\n【近期私聊记录（按时间从旧到新）】：\n")
 	if len(req.Messages) == 0 {
@@ -763,16 +846,16 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	if strings.TrimSpace(req.RegenerateHint) != "" {
 		usr.WriteString("\n【人工微调重写要求】：" + strings.TrimSpace(req.RegenerateHint) + "\n")
 	}
-	usr.WriteString("\n请严格按三档真人极简字数、称呼辈分约束与跨客户零串台规则回复，直接输出合法 JSON 对象。")
+	usr.WriteString("\n请严格按【🚫 硬性业务红线】、三档真人极简字数、称呼辈分约束与跨客户零串台规则回复，直接输出合法 JSON 对象。")
 	return sys.String(), usr.String(), matchedLabels, retrieved
 }
 
 var (
 	stallingDeferRe   = regexp.MustCompile(`(?:回头|改天|明天|后天|晚点|过两天|过几天|有空|等有空|精神了|养好|休息好|歇好了|好点了|方便了|后面|待会|稍后|下回|之后|一步步).{0,18}(?:发你|给你|教你|细说|细聊|再聊|再讲|讲给你|整理|展开|实招|方法|干货|表格)`)
 	stallingReverseRe = regexp.MustCompile(`(?:方法|实招|干货|技巧|步骤|细节|表格).{0,12}(?:回头|改天|明天|晚点|过两天|有空|精神了|休息好|后面|待会|稍后).{0,8}(?:发|给|教|讲|聊)`)
-	concreteDetailRe  = regexp.MustCompile(`(?:https?://\S+|\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|随时退|到账|复利|手续费|实盘|三方|旁听|案例|执照)`)
-	complexPlaybookRe = regexp.MustCompile(`怎么|如何|方法|拓展|发展|步骤|明细|算一下|算算|多少奖励|报销|为什么|骗|资金盘|传销|政策|规则|制度|条件|奖励|晋升|仓位|复利|反诈|预警`)
-	aiCringeToneRe    = regexp.MustCompile(`整安逸|搞快点|一直都在这摆着|各种板块|清清楚楚的|保准你|身子骨|笑眯眯|把人带起来|把直推拉起来|安排上|冲一波`)
+	concreteDetailRe  = regexp.MustCompile(`(?:https?://\S+|\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|随时退|到账|复利|手续费|实盘|三方|正式成员|进群|底仓|锁仓|案例|执照)`)
+	complexPlaybookRe = regexp.MustCompile(`怎么|如何|方法|拓展|发展|步骤|明细|算一下|算算|多少奖励|报销|为什么|骗|资金盘|传销|政策|规则|制度|条件|奖励|晋升|仓位|复利|反诈|预警|锁仓|底仓|退出|退本`)
+	aiCringeToneRe    = regexp.MustCompile(`整安逸|搞快点|一直都在这摆着|各种板块|清清楚楚的|保准你|身子骨|笑眯眯|把人带起来|把直推拉起来|安排上|冲一波|虚头巴脑|把我们的底牌亮出来`)
 	urlStripRe        = regexp.MustCompile(`https?://[\w\-._~:/?#@!$&'()*+,;=%]+`)
 )
 
@@ -930,25 +1013,95 @@ func detectHallucinatedStudioOrLocation(res AIReplyResult, selfLocs, deniedLocs 
 	return "", false
 }
 
-// detectReplyQualityIssues runs the unified 4-in-1 sub-millisecond quality sentinel.
+var (
+	unpaidGroupViolateRe = regexp.MustCompile(`(?:先拉.{0,6}进(?:大)?群|拉.{0,6}进(?:大)?群(?:看看|旁听|了解|感受)|先进(?:大)?群(?:看看|旁听|了解|感受)|进(?:大)?群旁听|(?:没|未|不)充值(?:也)?(?:能|可以)进(?:大)?群)`)
+	denyLockupViolateRe  = regexp.MustCompile(`(?:不搞.{0,10}锁仓|没有锁仓|无锁仓|零锁仓|不用锁仓|不存在锁仓|不锁仓|不用留底仓|无底仓)`)
+	policyNegPrefixRe    = regexp.MustCompile(`(?:不能|不可|不得|严禁|禁止|不要|别|不许|绝不|不行)[^，。！？\n]{0,6}$`)
+	phraseNegPrefixRe    = regexp.MustCompile(`(?:不是|并非|已过|不再是|别再说|不要说|严禁说|不能说)$`)
+)
+
+func lastNRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[len(r)-n:])
+}
+
+// detectPolicyContradiction enforces explicit business redlines configured in HardRedlines,
+// ExtraPrompt, or MemoryArchive: (A) no unpaid group entry, (B) no denying base-position lockup,
+// and (C) any custom "严禁说“XXX”" phrase bans dynamically authored by the user.
+func detectPolicyContradiction(res AIReplyResult, req AIReplyRequest) ([]string, bool) {
+	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
+		return nil, false
+	}
+	joined := strings.TrimSpace(strings.Join(res.Segments, " "))
+	if joined == "" {
+		return nil, false
+	}
+	issues := make([]string, 0, 3)
+
+	// Check A: Unpaid group entry prohibition
+	if hasNoUnpaidGroupEntryRule(req.HardRedlines, req.ExtraPrompt, req.MemoryArchive) {
+		for _, loc := range unpaidGroupViolateRe.FindAllStringIndex(joined, -1) {
+			prefix := lastNRunes(joined[:loc[0]], 12)
+			if policyNegPrefixRe.MatchString(prefix) {
+				continue
+			}
+			issues = append(issues, fmt.Sprintf("回复违背进群硬红线（出现「%s」）：没充值一律不能进群，必须先完成充值成为正式成员后才能进群；请改用发官网、展示真实提现记录或约吃饭喝茶聊了解", joined[loc[0]:loc[1]]))
+			break
+		}
+	}
+
+	// Check B: Base-position / lockup denial prohibition
+	if hasBasePositionLockupRule(req.HardRedlines, req.ExtraPrompt, req.MemoryArchive) {
+		for _, loc := range denyLockupViolateRe.FindAllStringIndex(joined, -1) {
+			prefix := lastNRunes(joined[:loc[0]], 8)
+			if phraseNegPrefixRe.MatchString(prefix) {
+				continue
+			}
+			issues = append(issues, fmt.Sprintf("回复错误否认了底仓锁仓机制（出现「%s」）：请如实简短说明平时账户有锁仓/保留底仓（除底仓外盈利按规随时提现），想退出随时可以申请退出结算本金、推荐人奖励按规收回", joined[loc[0]:loc[1]]))
+			break
+		}
+	}
+
+	// Check C: Dynamic user-authored "严禁说/不要说/别再说“XXX”" forbidden phrases
+	for _, banned := range extractExplicitForbiddenPhrases(req.HardRedlines, req.ExtraPrompt) {
+		if idx := strings.Index(joined, banned); idx >= 0 {
+			prefix := lastNRunes(joined[:idx], 8)
+			if phraseNegPrefixRe.MatchString(prefix) {
+				continue
+			}
+			issues = append(issues, fmt.Sprintf("回复包含了红线明确禁用的过期或禁用表述「%s」，请立即删改", banned))
+		}
+	}
+
+	return issues, len(issues) > 0
+}
+
+// detectReplyQualityIssues runs the unified 5-in-1 sub-millisecond quality sentinel.
 func detectReplyQualityIssues(res AIReplyResult, req AIReplyRequest, retrieved []RetrievedMemoryChunk, policy customerAddressingPolicy) ([]string, bool) {
 	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
 		return nil, false
 	}
-	issues := make([]string, 0, 4)
+	issues := make([]string, 0, 6)
 	if iss, hit := detectStallingOrHollowReply(res, retrieved, req.Messages); hit {
 		issues = append(issues, iss)
 	}
 	if iss, hit := detectAIToneOrBloat(res, req.Messages); hit {
 		issues = append(issues, iss)
 	}
-	selfTitles := extractConfiguredSeniorSelfTitles(req.ExtraPrompt, req.MemoryArchive, req.ContactName)
+	combinedRules := strings.TrimSpace(req.HardRedlines + "\n" + req.ExtraPrompt)
+	selfTitles := extractConfiguredSeniorSelfTitles(combinedRules, req.MemoryArchive, req.ContactName)
 	if iss, hit := detectImproperSelfTitle(res, policy, selfTitles); hit {
 		issues = append(issues, iss)
 	}
-	selfLocs, deniedLocs := extractLocationConstraints(req.ExtraPrompt, req.MemoryArchive)
+	selfLocs, deniedLocs := extractLocationConstraints(combinedRules, req.MemoryArchive)
 	if iss, hit := detectHallucinatedStudioOrLocation(res, selfLocs, deniedLocs, req.Messages); hit {
 		issues = append(issues, iss)
+	}
+	if pIssues, hit := detectPolicyContradiction(res, req); hit {
+		issues = append(issues, pIssues...)
 	}
 	return issues, len(issues) > 0
 }
@@ -1355,10 +1508,11 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 					"你刚才生成的草稿是：%s\n"+
 					"被拦截原因：\n- %s\n"+
 					"请严格按以上原因立刻重写：\n"+
-					"1. 彻底删掉一切尬演方言/废话铺垫/催单口号（如整安逸/搞快点/一直都在这摆着/各种板块清清楚楚/把人带起来/身子骨/笑眯眯）并收敛感叹号（整轮最多 0~1 个）；\n"+
-					"2. 简单单点问答或要链接压缩到 10~40 字极简直给（不含链接长度）；复杂方法/规则问句绝不推迟画饼，简洁拆成 2~3 条短气泡把动作、精确时间点与报销细节讲清；\n"+
-					"3. 严格遵守称呼辈分约束（年长喊哥/姐且我方只自称“我”，年龄未明只自称“我”）与我方真实所在地事实（绝不编造他人工作室邀约）；\n"+
-					"4. 严格只输出一个合法 JSON 对象！",
+					"1. 严格遵守【🚫 硬性业务红线】（严禁违背进群门槛、底仓锁仓与退出规则或使用红线禁词/过期月份日期）；\n"+
+					"2. 彻底删掉一切尬演方言/废话铺垫/催单口号（如整安逸/搞快点/一直都在这摆着/各种板块清清楚楚/把人带起来/虚头巴脑/身子骨/笑眯眯）并收敛感叹号（整轮最多 0~1 个）；\n"+
+					"3. 简单单点问答或要链接压缩到 10~40 字极简直给（不含链接长度）；复杂方法/规则问句绝不推迟画饼，简洁拆成 2~3 条短气泡把动作、精确时间点与报销细节讲清；\n"+
+					"4. 严格遵守称呼辈分约束（年长喊哥/姐且我方只自称“我”，年龄未明只自称“我”）与我方真实所在地事实（绝不编造他人工作室邀约）；\n"+
+					"5. 严格只输出一个合法 JSON 对象！",
 				strings.Join(res.Segments, " / "),
 				strings.Join(issues, "\n- "),
 			)
