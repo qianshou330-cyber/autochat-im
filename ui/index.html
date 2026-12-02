@@ -2061,7 +2061,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.5.1</span>
+      <span id="headerVersion" class="version-tag">v1.5.2</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2089,7 +2089,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.5.1</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.5.2</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2683,7 +2683,7 @@
           </div>
         </div>
 
-        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.1) -->
+        <!-- TAB 5: Standalone Manual-Start AI Red-Dot Customer Service (v1.5.2) -->
         <div id="pane-ai" class="tab-panel" style="--tree-c:var(--c-rose);">
           <!-- Node 1: Watcher Control & Keyword Rules -->
           <div id="node-ai-control" class="m-node" data-node-id="node-ai-control" style="--nc:var(--c-rose);">
@@ -3306,7 +3306,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.5.1</div>
+            <div id="modalCurVer" class="ver-pill">v1.5.2</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3386,7 +3386,7 @@ function doPost(e) {
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.5.1';
+    let currentVersion = '1.5.2';
     let latestUpdateInfo = null;
     let isUpdating = false;
     let isApplyingConfig = false;
@@ -3406,7 +3406,7 @@ function doPost(e) {
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
-    // Standalone AI Red-Dot Customer Service state (v1.5.1)
+    // Standalone AI Red-Dot Customer Service state (v1.5.2)
     let currentAIReplyMode = 'draft';
     let aiWatcherRunning = false;
     let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
@@ -5457,7 +5457,7 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
-        // AI Red-Dot Customer Service settings (v1.5.1)
+        // AI Red-Dot Customer Service settings (v1.5.2)
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
         setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
@@ -6181,8 +6181,11 @@ function doPost(e) {
       }
     }
 
-    function handleEnvProgress(prog) {
+    let lastHandledEnvDoneSeq = 0;
+
+    function handleEnvProgress(prog, opts = {}) {
       if (!prog || !prog.stage || prog.stage === 'idle') return;
+      const fromLiveSSE = !!(opts && opts.fromLiveSSE);
       const wrap = document.getElementById('envProgressWrap');
       const bar = document.getElementById('envProgressBar');
       const msg = document.getElementById('envProgressMsg');
@@ -6201,30 +6204,42 @@ function doPost(e) {
         isInstallingChrome = false;
         installBtn.disabled = false;
         installBtn.textContent = '重新下载便携版 Chrome 内核';
-        showToast('便携版谷歌 Chrome 内核安装完成，正在启动浏览器！');
-        showBrowserLoading('便携版谷歌 Chrome 内核已就绪，正在打开网页...', false);
-        recheckEnvNow();
+        const seq = Number(prog.run_seq || 0);
+        const isNewCompletion = fromLiveSSE && (seq > 0 ? seq > lastHandledEnvDoneSeq : lastHandledEnvDoneSeq === 0);
+        if (isNewCompletion) {
+          lastHandledEnvDoneSeq = seq > 0 ? seq : (lastHandledEnvDoneSeq + 1);
+          closeEnvModal();
+          showToast('便携版谷歌 Chrome 内核安装完成，正在启动浏览器！');
+          showBrowserLoading('便携版谷歌 Chrome 内核已就绪，正在打开网页...', false);
+          // Refresh env status ONCE without re-dispatching progress (breaks infinite recursion!).
+          recheckEnvNow(true);
+        }
       } else if (prog.stage === 'error') {
         isInstallingChrome = false;
         installBtn.disabled = false;
         installBtn.textContent = '重试下载便携版 Chrome 内核';
-        showToast('下载便携版 Chrome 内核失败：' + (prog.message || '未知错误'));
+        if (fromLiveSSE) {
+          showToast('下载便携版 Chrome 内核失败：' + (prog.message || '未知错误'));
+        }
       }
     }
 
     function openEnvModal(refresh) {
       document.getElementById('envModal').classList.add('show');
-      if (refresh || !latestEnvStatus) recheckEnvNow();
+      if (refresh || !latestEnvStatus) recheckEnvNow(false);
       else renderEnvStatus(latestEnvStatus, false);
     }
     function closeEnvModal() { document.getElementById('envModal').classList.remove('show'); }
 
-    async function recheckEnvNow() {
+    async function recheckEnvNow(skipProgressDispatch = false) {
       try {
         const res = await fetch('/api/env/check', { cache: 'no-store' });
         const data = await res.json();
         if (data.env) renderEnvStatus(data.env, false);
-        if (data.progress && data.progress.stage && data.progress.stage !== 'idle') handleEnvProgress(data.progress);
+        if (!skipProgressDispatch && data.progress && data.progress.stage &&
+            (data.progress.stage === 'resolving' || data.progress.stage === 'downloading' || data.progress.stage === 'extracting' || data.progress.stage === 'error')) {
+          handleEnvProgress(data.progress, { fromLiveSSE: false });
+        }
       } catch (e) {
         showToast('环境检测失败：' + e.message);
       }
@@ -6393,7 +6408,7 @@ function doPost(e) {
       updateRightNodeSummaries();
     }
 
-    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.1) ----
+    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.2) ----
     const DEFAULT_AI_PRESETS = [
       { id: 'gemini_free', label: 'Google Gemini（免费额度 · 推荐主力）', tag: '免费优先', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', hint: '100万上下文轻松吃下完整档案，海外直连极速，自动防 503/404 同 Key 级联切换' },
       { id: 'zhipu_free', label: '智谱 GLM-4-Flash（国内官方免费）', tag: '国内免费', proto: 'openai', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', hint: '国内直连免翻墙、128K 上下文，适合国内电脑或免费备用通道' },
@@ -7514,7 +7529,7 @@ function doPost(e) {
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.5.1';
+        currentVersion = data.version || '1.5.2';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;
@@ -7525,8 +7540,9 @@ function doPost(e) {
         renderAvatarPool(data.avatar_pool || data.avatars || []);
         renderDiningPool(data.dining_pool || data.dining_photos || []);
         if (data.env_status) renderEnvStatus(data.env_status, data.env_status.needs_install);
-        if (data.env_progress && data.env_progress.stage && data.env_progress.stage !== 'idle') {
-          handleEnvProgress(data.env_progress);
+        if (data.env_progress && data.env_progress.stage &&
+            (data.env_progress.stage === 'resolving' || data.env_progress.stage === 'downloading' || data.env_progress.stage === 'extracting' || data.env_progress.stage === 'error')) {
+          handleEnvProgress(data.env_progress, { fromLiveSSE: false });
           if (data.env_progress.stage === 'resolving' || data.env_progress.stage === 'downloading' || data.env_progress.stage === 'extracting') {
             document.getElementById('envModal').classList.add('show');
           }
@@ -7711,7 +7727,11 @@ function doPost(e) {
             updateNewbieNickCount();
           }
           else if (msg.type === 'env_status') renderEnvStatus(msg.data, false);
-          else if (msg.type === 'env_progress') handleEnvProgress(msg.data);
+          else if (msg.type === 'env_progress') handleEnvProgress(msg.data, { fromLiveSSE: true });
+          else if (msg.type === 'browser_ready') {
+            loadingEl.classList.add('hidden');
+            syncViewportSize();
+          }
           else if (msg.type === 'update_available') renderUpdateInfo(msg.data, true);
           else if (msg.type === 'update_progress') handleUpdateProgress(msg.data);
         } catch (err) {}

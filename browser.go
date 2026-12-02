@@ -186,19 +186,19 @@ func InspectBrowserEnv(appDir, customPath string) EnvStatus {
 		}
 	}
 
-	// Priority: Portable Chrome (if user specifically downloaded it) vs System Google Chrome -> Edge -> Other
-	if sysChrome != "" {
-		status.Ready = true
-		status.ActiveEngine = "Google Chrome"
-		status.ActivePath = sysChrome
-		status.Summary = "运行环境就绪：已检测到本机安装的 Google Chrome 浏览器"
-		return status
-	}
+	// Priority: Portable Chrome (if user specifically downloaded it) -> System Google Chrome -> Edge -> Other
 	if portableChrome != "" {
 		status.Ready = true
 		status.ActiveEngine = "内置便携版 Chrome 内核"
 		status.ActivePath = portableChrome
 		status.Summary = "运行环境就绪：已安装内置便携版谷歌 Chrome 内核（免系统安装）"
+		return status
+	}
+	if sysChrome != "" {
+		status.Ready = true
+		status.ActiveEngine = "Google Chrome"
+		status.ActivePath = sysChrome
+		status.Summary = "运行环境就绪：已检测到本机安装的 Google Chrome 浏览器"
 		return status
 	}
 	if sysEdge != "" {

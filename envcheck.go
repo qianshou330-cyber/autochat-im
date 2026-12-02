@@ -18,6 +18,7 @@ import (
 
 // ChromeInstallProgress tracks real-time download & extraction progress for the portable Chrome kernel.
 type ChromeInstallProgress struct {
+	RunSeq     int64   `json:"run_seq,omitempty"`
 	Stage      string  `json:"stage"`      // idle, resolving, downloading, extracting, done, error
 	Percent    int     `json:"percent"`    // 0-100
 	Downloaded int64   `json:"downloaded"` // bytes
@@ -59,6 +60,7 @@ type EnvInstaller struct {
 	bot        *Bot
 	appDir     string
 	installing bool
+	runSeq     int64
 	progress   ChromeInstallProgress
 }
 
@@ -84,8 +86,25 @@ func (e *EnvInstaller) IsInstalling() bool {
 	return e.installing
 }
 
+// MarkBrowserReady resets a finished "done" state back to "idle" once the embedded browser has finished
+// restarting on the newly installed kernel, preventing page reloads or modal re-checks from re-triggering
+// stale completion overlays.
+func (e *EnvInstaller) MarkBrowserReady() {
+	e.mu.Lock()
+	if !e.installing && e.progress.Stage == "done" {
+		e.progress = ChromeInstallProgress{
+			RunSeq: e.runSeq,
+			Stage:  "idle",
+		}
+	}
+	e.mu.Unlock()
+}
+
 func (e *EnvInstaller) emitProgress(p ChromeInstallProgress) {
 	e.mu.Lock()
+	if p.RunSeq == 0 {
+		p.RunSeq = e.runSeq
+	}
 	e.progress = p
 	e.mu.Unlock()
 	if e.bot != nil {
@@ -101,6 +120,8 @@ func (e *EnvInstaller) StartInstall(onComplete func(chromePath string), onError 
 		return errors.New("正在下载安装便携版 Chrome 内核，请稍候...")
 	}
 	e.installing = true
+	e.runSeq++
+	seq := e.runSeq
 	e.mu.Unlock()
 
 	go func() {
@@ -115,6 +136,7 @@ func (e *EnvInstaller) StartInstall(onComplete func(chromePath string), onError 
 				e.bot.Log("error", "自动下载安装便携版 Chrome 内核失败: %v", err)
 			}
 			e.emitProgress(ChromeInstallProgress{
+				RunSeq:  seq,
 				Stage:   "error",
 				Percent: 0,
 				Message: err.Error(),
@@ -128,6 +150,7 @@ func (e *EnvInstaller) StartInstall(onComplete func(chromePath string), onError 
 			e.bot.Log("ok", "便携版谷歌 Chrome 内核安装完成: %s", path)
 		}
 		e.emitProgress(ChromeInstallProgress{
+			RunSeq:  seq,
 			Stage:   "done",
 			Percent: 100,
 			Message: "便携版谷歌 Chrome 内核安装完成，正在启动浏览器...",
@@ -221,6 +244,11 @@ func (e *EnvInstaller) installSync(ctx context.Context) (string, error) {
 	targetSub := "chrome-" + plat
 	extractedSub := filepath.Join(stageDir, targetSub)
 	finalSub := filepath.Join(destRoot, targetSub)
+	// If replacing an existing portable Chrome install, close the embedded browser first so Windows releases chrome.exe file locks.
+	if _, statErr := os.Stat(finalSub); statErr == nil && e.bot != nil {
+		e.bot.CloseBrowser()
+		time.Sleep(350 * time.Millisecond)
+	}
 	if st, err := os.Stat(extractedSub); err == nil && st.IsDir() {
 		_ = os.RemoveAll(finalSub)
 		if err := os.Rename(extractedSub, finalSub); err != nil {

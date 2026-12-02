@@ -374,6 +374,7 @@ func (b *Bot) BootEmbeddedBrowser(cfg Config) {
 		b.Viewport.SetCurrentURL(cfg.URL)
 	}
 	b.Viewport.PushSnapshotFrame(browserCtx)
+	b.broadcast("browser_ready", map[string]any{"url": cfg.URL})
 }
 
 func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
@@ -395,6 +396,7 @@ func (b *Bot) RestartEmbeddedBrowser(cfg Config) error {
 	}
 	b.Viewport.SetCurrentURL(cfg.URL)
 	b.Viewport.PushSnapshotFrame(browserCtx)
+	b.broadcast("browser_ready", map[string]any{"url": cfg.URL})
 	return nil
 }
 

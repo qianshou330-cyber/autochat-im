@@ -1256,7 +1256,11 @@ func main() {
 					if rerr := bot.RestartEmbeddedBrowser(c); rerr != nil {
 						bot.Log("error", "启用便携版 Chrome 内核失败: %v", rerr)
 					}
+					envInstaller.MarkBrowserReady()
+					bot.broadcast("env_status", InspectBrowserEnv(appDir, c.BrowserPath))
 				}()
+			} else {
+				envInstaller.MarkBrowserReady()
 			}
 		}, nil)
 		if err != nil {
@@ -2158,7 +2162,11 @@ func main() {
 				c := cfg
 				cfgMu.RUnlock()
 				bot.broadcast("env_status", InspectBrowserEnv(appDir, c.BrowserPath))
-				go bot.BootEmbeddedBrowser(c)
+				go func() {
+					bot.BootEmbeddedBrowser(c)
+					envInstaller.MarkBrowserReady()
+					bot.broadcast("env_status", InspectBrowserEnv(appDir, c.BrowserPath))
+				}()
 				if !*noOpen && !lifecycle.everStreamed.Load() {
 					launchUIWindow(chromePath)
 				}
