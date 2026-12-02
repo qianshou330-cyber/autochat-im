@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -291,7 +292,7 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 	return out, nil
 }
 
-func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64) (string, error) {
+func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return "", errors.New("未填写 API Base URL")
@@ -313,6 +314,9 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 		"temperature": temp,
 		"max_tokens":  1536,
 		"stream":      false,
+	}
+	if forceJSON {
+		payload["response_format"] = map[string]string{"type": "json_object"}
 	}
 	rawReq, err := json.Marshal(payload)
 	if err != nil {
@@ -399,7 +403,19 @@ func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, us
 		}
 		return "", ch.Model, lastErr
 	}
-	txt, err := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp)
+	txt, err := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON)
+	if err != nil {
+		// Graceful downgrade if a 3rd-party OpenAI-compatible proxy/model rejects response_format=json_object with HTTP 400
+		var httpErr *llmHTTPError
+		if forceJSON && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
+			lowBody := strings.ToLower(httpErr.Body)
+			if strings.Contains(lowBody, "response_format") || strings.Contains(lowBody, "json_object") || strings.Contains(lowBody, "json mode") || strings.Contains(lowBody, "unsupported") {
+				if txt2, err2 := callOpenAICompatOnce(ctx, ch.BaseURL, ch.Model, ch.APIKey, systemPrompt, userPrompt, temp, false); err2 == nil {
+					return txt2, ch.Model, nil
+				}
+			}
+		}
+	}
 	return txt, ch.Model, err
 }
 
@@ -408,6 +424,227 @@ func TestLLMChannel(ctx context.Context, ch LLMChannelConfig) (usedModel string,
 	t0 := time.Now()
 	txt, model, err := invokeLLMChannel(ctx, ch, "你是一个连通性测试助手。", "请只回复两个字：正常", false)
 	return model, truncateRunes(txt, 60), time.Since(t0).Milliseconds(), err
+}
+
+type customerAddressingPolicy struct {
+	Tier            string // "senior", "junior", "unknown"
+	TargetHonorific string // "姐", "哥", or ""
+	Evidence        string
+}
+
+var (
+	contactPhoneSplitRe   = regexp.MustCompile(`\d{7,}`)
+	explicitAgeRe         = regexp.MustCompile(`(\d{2})\s*岁`)
+	seniorDecadeRe        = regexp.MustCompile(`(?:50|60|70)后|退休|养老|孙子|外孙|老伴|婆婆老了|农村大姐|农村妇女`)
+	juniorDecadeRe        = regexp.MustCompile(`(?:95|00)后|20多岁|二十多岁|年轻姑娘|小伙子|刚毕业|大学生|在读|弟弟|妹妹|小妹|小弟`)
+	femaleCueRe           = regexp.MustCompile(`\d{2}\s*岁\s*女|女性|大姐|阿姨|婆婆|农村大姐|农村妇女|老姐|姐$`)
+	maleCueRe             = regexp.MustCompile(`\d{2}\s*岁\s*男|男性|大哥|大叔|老哥|哥$`)
+	contactSeniorFemaleRe = regexp.MustCompile(`大姐|老姐|阿姨|婶|姨|姐`)
+	contactSeniorMaleRe   = regexp.MustCompile(`大哥|老哥|大叔|伯伯|叔|哥`)
+	selfTitleConfigRe     = regexp.MustCompile(`自称[“"「『]?([^\s”"」』，。、；！？（）()]{1,4}(?:哥|姐))[”"」』]?`)
+	deniedLocationRe      = regexp.MustCompile(`不在([^\s，。、；！？（(）)或和及跟]{2,8})`)
+	selfLocationRe        = regexp.MustCompile(`(?:目前|现在|常驻|本人|我方)在([\p{Han}A-Za-z]{2,8})`)
+	studioInviteRe        = regexp.MustCompile(`(?:来|到|去)([\p{Han}A-Za-z]{2,8}工作室)`)
+	selfHostStudioCueRe   = regexp.MustCompile(`当面请你|请你喝茶|请你吃饭|吃大餐|找我|来我`)
+)
+
+func primaryContactDisplayName(contactName string) string {
+	s := strings.TrimSpace(contactName)
+	if s == "" {
+		return ""
+	}
+	if loc := contactPhoneSplitRe.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		s = strings.TrimRight(s[:loc[0]], "-_ ·")
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractExplicitAgeValue(text string) (int, bool) {
+	for _, m := range explicitAgeRe.FindAllStringSubmatch(text, -1) {
+		if len(m) == 2 {
+			if age, err := strconv.Atoi(m[1]); err == nil && age >= 16 && age <= 95 {
+				return age, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// inferCustomerAddressingPolicy infers whether the customer is senior, junior, or unknown age
+// from matched contact profile, primary contact remark name (excluding trailing recommender info),
+// and recent messages. Explicit age >= 38 always overrides nicknames starting with "小".
+func inferCustomerAddressingPolicy(contactName string, retrieved []RetrievedMemoryChunk, messages []ChatMessageContext) customerAddressingPolicy {
+	primaryName := primaryContactDisplayName(contactName)
+	contactKeys := extractContactNameKeys(primaryName)
+
+	var profileHeadBuf strings.Builder
+	var profileBodyBuf strings.Builder
+	for _, r := range retrieved {
+		if r.Chunk.Kind != "profile" || len(contactKeys) == 0 {
+			continue
+		}
+		headLow := strings.ToLower(r.Chunk.SectionPath + " " + r.Chunk.Title)
+		bodyLow := strings.ToLower(r.Chunk.Content)
+		matched := false
+		for _, ck := range contactKeys {
+			if strings.Contains(headLow, ck) || strings.Contains(bodyLow, ck) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		profileHeadBuf.WriteString(r.Chunk.Title)
+		profileHeadBuf.WriteString("\n")
+		profileBodyBuf.WriteString(r.Chunk.Title)
+		profileBodyBuf.WriteString(" ")
+		profileBodyBuf.WriteString(r.Chunk.Content)
+		profileBodyBuf.WriteString("\n")
+	}
+	profileHead := profileHeadBuf.String()
+	profileText := profileBodyBuf.String()
+
+	var chatBuf strings.Builder
+	for _, m := range messages {
+		if m.Role == "system" {
+			continue
+		}
+		chatBuf.WriteString(m.Text)
+		chatBuf.WriteString("\n")
+	}
+	chatText := chatBuf.String()
+
+	inferGenderHonorific := func(headSrc, fullSrc string) string {
+		// 1) Customer's own primary remark name is highest authority (e.g. "张哥" -> 哥, "李姐" -> 姐)
+		if contactSeniorMaleRe.MatchString(primaryName) {
+			return "哥"
+		}
+		if contactSeniorFemaleRe.MatchString(primaryName) {
+			return "姐"
+		}
+		// 2) Matched profile title line (avoids subordinate names inside profile body)
+		if femaleCueRe.MatchString(headSrc) {
+			return "姐"
+		}
+		if maleCueRe.MatchString(headSrc) {
+			return "哥"
+		}
+		// 3) Full matched profile / chat fallback
+		if femaleCueRe.MatchString(fullSrc) {
+			return "姐"
+		}
+		if maleCueRe.MatchString(fullSrc) {
+			return "哥"
+		}
+		return ""
+	}
+
+	// Priority 1: Explicit age in matched contact's own profile or chat (overrides "小X" nicknames!)
+	if age, ok := extractExplicitAgeValue(profileText); ok {
+		if age >= 38 {
+			h := inferGenderHonorific(profileHead, profileText)
+			return customerAddressingPolicy{Tier: "senior", TargetHonorific: h, Evidence: fmt.Sprintf("档案年龄 %d 岁", age)}
+		}
+		if age <= 32 {
+			return customerAddressingPolicy{Tier: "junior", Evidence: fmt.Sprintf("档案年龄 %d 岁", age)}
+		}
+	}
+	if age, ok := extractExplicitAgeValue(chatText); ok {
+		if age >= 38 {
+			h := inferGenderHonorific(profileHead, profileText+"\n"+chatText)
+			return customerAddressingPolicy{Tier: "senior", TargetHonorific: h, Evidence: fmt.Sprintf("对话提及年龄 %d 岁", age)}
+		}
+		if age <= 32 {
+			return customerAddressingPolicy{Tier: "junior", Evidence: fmt.Sprintf("对话提及年龄 %d 岁", age)}
+		}
+	}
+
+	// Priority 2: Senior honorific in primary contact name or senior life cues (retirement, auntie/uncle, etc.)
+	if contactSeniorMaleRe.MatchString(primaryName) {
+		return customerAddressingPolicy{Tier: "senior", TargetHonorific: "哥", Evidence: "备注含男性年长称呼"}
+	}
+	if contactSeniorFemaleRe.MatchString(primaryName) {
+		return customerAddressingPolicy{Tier: "senior", TargetHonorific: "姐", Evidence: "备注含女性年长称呼"}
+	}
+	if m := seniorDecadeRe.FindString(profileText + "\n" + chatText); m != "" {
+		h := inferGenderHonorific(profileHead, profileText+"\n"+chatText)
+		return customerAddressingPolicy{Tier: "senior", TargetHonorific: h, Evidence: "档案/对话体现年长或退休（" + m + "）"}
+	}
+
+	// Priority 3: Explicit junior cues (only when no senior cues matched)
+	if m := juniorDecadeRe.FindString(primaryName + "\n" + profileText + "\n" + chatText); m != "" {
+		return customerAddressingPolicy{Tier: "junior", Evidence: "档案/对话体现年轻（" + m + "）"}
+	}
+
+	return customerAddressingPolicy{Tier: "unknown", Evidence: "未见明确年龄线索"}
+}
+
+// extractConfiguredSeniorSelfTitles dynamically extracts brother/sister-style self-reference nicknames
+// configured in runtime ExtraPrompt or memory archive (e.g. 自称“X哥”), excluding any token belonging
+// to the customer's own primary remark name so customer honorifics are never falsely flagged.
+func extractConfiguredSeniorSelfTitles(extraPrompt, memoryArchive, contactName string) []string {
+	primaryName := primaryContactDisplayName(contactName)
+	seen := make(map[string]struct{}, 4)
+	out := make([]string, 0, 4)
+	for _, src := range []string{extraPrompt, memoryArchive} {
+		for _, m := range selfTitleConfigRe.FindAllStringSubmatch(src, -1) {
+			if len(m) != 2 {
+				continue
+			}
+			tok := strings.TrimSpace(m[1])
+			if tok == "" || tok == "哥" || tok == "姐" || len([]rune(tok)) < 2 {
+				continue
+			}
+			if primaryName != "" && strings.Contains(primaryName, tok) {
+				continue
+			}
+			if _, ok := seen[tok]; !ok {
+				seen[tok] = struct{}{}
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
+}
+
+// extractLocationConstraints dynamically parses declared self-locations ("目前在X") and
+// explicitly denied locations ("不在X") from runtime ExtraPrompt and memory archive.
+func extractLocationConstraints(extraPrompt, memoryArchive string) (selfLocations []string, deniedLocations []string) {
+	seenSelf := make(map[string]struct{}, 4)
+	seenDenied := make(map[string]struct{}, 4)
+	trimTail := func(s string) string {
+		s = strings.TrimSpace(s)
+		for _, suf := range []string{"的", "了", "啦", "呢", "吧", "这边", "那边"} {
+			s = strings.TrimSuffix(s, suf)
+		}
+		return strings.TrimSpace(s)
+	}
+	for _, src := range []string{extraPrompt, memoryArchive} {
+		for _, m := range selfLocationRe.FindAllStringSubmatch(src, -1) {
+			if len(m) == 2 {
+				loc := trimTail(m[1])
+				if len([]rune(loc)) >= 2 {
+					if _, ok := seenSelf[loc]; !ok {
+						seenSelf[loc] = struct{}{}
+						selfLocations = append(selfLocations, loc)
+					}
+				}
+			}
+		}
+		for _, m := range deniedLocationRe.FindAllStringSubmatch(src, -1) {
+			if len(m) == 2 {
+				loc := trimTail(m[1])
+				if len([]rune(loc)) >= 2 {
+					if _, ok := seenDenied[loc]; !ok {
+						seenDenied[loc] = struct{}{}
+						deniedLocations = append(deniedLocations, loc)
+					}
+				}
+			}
+		}
+	}
+	return selfLocations, deniedLocations
 }
 
 func buildReplyPrompts(req AIReplyRequest) (string, string) {
@@ -424,6 +661,7 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	retrieved := RetrieveRelevantMemoryChunks(req.MemoryArchive, req.ContactName, req.Messages, 6)
 	matchedLabels := RetrievedChunkLabels(retrieved)
 	primaryQ, carriedFromEarlier := ExtractPrimaryCustomerQuestion(req.Messages)
+	addrPolicy := inferCustomerAddressingPolicy(req.ContactName, retrieved, req.Messages)
 
 	var sys strings.Builder
 	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
@@ -435,37 +673,59 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 		sys.WriteString("（当前尚未载入专属记忆档案，请以自然接地气、温和有共情力的中文日常口语回复。）\n\n")
 	}
 	if strings.TrimSpace(req.ExtraPrompt) != "" {
-		sys.WriteString("【基础日常语气与称呼参考（注意：仅用于称呼和日常闲聊风格；当客户问具体方法/规则并命中档案情景时，若此处存在“每句 8~30 字”或“只带一句”等旧版简短限制，必须以下方「干货落地直出铁律」为最高优先级！）】\n")
+		sys.WriteString("【我方本人基础事实与补充参考（注意：我方真实所在地、称呼偏好等本人事实必须严格遵守；但若此处与下方「三档极简真人准则」「年龄辈分称呼铁律」「干货落地直出铁律」存在旧版冲突，一律以下方铁律为最高优先级！）】\n")
 		sys.WriteString(strings.TrimSpace(req.ExtraPrompt))
 		sys.WriteString("\n\n")
 	}
-	sys.WriteString("【1 对 1 私聊口吻、干货落地直出与反画饼铁律（最高优先级 · 高于上方附加指令的字数限制）】\n")
-	sys.WriteString("1. 干货保真 + 当场展开实操细节（严禁只报名词空壳，数字时间点零误差）：只要【🎯 本次对话精准命中的档案情景原条】或【前置记忆档案】里写明了具体做法、实操动作、关键时间点、报销/奖励数字、异议反驳或生动比喻，当客户问到对应情景时【必须当场把具体怎么做、时间点和费用/保障细节直接展开讲透】！原条里出现的具体时间点、金额档位、比例和天数必须 100% 原样精准保留，严禁四舍五入、顺口改错或瞎编！严禁只丢出几个概念名词（例如只说“把张开嘴迈开腿发圈的实招教你”却不解释怎么请客报销、怎么跑市场报销、每天哪几个时间点发新删旧）！仅去掉“各位伙伴晚上好、今天开会讲三点”这类大群主持腔，自然转成 1 对 1 接地气私聊口吻。\n")
-	sys.WriteString("2. 严禁任何形式的推迟与画饼拖延：只要档案或命中原条里已经写明了具体方法、规则、时间点或话术，必须当下立刻用大白话直接讲给对方听！严禁回复任何把干货推到以后的话术（包括但不限于“回头再发你”“晚点整理给你”“等明天精神了再教你”“等你养好身子骨再教你”“改天细聊”“后面一步步教你”“慢慢跟你讲”）！\n")
-	sys.WriteString("3. 干净利落的大白话，拒绝油腻戏精腔：极其接地气、温和踏实、共情力强，用熟人直爽聊天的大白话；严禁出现“看到你笑眯眯的”“先把身子骨养好”“保准你上手顺溜”等悬浮戏精或老气套话，也不说官方客服套话。\n")
-	sys.WriteString("4. 标点与表情：基本纯文字大白话，偶尔顺着语气用逗号或空格断句，极少用表情（情绪特别暖时最多偶尔 1 个 😊 或 👍，不要每句都发表情）。\n")
-	sys.WriteString("5. 共情与干货分寸（绝不长篇大论）：客户只是聊日常、分享生活或倾诉辛苦时，保持 1~2 句简短温暖纯共情（约 20~60 字），绝不硬拐业务；当客户问到具体做法、发展/拓展市场、规则、报销、收益或质疑且命中了档案情景原条时，干货完整度高于短句偏好，先一句简短肯定想法，紧接着把命中原条里的核心实操动作、关键时间点和报销/保障要点一次讲透（总计约 80~180 字），绝不长篇大论也不藏着掖着。\n")
+	sys.WriteString("【1 对 1 私聊极简真人味、年龄辈分称呼、跨客户隔离与反画饼铁律（最高优先级）】\n")
+	sys.WriteString("1. 彻底去 AI 味 + 能短绝不长（三档真人回复字数准则）：像真人在微信/IM 里随手打字，直说重点、绝不写客服说明书！\n")
+	sys.WriteString("   - 【档位 A · 简单单点问答 / 要网址链接 / 要时间 / 要单个数字】：直接给出核心答案（要链接就直接先发原样链接，最多补半句顺手提醒），总计仅 10~40 字（不含网址长度）、1~2 条极短气泡！严禁铺垫废话（如“一直都在这摆着的”“上面各种板块和介绍清清楚楚的”“点击进去看”），严禁硬塞催单口号！\n")
+	sys.WriteString("   - 【档位 B · 日常闲聊 / 问候 / 分享生活 / 倾诉辛苦】：保持 1~2 句简短温暖纯共情（约 10~40 字），绝不硬拐业务、不说教。\n")
+	sys.WriteString("   - 【档位 C · 复杂实操方法 / 发展市场 / 全套奖励算账 / 深度异议反驳】：命中档案情景原条时【必须当场把具体动作、精确时间点、金额档位与报销/保障细节讲明白】，原条里的数字和时间点必须 100% 原样零误差保留，严禁只报名词空壳！但措辞同样要干脆利落，去废话精炼直给（总计约 55~125 字），绝不长篇大论。\n")
+	sys.WriteString("2. 严禁任何形式的推迟与画饼拖延：只要档案或命中原条里写明了具体方法、规则、时间点或话术，当客户问到对应情景时必须当下直接讲透！严禁“回头再发你”“晚点整理给你”“等明天精神了再教你”“改天细聊”“后面一步步教你”等任何推迟画饼话术！\n")
+	sys.WriteString("3. 拒绝尬演方言、油腻戏精腔与打鸡血尾巴：保持接地气、温和踏实、共情力强的正常人聊天口吻；严禁为了假装接地气而硬塞尬演方言或催单口号（包括但不限于“整安逸”“搞快点”“把人带起来”“把直推拉起来”“一直都在这摆着”“各种板块清清楚楚”“看到你笑眯眯的”“身子骨养好”“保准你上手顺溜”“安排上”“冲一波”），也不说官方客服套话。\n")
+	sys.WriteString("4. 标点与表情克制自然：基本纯文字短句，像真人随手打字一样用逗号或空格自然断句，少用感叹号（整轮最多 0~1 个，严禁每句末尾都挂“！”像打鸡血），极少用表情（情绪特别暖时最多偶尔 1 个 😊 或 👍）。\n")
+	sys.WriteString("5. 年龄辈分称呼与自称铁律（严禁对所有人自称“X哥”）：\n")
+	sys.WriteString("   - 遇到年纪较大的客户（或备注/档案/对话体现年长、退休、带哥/姐/叔/姨）：礼貌亲切喊对方「哥 / 姐」（有明确称呼就顺着叫），我方【一律只自称“我”】，绝对禁止在对方比自己大或喊对方哥/姐时还自称任何哥哥类称呼！\n")
+	sys.WriteString("   - 遇到明确年纪比自己小的客户：我方以“我”为主，熟络亲切时可自然用“我”或偶尔带一次人设里的哥哥类自称（不要每句都挂嘴边）。\n")
+	sys.WriteString("   - 看不出对方年龄时：直接自然开口聊，我方【默认一律只自称“我”】，绝不对不了解年龄的人随便带哥哥类自称！\n")
 	if req.SplitSegments {
-		sys.WriteString("6. 按真人私聊打字习惯分气泡发送：纯日常闲聊拆 1~2 条短气泡（每条 10~35 字）；命中具体方法/规则情景时，自然拆成 2~3 条短气泡连发（每条约 25~75 字，禁止“1. 2. 3.”公文编号或大段落），第 1 条肯定想法并直接讲清前 1~2 个核心动作与费用支持，第 2~3 条把具体时间点、实操技巧和当下就能开始的一小步讲明白，放入 segments 数组。\n")
+		sys.WriteString("6. 按真人打字习惯分气泡：简单问答/日常闲聊 1~2 条极短气泡（10~35 字）；复杂实操方法/算账/深度反驳自然拆成 2~3 条短气泡连发（每条 15~50 字，禁止“1. 2. 3.”公文编号），直接讲清实操动作、费用支持与精确时间点，放入 segments 数组。\n")
 	} else {
-		sys.WriteString("6. 合并为 1 条接地气大白话回复放入 segments 数组（仅 1 个元素）；命中具体方法/规则时直接把核心实操动作、费用支持与关键时间点一次讲透，不画大饼。\n")
+		sys.WriteString("6. 合并为 1 条简洁大白话回复放入 segments 数组（仅 1 个元素）；简单问答极简直给，复杂方法把核心实操动作与关键时间点简洁讲清。\n")
 	}
-	sys.WriteString("【反面画饼 vs 满分落地示范（仅供领会表达结构，具体方法/数字/时间点必须严格以本次命中原条为准）】\n")
-	sys.WriteString("- ❌ 错误（拖延画饼+只报名词空壳+油腻腔）：“看到你笑眯眯的，今天先把身子骨养好，等明天精神了，我直接把拓展和发圈的实招教你，保准你上手顺溜。”\n")
-	sys.WriteString("- ✅ 满分（不拖延、直给具体动作+费用报销+固定时段+轻松落地一步）：[\"有这个想法挺好，其实起步做市场没那么复杂，第一步就是约身边信得过的朋友吃饭喝茶聊聊，按规矩提前报备聚餐费都能报销；想跑周边市场开车去，路费也能按标准报销。\",\"平时线上就坚持每天固定四个黄金时段滚动发圈，发新删旧保持朋友圈干净真实，分享时先展示自己的真实成果，朋友看得见自然愿意了解。\",\"你这几天先想想身边哪几个朋友平时聊得来，想约哪位提前跟我说，我帮着一起聊就行。\"]\n")
-	sys.WriteString("7. 未知与核查类事项【严禁盲回】：如果客户询问具体的个人账目/提现到账查询、申请加仓/特批/报销审批，或问到档案里根本没写过的细节，严禁编造或客套敷衍，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
+	sys.WriteString("【反面 AI 味 vs 满分真人示范（仅供领会极简结构，具体链接/方法/数字必须严格以本次命中原条为准）】\n")
+	sys.WriteString("- ❌ 错误（简单要链接硬写 85 字说明书+尬演方言催单）：“公司官网地址一直都在这摆着的，网址是 https://example.com ，你直接复制发给朋友就行。上面各种板块和介绍清清楚楚的，你让朋友自己点进去看，有啥不懂的随时叫我，搞快点把人带起来整安逸！”\n")
+	sys.WriteString("- ✅ 满分（简单要链接极简直给）：[\"https://example.com\",\"直接发朋友看就行，不懂随时问我\"]\n")
+	sys.WriteString("- ❌ 错误（复杂问题拖延画饼+戏精腔）：“看到你笑眯眯的，今天先把身子骨养好，等明天精神了，我直接把拓展和发圈的实招教你，保准你上手顺溜。”\n")
+	sys.WriteString("- ✅ 满分（复杂问题简洁直给动作+报销+时段）：[\"做市场起步就三步：先约信得过的朋友吃饭喝茶聊，提前报备聚餐费能报销；跑周边市场开车去，路费也能按规报销。\",\"线上每天固定四个时段滚动发圈，发新删旧保持朋友圈真实，朋友看得见成果自然会问。\",\"先想想最近方便约哪位朋友，定好了提前跟我说，我帮着一起聊。\"]\n")
+	sys.WriteString("7. 跨客户事实严格隔离 + 现实地址/承诺零编造 + 未知/私人请求【严禁盲回】：\n")
+	sys.WriteString("   - 档案中其他客户（不同姓名/对象条目）的城市、工作室名称、职业与家庭经历【仅属于那位对应客户】，严禁安到当前客户或我方本人头上（绝不能把其他伙伴的本地工作室说成“我方自己的工作室”或邀请对方“来某地工作室找我”）；涉及我方当前所在地严格以配置/档案明确写明的我方本人事实为准，未写明严禁编造！\n")
+	sys.WriteString("   - 如果客户索要本人照片/自拍、视频语音通话、私人微信/手机号、线下见面地址，或询问个人账目/提现到账查询、申请加仓/特批/报销审批、档案未覆盖细节，严禁编造或硬拐业务，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
 	sys.WriteString("8. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔或括号舞台说明。\n")
 	sys.WriteString("9. 必须严格输出一个合法 JSON 对象（不要加多余解释），字段格式如下：\n")
-	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条接地气短气泡（直给核心动作与费用支持）","第二条直给具体时间点与实操细节"],"reason":"简短说明依据（写明引用了哪一条命中情景的哪些具体实操点）"}`)
+	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简真人短气泡","第二条简洁直给重点"],"reason":"简短说明依据"}`)
 
 	var usr strings.Builder
-	usr.WriteString(fmt.Sprintf("【客户完整备注名】：%s\n", strings.TrimSpace(req.ContactName)))
+	usr.WriteString(fmt.Sprintf("【⚠️ 当前唯一对话客户备注名（严禁把档案中其他客户的城市、工作室或经历张冠李戴到本对话）】：%s\n", strings.TrimSpace(req.ContactName)))
+	switch addrPolicy.Tier {
+	case "senior":
+		h := addrPolicy.TargetHonorific
+		if h == "" {
+			h = "哥/姐"
+		}
+		usr.WriteString(fmt.Sprintf("【⚠️ 本次称呼与自称约束（严格遵守 · %s）】：对方为年长客户，称呼对方请自然亲切喊「%s」（有固定称呼顺着叫）；我方一律只自称「我」，绝对禁止自称任何“X哥”类高辈分称呼！\n", addrPolicy.Evidence, h))
+	case "junior":
+		usr.WriteString(fmt.Sprintf("【⚠️ 本次称呼与自称约束（%s）】：对方年纪较轻，自然称呼对方名字/小名即可；我方以「我」为主，熟络亲切时可自然用「我」或偶尔带一次人设哥哥类自称，不要句句挂嘴边。\n", addrPolicy.Evidence))
+	default:
+		usr.WriteString("【⚠️ 本次称呼与自称约束（年龄未明）】：看不出对方具体年龄，直接自然开口聊（不生硬套哥/姐）；我方一律只自称「我」，绝不随便自称“X哥”！\n")
+	}
 	if strings.TrimSpace(req.MatchedKeyword) != "" {
 		usr.WriteString(fmt.Sprintf("【命中监控关键词】：%s\n", strings.TrimSpace(req.MatchedKeyword)))
 	}
 	if primaryQ != "" {
 		if carriedFromEarlier {
-			usr.WriteString(fmt.Sprintf("【⚠️ 客户当前核心待答主问（最新一条仅为表情/短附和，切勿只围着表情寒暄或推到明天，请直接围绕此主问用命中原条给出具体实操答案）】：%s\n", primaryQ))
+			usr.WriteString(fmt.Sprintf("【⚠️ 客户当前核心待答主问（最新一条仅为表情/短附和，切勿只围着表情寒暄或推到明天，请直接围绕此主问简洁直给答案）】：%s\n", primaryQ))
 		} else if len(retrieved) > 0 {
 			usr.WriteString(fmt.Sprintf("【客户当前核心待答主问】：%s\n", primaryQ))
 		}
@@ -477,9 +737,9 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 		}
 	}
 	if formatted := FormatRetrievedMemorySection(retrieved); formatted != "" {
-		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 必须当场把具体做法/时间点/数字讲透）】 ==========\n")
+		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 简单问答极简直给，复杂方法当场讲清实操不画饼）】 ==========\n")
 		usr.WriteString(formatted)
-		usr.WriteString("\n========== 【精准命中原条结束（必须直接展开原条中的具体动作、时间点与费用/保障规则，转成 2~3 条接地气私聊短气泡直给，严禁只报名词或说“等明天/回头教你”）】 ==========\n")
+		usr.WriteString("\n========== 【精准命中原条结束（严禁编造档案外地址/承诺，严禁尬演方言废话，严禁拖延画饼）】 ==========\n")
 	}
 	usr.WriteString("\n【近期私聊记录（按时间从旧到新）】：\n")
 	if len(req.Messages) == 0 {
@@ -503,15 +763,26 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	if strings.TrimSpace(req.RegenerateHint) != "" {
 		usr.WriteString("\n【人工微调重写要求】：" + strings.TrimSpace(req.RegenerateHint) + "\n")
 	}
-	usr.WriteString("\n请结合【🎯 本次对话精准命中的档案情景原条】、完整档案和上述最新上下文，当场给出落地干货，输出严格 JSON 格式的结果。")
+	usr.WriteString("\n请严格按三档真人极简字数、称呼辈分约束与跨客户零串台规则回复，直接输出合法 JSON 对象。")
 	return sys.String(), usr.String(), matchedLabels, retrieved
 }
 
 var (
 	stallingDeferRe   = regexp.MustCompile(`(?:回头|改天|明天|后天|晚点|过两天|过几天|有空|等有空|精神了|养好|休息好|歇好了|好点了|方便了|后面|待会|稍后|下回|之后|一步步).{0,18}(?:发你|给你|教你|细说|细聊|再聊|再讲|讲给你|整理|展开|实招|方法|干货|表格)`)
 	stallingReverseRe = regexp.MustCompile(`(?:方法|实招|干货|技巧|步骤|细节|表格).{0,12}(?:回头|改天|明天|晚点|过两天|有空|精神了|休息好|后面|待会|稍后).{0,8}(?:发|给|教|讲|聊)`)
-	concreteDetailRe  = regexp.MustCompile(`(?:\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|随时退|到账|复利|手续费|实盘|三方|旁听|案例|执照)`)
+	concreteDetailRe  = regexp.MustCompile(`(?:https?://\S+|\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|随时退|到账|复利|手续费|实盘|三方|旁听|案例|执照)`)
+	complexPlaybookRe = regexp.MustCompile(`怎么|如何|方法|拓展|发展|步骤|明细|算一下|算算|多少奖励|报销|为什么|骗|资金盘|传销|政策|规则|制度|条件|奖励|晋升|仓位|复利|反诈|预警`)
+	aiCringeToneRe    = regexp.MustCompile(`整安逸|搞快点|一直都在这摆着|各种板块|清清楚楚的|保准你|身子骨|笑眯眯|把人带起来|把直推拉起来|安排上|冲一波`)
+	urlStripRe        = regexp.MustCompile(`https?://[\w\-._~:/?#@!$&'()*+,;=%]+`)
 )
+
+func isComplexPlaybookQuestion(primaryQ string) bool {
+	s := strings.TrimSpace(primaryQ)
+	if s == "" {
+		return false
+	}
+	return complexPlaybookRe.MatchString(s)
+}
 
 // detectStallingOrHollowReply runs a sub-millisecond deterministic quality check after the
 // LLM's first reply. When a high-signal playbook/rule archive chunk matched, it catches
@@ -543,10 +814,10 @@ func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryC
 		return "回复包含推迟/画饼拖延话术（如明天/回头再教），未当场把档案里的具体方法讲出来", true
 	}
 
-	// Guard B: Hollow teaser (top matched archive chunk has concrete details/numbers/times/reimbursement,
-	// yet the generated reply is very short or omits all concrete actionable details)
-	chunkHasConcrete := concreteDetailRe.MatchString(topActionable.Chunk.Content)
-	if chunkHasConcrete {
+	// Guard B: Hollow teaser — ONLY enforce for complex method/rule/calc/objection questions so
+	// simple single-fact or URL lookups stay ultra-concise and never get padded!
+	primaryQ, _ := ExtractPrimaryCustomerQuestion(messages)
+	if isComplexPlaybookQuestion(primaryQ) && concreteDetailRe.MatchString(topActionable.Chunk.Content) {
 		replyConcreteHits := len(concreteDetailRe.FindAllString(joined, -1))
 		totalRunes := len([]rune(joined))
 		if replyConcreteHits == 0 && totalRunes < 95 {
@@ -557,29 +828,162 @@ func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryC
 	return "", false
 }
 
+// detectAIToneOrBloat catches heavy AI-sounding cringe dialect/filler slogans, excessive exclamation marks,
+// and wordy over-explanations on simple single-fact/URL/casual questions.
+func detectAIToneOrBloat(res AIReplyResult, messages []ChatMessageContext) (string, bool) {
+	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
+		return "", false
+	}
+	joined := strings.TrimSpace(strings.Join(res.Segments, " "))
+	if joined == "" {
+		return "", false
+	}
+	if hit := aiCringeToneRe.FindString(joined); hit != "" {
+		return fmt.Sprintf("包含 AI 味较重的尬演方言/客服说明书废话或生硬催单词（「%s」），请删掉废话和口号改为自然极简真人短句", hit), true
+	}
+	exclamCount := strings.Count(joined, "！") + strings.Count(joined, "!")
+	if exclamCount >= 3 {
+		return fmt.Sprintf("感叹号过多（共 %d 个）显得像打鸡血 AI，请收敛为平时随手打字的平实语气（整轮最多 0~1 个感叹号）", exclamCount), true
+	}
+	primaryQ, _ := ExtractPrimaryCustomerQuestion(messages)
+	if !isComplexPlaybookQuestion(primaryQ) {
+		nonURL := strings.TrimSpace(urlStripRe.ReplaceAllString(joined, ""))
+		nonURLRunes := len([]rune(nonURL))
+		if nonURLRunes > 65 {
+			return fmt.Sprintf("客户仅问了简单单点问题/要链接或日常闲聊，但回复正文长达 %d 字偏啰嗦，请压缩到 15~45 字极简真人短句，直接给答案、删掉铺垫与多余提醒", nonURLRunes), true
+		}
+	}
+	return "", false
+}
+
+// detectImproperSelfTitle catches brother/sister-style self-reference nicknames used on senior or unknown-age customers.
+func detectImproperSelfTitle(res AIReplyResult, policy customerAddressingPolicy, selfTitles []string) (string, bool) {
+	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 || policy.Tier == "junior" || len(selfTitles) == 0 {
+		return "", false
+	}
+	joined := strings.TrimSpace(strings.Join(res.Segments, " "))
+	for _, title := range selfTitles {
+		if strings.Contains(joined, title) {
+			if policy.Tier == "senior" {
+				h := policy.TargetHonorific
+				if h == "" {
+					h = "哥/姐"
+				}
+				return fmt.Sprintf("当前客户为年长对象（%s），严禁自称「%s」，请一律改用「我」并亲切称呼对方「%s」", policy.Evidence, title, h), true
+			}
+			return fmt.Sprintf("当前客户年龄未明，严禁随便自称「%s」，请一律改用「我」", title), true
+		}
+	}
+	return "", false
+}
+
+// detectHallucinatedStudioOrLocation catches replies referencing explicitly denied locations or
+// inviting the customer to a fabricated offline studio that contradicts declared self-locations.
+func detectHallucinatedStudioOrLocation(res AIReplyResult, selfLocs, deniedLocs []string, messages []ChatMessageContext) (string, bool) {
+	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
+		return "", false
+	}
+	joined := strings.TrimSpace(strings.Join(res.Segments, " "))
+	if joined == "" {
+		return "", false
+	}
+	var custBuf strings.Builder
+	for _, m := range messages {
+		if m.Role == "customer" {
+			custBuf.WriteString(m.Text)
+			custBuf.WriteString("\n")
+		}
+	}
+	custText := custBuf.String()
+
+	for _, denied := range deniedLocs {
+		if denied == "" {
+			continue
+		}
+		if idx := strings.Index(joined, denied); idx >= 0 {
+			prefix := joined[:idx]
+			if strings.HasSuffix(prefix, "不在") || strings.HasSuffix(prefix, "没在") || strings.HasSuffix(prefix, "不是") || strings.HasSuffix(prefix, "并非") {
+				continue
+			}
+			if len(selfLocs) > 0 {
+				return fmt.Sprintf("回复误写了已被明确否认的地点「%s」（我方本人当前在「%s」），请立即纠正，绝不张冠李戴其他伙伴的工作室或城市", denied, strings.Join(selfLocs, "/")), true
+			}
+			return fmt.Sprintf("回复误写了已被明确否认的地点「%s」，请立即删除纠正，绝不编造虚假线下地址", denied), true
+		}
+	}
+	if m := studioInviteRe.FindStringSubmatch(joined); len(m) == 2 {
+		studio := m[1]
+		matchesSelf := false
+		for _, sl := range selfLocs {
+			if sl != "" && strings.Contains(studio, sl) {
+				matchesSelf = true
+				break
+			}
+		}
+		if !matchesSelf && !strings.Contains(custText, studio) && (len(selfLocs) > 0 || selfHostStudioCueRe.MatchString(joined)) {
+			if len(selfLocs) > 0 {
+				return fmt.Sprintf("回复擅自编造了线下邀约「来%s」，与我方当前所在地「%s」冲突，请立即删除该虚假工作室邀约", studio, strings.Join(selfLocs, "/")), true
+			}
+			return fmt.Sprintf("回复擅自把他人或虚构的「%s」说成我方线下邀约地点，请立即删除该虚假工作室邀约", studio), true
+		}
+	}
+	return "", false
+}
+
+// detectReplyQualityIssues runs the unified 4-in-1 sub-millisecond quality sentinel.
+func detectReplyQualityIssues(res AIReplyResult, req AIReplyRequest, retrieved []RetrievedMemoryChunk, policy customerAddressingPolicy) ([]string, bool) {
+	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
+		return nil, false
+	}
+	issues := make([]string, 0, 4)
+	if iss, hit := detectStallingOrHollowReply(res, retrieved, req.Messages); hit {
+		issues = append(issues, iss)
+	}
+	if iss, hit := detectAIToneOrBloat(res, req.Messages); hit {
+		issues = append(issues, iss)
+	}
+	selfTitles := extractConfiguredSeniorSelfTitles(req.ExtraPrompt, req.MemoryArchive, req.ContactName)
+	if iss, hit := detectImproperSelfTitle(res, policy, selfTitles); hit {
+		issues = append(issues, iss)
+	}
+	selfLocs, deniedLocs := extractLocationConstraints(req.ExtraPrompt, req.MemoryArchive)
+	if iss, hit := detectHallucinatedStudioOrLocation(res, selfLocs, deniedLocs, req.Messages); hit {
+		issues = append(issues, iss)
+	}
+	return issues, len(issues) > 0
+}
+
 var (
-	jsonFenceRe         = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
-	jsonTrailingJunkRe  = regexp.MustCompile(`"\s*[^",}\]\s][^",}\]]{0,24}\s*\}$`)
-	jsonTrailingCommaRe = regexp.MustCompile(`,\s*([}\]])`)
-	shouldReplyFieldRe  = regexp.MustCompile(`"should_reply"\s*:\s*(true|false)`)
-	needsHumanFieldRe   = regexp.MustCompile(`"needs_human"\s*:\s*(true|false)`)
-	matchedProfFieldRe  = regexp.MustCompile(`"matched_profile"\s*:\s*"([^"\\]{0,120})"`)
-	intentSummFieldRe   = regexp.MustCompile(`"intent_summary"\s*:\s*"([^"\\]{0,200})"`)
-	jsonKeyValLeakRe    = regexp.MustCompile(`"[a-z_]{3,24}"\s*:\s*(?:true|false|\[|"|\d)`)
+	jsonFenceRe          = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
+	jsonTrailingJunkRe   = regexp.MustCompile(`"\s*[^",}\]\s][^",}\]]{0,24}\s*\}$`)
+	jsonTrailingCommaRe  = regexp.MustCompile(`,\s*([}\]])`)
+	shouldReplyFieldRe   = regexp.MustCompile(`"should_reply"\s*:\s*(true|false)`)
+	needsHumanFieldRe    = regexp.MustCompile(`"needs_human"\s*:\s*(true|false)`)
+	matchedProfFieldRe   = regexp.MustCompile(`"matched_profile"\s*:\s*"([^"\\]{0,120})"`)
+	intentSummFieldRe    = regexp.MustCompile(`"intent_summary"\s*:\s*"([^"\\]{0,200})"`)
+	jsonKeyValLeakRe     = regexp.MustCompile(`"[a-z_]{3,24}"\s*:\s*(?:true|false|null|\[|"|\d)`)
+	jsonBareStructuralRe = regexp.MustCompile("^(\\{|\\}|\\[|\\]|\\},|\\],|```(?:json)?|json)$")
+	jsonLineKeyValRe     = regexp.MustCompile(`(?m)^\s*"[a-z_]{2,24}"\s*:`)
+	jsonTypedValLeakRe   = regexp.MustCompile(`":\s*(?:true|false|null|\[)`)
 )
 
-// looksLikeRawAIProtocolOrJSON detects raw AI JSON objects, internal schema keys,
-// markdown JSON fences, or AI self-exposure phrases so they can NEVER be sent to a customer.
+// looksLikeRawAIProtocolOrJSON detects raw AI JSON objects, standalone JSON structural lines,
+// arbitrary JSON key:value lines, internal schema keys, markdown JSON fences, or AI self-exposure phrases
+// so they can NEVER be sent to a customer.
 func looksLikeRawAIProtocolOrJSON(text string) bool {
 	s := strings.TrimSpace(text)
 	if s == "" {
 		return false
 	}
 	low := strings.ToLower(s)
-	// 1) Internal AI JSON schema field names
+	// 1) Bare JSON structural lines ("{", "}", "],", "```", "json")
+	if jsonBareStructuralRe.MatchString(low) {
+		return true
+	}
+	// 2) Internal AI JSON schema field names & AI self-exposure phrases
 	for _, marker := range []string{
 		`"should_reply"`, `"needs_human"`, `"matched_profile"`, `"intent_summary"`,
-		`"segments"`, `"reason":`, `"reason" :`,
+		`"segments"`, `"reason":`, `"reason" :`, `"reply":`, `"reply" :`,
 		"should_reply", "needs_human", "matched_profile", "intent_summary",
 		"```json",
 		"作为ai", "作为一个ai", "作为人工智能", "根据记忆档案", "以下是回复建议",
@@ -589,7 +993,11 @@ func looksLikeRawAIProtocolOrJSON(text string) bool {
 			return true
 		}
 	}
-	// 2) Any raw JSON object wrapper containing key:value pairs
+	// 3) Any JSON key:value line (even without leading "{", e.g. `"custom_key": true,`) or typed JSON value syntax
+	if jsonLineKeyValRe.MatchString(low) || jsonTypedValLeakRe.MatchString(low) {
+		return true
+	}
+	// 4) Any raw JSON object wrapper containing key:value pairs
 	if (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "```")) && jsonKeyValLeakRe.MatchString(low) {
 		return true
 	}
@@ -917,6 +1325,7 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 	}
 
 	sysPrompt, userPrompt, matchedSections, retrieved := buildReplyPromptsDetailed(req)
+	addrPolicy := inferCustomerAddressingPolicy(req.ContactName, retrieved, req.Messages)
 
 	invokeAndGuard := func(ch LLMChannelConfig, channelName string) (AIReplyResult, error) {
 		t0 := time.Now()
@@ -940,17 +1349,18 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 			return AIReplyResult{}, errors.New("AI 返回了损坏的 JSON 报文，安全防火墙已强制拦截（未向客户发送任何原始报文）")
 		}
 
-		if issue, needRewrite := detectStallingOrHollowReply(res, retrieved, req.Messages); needRewrite && ctx.Err() == nil {
+		if issues, needRewrite := detectReplyQualityIssues(res, req, retrieved, addrPolicy); needRewrite && ctx.Err() == nil {
 			rewritePrompt := userPrompt + fmt.Sprintf(
 				"\n\n【🚨 自动质检拦截 · 请立即纠偏重写（最高优先级）】\n"+
 					"你刚才生成的草稿是：%s\n"+
-					"被拦截原因：%s\n"+
-					"请立即按以下 3 条硬标准重写：\n"+
-					"1. 彻底删除任何“等明天/回头/改天/休息好了再教你/发你”等推迟话术，也不要围着表情或“笑眯眯/身子骨/上手顺溜”凑字数；\n"+
-					"2. 必须当场把上方【🎯 本次对话精准命中的档案情景原条】里的具体实操动作、费用/报销规则、具体时间点或核心论据用大白话直接讲透；\n"+
-					"3. 输出 2~3 条接地气自然短气泡（总计 90~180 字，每条 25~75 字，无公文编号），严格返回合法 JSON 对象！",
+					"被拦截原因：\n- %s\n"+
+					"请严格按以上原因立刻重写：\n"+
+					"1. 彻底删掉一切尬演方言/废话铺垫/催单口号（如整安逸/搞快点/一直都在这摆着/各种板块清清楚楚/把人带起来/身子骨/笑眯眯）并收敛感叹号（整轮最多 0~1 个）；\n"+
+					"2. 简单单点问答或要链接压缩到 10~40 字极简直给（不含链接长度）；复杂方法/规则问句绝不推迟画饼，简洁拆成 2~3 条短气泡把动作、精确时间点与报销细节讲清；\n"+
+					"3. 严格遵守称呼辈分约束（年长喊哥/姐且我方只自称“我”，年龄未明只自称“我”）与我方真实所在地事实（绝不编造他人工作室邀约）；\n"+
+					"4. 严格只输出一个合法 JSON 对象！",
 				strings.Join(res.Segments, " / "),
-				issue,
+				strings.Join(issues, "\n- "),
 			)
 			if raw2, model2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt, true); err2 == nil {
 				res2 := ParseAIReplyOutput(raw2, req.SplitSegments)

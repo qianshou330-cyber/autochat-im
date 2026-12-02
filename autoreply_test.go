@@ -1576,6 +1576,194 @@ func TestJSONLeak5LayerFirewallAndBrokenJSONRescue(t *testing.T) {
 	}
 }
 
+func TestV157ConciseToneBoundaryAddressingLocationAndJSONHardening(t *testing.T) {
+	// 1) Guard 1.5: Personal / physical / offline boundary requests MUST trigger 0-token yellow alert,
+	// while legitimate business queries MUST NOT false-positive.
+	mustCatch := []string{
+		"发张你的照片看看",
+		"能看看你长啥样吗",
+		"方便打个视频聊聊吗",
+		"加你微信号聊吧",
+		"你们工作室具体在哪呀",
+		"抽空线下见个面吧",
+	}
+	for _, q := range mustCatch {
+		if cat, hit, ok := detectPersonalOrOfflineBoundaryRequest(q); !ok || cat == "" || hit == "" {
+			t.Fatalf("expected Guard 1.5 to catch personal/offline request %q", q)
+		}
+	}
+	mustExempt := []string{
+		"朋友圈怎么发照片效果好",
+		"团建聚餐照片报销需要哪些凭证",
+		"微信群里平时怎么跟大家互动",
+		"申请工作室费用支持需要什么条件",
+		"怎么发展市场比较快",
+		"发一下公司官网链接",
+	}
+	for _, q := range mustExempt {
+		if cat, hit, ok := detectPersonalOrOfflineBoundaryRequest(q); ok {
+			t.Fatalf("Guard 1.5 false positive on business query %q: cat=%q hit=%q", q, cat, hit)
+		}
+	}
+
+	// 2) Age / seniority addressing policy (explicit age >= 38 MUST override "小X" nickname!)
+	archive := "# 团队沟通档案\n\n## 客户档案\n\n" +
+		"- **对象一：小梅（区组-01-小梅-13800001111-阿超哥-13900002222，55岁女，服装厂上班）**\n  - 平时工厂加班辛苦。\n\n" +
+		"- **对象二：老周（区组-02-老周-13800003333，退休在家，配合度高）**\n  - 喜欢在办公室喝茶聊天。\n\n" +
+		"- **对象三：小晨（区组-03-小晨-13800004444，26岁女，机构英语老师）**\n  - 年轻文静，喜欢看书。\n\n" +
+		"- **对象四：静姨（区组-04-静姨-13800005555-阿超哥-13900002222，60岁女）**\n  - 照顾老人。\n"
+
+	// 55yo woman whose nickname starts with "小" + recommender name ends with "哥" -> MUST be senior + "姐"
+	hitsMei := RetrieveRelevantMemoryChunks(archive, "区组-01-小梅-13800001111-阿超哥-13900002222", []ChatMessageContext{{Role: "customer", Text: "刚下班好累"}}, 6)
+	polMei := inferCustomerAddressingPolicy("区组-01-小梅-13800001111-阿超哥-13900002222", hitsMei, []ChatMessageContext{{Role: "customer", Text: "刚下班好累"}})
+	if polMei.Tier != "senior" || polMei.TargetHonorific != "姐" {
+		t.Fatalf("expected 55yo female with 小-nickname to be senior/姐, got: %+v", polMei)
+	}
+
+	// Retired senior male -> senior / 哥
+	hitsZhou := RetrieveRelevantMemoryChunks(archive, "老周哥", []ChatMessageContext{{Role: "customer", Text: "今天休息"}}, 6)
+	polZhou := inferCustomerAddressingPolicy("老周哥", hitsZhou, []ChatMessageContext{{Role: "customer", Text: "今天休息"}})
+	if polZhou.Tier != "senior" || polZhou.TargetHonorific != "哥" {
+		t.Fatalf("expected retired senior male to be senior/哥, got: %+v", polZhou)
+	}
+
+	// 26yo young customer -> junior
+	hitsChen := RetrieveRelevantMemoryChunks(archive, "小晨", []ChatMessageContext{{Role: "customer", Text: "刚下课"}}, 6)
+	polChen := inferCustomerAddressingPolicy("小晨", hitsChen, []ChatMessageContext{{Role: "customer", Text: "刚下课"}})
+	if polChen.Tier != "junior" {
+		t.Fatalf("expected 26yo customer to be junior, got: %+v", polChen)
+	}
+
+	// Unknown-age newcomer -> unknown (must only self-refer as "我")
+	polUnknown := inferCustomerAddressingPolicy("客户A", nil, []ChatMessageContext{{Role: "customer", Text: "在吗"}})
+	if polUnknown.Tier != "unknown" {
+		t.Fatalf("expected unknown-age customer to be unknown, got: %+v", polUnknown)
+	}
+
+	// 3) 4-in-1 quality sentinel: de-AI-ifying/concise + improper self-title + denied/fabricated studio
+	extraPrompt := "平时自称“我”，对明确年纪小的客户熟络时偶尔自称“明哥”；我目前在海滨城，不在江南工作室。"
+	selfTitles := extractConfiguredSeniorSelfTitles(extraPrompt, "", "老周哥")
+	if len(selfTitles) != 1 || selfTitles[0] != "明哥" {
+		t.Fatalf("expected dynamic self-title [明哥], got: %v", selfTitles)
+	}
+	selfLocs, deniedLocs := extractLocationConstraints(extraPrompt, "")
+	if len(selfLocs) != 1 || selfLocs[0] != "海滨城" || len(deniedLocs) != 1 || deniedLocs[0] != "江南工作室" {
+		t.Fatalf("expected selfLocs=[海滨城] deniedLocs=[江南工作室], got self=%v denied=%v", selfLocs, deniedLocs)
+	}
+
+	// 3a) Cringe dialect + bloated URL manual reply MUST be caught
+	bloatedURLReply := AIReplyResult{
+		ShouldReply: true,
+		Segments: []string{
+			"公司官网地址一直都在这摆着的，网址是 https://example.com/#profile ，你直接复制发给朋友就行。",
+			"上面各种板块和介绍清清楚楚的，你让朋友自己点进去看，有啥不懂的随时叫我，搞快点把人带起来整安逸！",
+		},
+	}
+	urlMsgs := []ChatMessageContext{{Role: "customer", Text: "发一下公司官网"}}
+	if iss, hit := detectAIToneOrBloat(bloatedURLReply, urlMsgs); !hit || iss == "" {
+		t.Fatalf("expected detectAIToneOrBloat to catch bloated cringe-dialect URL reply")
+	}
+
+	// 3b) Clean ultra-concise human URL reply MUST PASS with zero rewrite
+	cleanURLReply := AIReplyResult{
+		ShouldReply: true,
+		Segments:    []string{"https://example.com", "直接发朋友看就行，不懂随时问我"},
+	}
+	if iss, hit := detectAIToneOrBloat(cleanURLReply, urlMsgs); hit {
+		t.Fatalf("clean concise URL reply should NOT trigger bloat guard, got: %q", iss)
+	}
+
+	// 3c) Senior or unknown-age customer using configured self-title "明哥" MUST be caught;
+	// addressing senior customer "老周哥" MUST NOT be caught; junior customer using "明哥" MUST PASS.
+	if _, hit := detectImproperSelfTitle(AIReplyResult{ShouldReply: true, Segments: []string{"有空来找明哥喝茶"}}, polMei, selfTitles); !hit {
+		t.Fatalf("expected senior customer reply with self-title 明哥 to be flagged")
+	}
+	if _, hit := detectImproperSelfTitle(AIReplyResult{ShouldReply: true, Segments: []string{"明哥发给你了"}}, polUnknown, selfTitles); !hit {
+		t.Fatalf("expected unknown-age customer reply with self-title 明哥 to be flagged")
+	}
+	if iss, hit := detectImproperSelfTitle(AIReplyResult{ShouldReply: true, Segments: []string{"老周哥注意保暖，我这边随时都在"}}, polZhou, selfTitles); hit {
+		t.Fatalf("addressing senior customer by their own 哥-name must NOT trigger self-title guard: %q", iss)
+	}
+	if iss, hit := detectImproperSelfTitle(AIReplyResult{ShouldReply: true, Segments: []string{"没问题，明哥回头帮你看看"}}, polChen, selfTitles); hit {
+		t.Fatalf("junior customer reply with self-title 明哥 must be allowed: %q", iss)
+	}
+
+	// 3d) Denied or fabricated cross-customer studio invitation MUST be caught,
+	// while an accurate clarification ("我不在江南工作室，目前在海滨城") MUST NOT be falsely flagged.
+	if _, hit := detectHallucinatedStudioOrLocation(AIReplyResult{ShouldReply: true, Segments: []string{"等你拿奖来江南工作室，当面请你喝茶"}}, selfLocs, deniedLocs, urlMsgs); !hit {
+		t.Fatalf("expected denied studio 江南工作室 to be flagged")
+	}
+	if _, hit := detectHallucinatedStudioOrLocation(AIReplyResult{ShouldReply: true, Segments: []string{"有空来北城工作室，当面请你吃大餐"}}, selfLocs, deniedLocs, urlMsgs); !hit {
+		t.Fatalf("expected fabricated non-self studio 北城工作室 invitation to be flagged")
+	}
+	if iss, hit := detectHallucinatedStudioOrLocation(AIReplyResult{ShouldReply: true, Segments: []string{"我不在江南工作室，我目前在海滨城。"}}, selfLocs, deniedLocs, urlMsgs); hit {
+		t.Fatalf("honest negation of denied location must NOT trigger location guard: %q", iss)
+	}
+
+	// 4) OpenAI-compatible native JSON mode (response_format: json_object) + HTTP 400 graceful downgrade
+	var sawRespFmt atomic.Bool
+	var oaCalls atomic.Int32
+	mockOASrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := oaCalls.Add(1)
+		b, _ := readAllLimit(r.Body, 256*1024)
+		bodyStr := string(b)
+		if strings.Contains(bodyStr, `"response_format":{"type":"json_object"}`) {
+			sawRespFmt.Store(true)
+			if n == 1 {
+				// Simulate a proxy returning HTTP 400 rejecting response_format -> must auto-downgrade!
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"response_format json_object is unsupported by this model"}}`))
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": `{"should_reply":true,"needs_human":false,"matched_profile":"官网查询","intent_summary":"要官网链接","segments":["https://example.com","发朋友看就行，不懂随时问我"],"reason":"极简直给"}`}},
+			},
+		})
+	}))
+	defer mockOASrv.Close()
+	cfgOA := DefaultConfig()
+	cfgOA.AIReplyPrimaryProto = "openai"
+	cfgOA.AIReplyPrimaryURL = mockOASrv.URL
+	cfgOA.AIReplyPrimaryModel = "mock-compat"
+	cfgOA.AIReplyPrimaryKey = "sk-test"
+	resOA, err := GenerateAIReply(context.Background(), cfgOA, AIReplyRequest{
+		ContactName:   "测试客户",
+		SplitSegments: true,
+		Messages:      urlMsgs,
+	})
+	if err != nil || !sawRespFmt.Load() || oaCalls.Load() != 2 || len(resOA.Segments) != 2 {
+		t.Fatalf("OpenAI JSON mode + 400 downgrade failed: err=%v sawRespFmt=%v calls=%d res=%+v", err, sawRespFmt.Load(), oaCalls.Load(), resOA)
+	}
+
+	// 5) Stricter JSON line firewall catches standalone braces & arbitrary key:value lines with 0 false positives
+	for _, bad := range []string{
+		`{`,
+		`}`,
+		`],`,
+		`"should_reply": true,`,
+		`"needs_human": false,`,
+		`"reply": "你好",`,
+		`"custom_flag": true,`,
+		`json`,
+	} {
+		if !looksLikeRawAIProtocolOrJSON(bad) {
+			t.Fatalf("stricter JSON firewall FAILED to block %q", bad)
+		}
+	}
+	for _, okLine := range []string{
+		`https://example.com`,
+		`每天 7:30、11:50、17:50、21:30 滚动发圈`,
+		`发朋友看就行，不懂随时问我`,
+		`说明：提前报备即可`,
+	} {
+		if looksLikeRawAIProtocolOrJSON(okLine) {
+			t.Fatalf("stricter JSON firewall false positive on clean chat %q", okLine)
+		}
+	}
+}
+
 
 
 

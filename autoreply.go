@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -1504,6 +1505,46 @@ func (s *AutoReplyService) captureManualLeftIMReplyLocked(runCtx, browserCtx con
 	})
 }
 
+var (
+	personalPhotoExemptRe   = regexp.MustCompile(`朋友圈|聚餐|团建|报销|截图|凭证|小票|执照|产品|水果|果园|发圈|宣传图|素材|合同`)
+	personalPhotoReqRe      = regexp.MustCompile(`(?:发|给|传|来)(?:一张|张|个|几张|点)?(?:你|你的|您|您的|本人|自己|真实)?(?:的)?(?:照片|自拍|相片|生活照|近照|玉照)|(?:看看|看一下|看下|想看|瞧瞧|看)(?:你|你的|您|您的)(?:的)?(?:照片|自拍|相片|生活照|本人|样子|长啥样|长什么样)|(?:你|您)长(?:啥|什么)样|爆照|(?:有没有|有)(?:你|你的|您|您的)(?:的)?(?:照片|自拍|生活照|近照)`)
+	personalCallReqRe       = regexp.MustCompile(`(?:打|拨|来|通)(?:个|一下|通)?(?:视频|语音|电话)|(?:开|连)(?:个|一下)?(?:视频|语音)|(?:视频|语音)(?:通话|连线|连麦|聊一下|聊聊|看看)|(?:接|回)(?:个|一下)?电话|(?:给我|帮我)打(?:个|一下)?电话|(?:留|发|给|告诉我)(?:个|一下)?(?:电话|手机号|手机号码|号码)|(?:你|你的|您|您的)?手机号(?:码)?(?:多少|发我|给我|是啥|是什么)`)
+	personalWechatExemptRe  = regexp.MustCompile(`微信群|朋友圈|提现|收款|付款|转账|支付|截图|小票`)
+	personalWechatReqRe     = regexp.MustCompile(`(?:加|添)(?:你|您|个|一下)?(?:的)?(?:微信|vx|v信|威信|微信号)|(?:你|你的|您|您的)?微信号(?:多少|发我|给我|是啥|是什么)?|(?:换|转|去|移步)(?:个|到)?微信(?:聊|说|沟通)|(?:有没有|有)(?:你|你的|您|您的)?微信`)
+	personalOfflineExemptRe = regexp.MustCompile(`工作室费用|开工作室|工作室支持|工作室物资|申请工作室|工作室补贴|报销|政策|团建`)
+	personalOfflineReqRe    = regexp.MustCompile(`(?:你|你的|您|您的|你们)?工作室(?:具体)?(?:在|地址在)?哪|(?:发|给|共享)(?:个|一下)?(?:定位|位置|地址)|(?:你|您)(?:现在|目前|平时)?(?:在|住|常驻)(?:哪个城市|哪里|哪儿|什么地方)|(?:线下|约个时间|约个地方|抽空)?(?:见个面|见面聊|当面聊|当面见|线下见)|(?:我|我们)?(?:去|过去|过来)(?:找你|你那|你那边|你工作室)`)
+)
+
+// detectPersonalOrOfflineBoundaryRequest catches personal/physical/offline requests that a text AI
+// cannot legitimately fulfill (asking for personal photos/selfies, video/voice calls, private WeChat,
+// or personal studio address / offline meetups), while exempting legitimate business queries.
+func detectPersonalOrOfflineBoundaryRequest(text string) (category, matched string, ok bool) {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return "", "", false
+	}
+	low := strings.ToLower(s)
+	if !personalPhotoExemptRe.MatchString(s) {
+		if m := personalPhotoReqRe.FindString(s); m != "" {
+			return "索要本人照片/自拍", m, true
+		}
+	}
+	if m := personalCallReqRe.FindString(s); m != "" {
+		return "要求视频/语音/电话", m, true
+	}
+	if !personalWechatExemptRe.MatchString(s) {
+		if m := personalWechatReqRe.FindString(low); m != "" {
+			return "索要私人微信", m, true
+		}
+	}
+	if !personalOfflineExemptRe.MatchString(s) {
+		if m := personalOfflineReqRe.FindString(s); m != "" {
+			return "询问本人地址/约线下见面", m, true
+		}
+	}
+	return "", "", false
+}
+
 // processMatchedChatLocked opens the customer's chat, scrapes recent messages, checks media/risk guards,
 // invokes AI with the V3 memory archive, and either queues a review draft or auto-sends segmented lines.
 // Caller must hold s.opMu.
@@ -1596,6 +1637,25 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		return item
 	}
 
+	// Guard 1.5: Personal / physical / offline boundary requests (asking for personal photo/selfie,
+	// video/voice call, private WeChat, or personal studio address / offline meetup) -> 0-token Yellow Human Alert!
+	if bCat, bHit, isBoundary := detectPersonalOrOfflineBoundaryRequest(latestCustText); isBoundary {
+		item.Status = "needs_human"
+		item.Segments = []string{}
+		item.IntentSummary = "客户提出「" + bCat + "」等私人/线下请求"
+		item.Reason = fmt.Sprintf("命中私人/实体边界守卫（%s：「%s」），AI 无法代发本人照片、接听音视频或做线下承诺，已留空标黄待人工亲手回复（若需 AI 起草婉拒语可点「重新生成」）", bCat, bHit)
+		s.mu.Lock()
+		if !isDryRun {
+			s.status.DetectedCount++
+			s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+			s.persistSeenLocked()
+		}
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("warn", "🟡 客户「%s」提出【%s】私人/线下请求（命中「%s」），已留空标黄待人工亲手处理（未盲回）", contactName, bCat, bHit)
+		return item
+	}
+
 	// Guard 2: Sensitive keyword circuit breaker (even in full-auto mode, AI still drafts calming reply, NEVER auto-sends!)
 	sensitiveKWs := ParseKeywordList(cfg.AIReplySensitiveKeywords)
 	if riskKw, hitRisk := MatchAnyKeyword(latestCustText, sensitiveKWs); hitRisk {
@@ -1640,7 +1700,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		s.bot.Log("info", "🎯 客户「%s」精准命中档案情景：%s", contactName, strings.Join(item.MatchedSections, " ｜ "))
 	}
 	if aiRes.GuardRewritten {
-		s.bot.Log("info", "🛡️ 客户「%s」检测到空壳/拖延草稿，已自动纠偏重写为档案落地干货", contactName)
+		s.bot.Log("info", "🛡️ 客户「%s」触发质量哨兵（去AI味/称呼辈分/地点核对/反画饼），已自动静默纠偏重写", contactName)
 	}
 	if aiRes.FallbackNote != "" {
 		s.bot.Log("warn", "🤖 %s", aiRes.FallbackNote)

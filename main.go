@@ -2262,21 +2262,37 @@ func main() {
 		}
 	}
 
-	// Automatic silent startup update check
-	if cfg.AutoCheckUpdate {
-		go func() {
-			time.Sleep(1800 * time.Millisecond)
+	// Automatic silent startup + 20-minute periodic background update check (zero-rate-limit CDN latest.json)
+	go func() {
+		var lastLoggedVer string
+		runCheck := func() {
 			cfgMu.RLock()
+			enabled := cfg.AutoCheckUpdate
 			uURL := cfg.UpdateURL
 			cfgMu.RUnlock()
+			if !enabled || strings.TrimSpace(uURL) == "" {
+				return
+			}
+			_, prog := updater.Snapshot()
+			if prog.Stage == "downloading" || prog.Stage == "verifying" || prog.Stage == "installing" || prog.Stage == "restarting" {
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			info := updater.CheckUpdate(ctx, uURL)
-			if info.HasUpdate {
+			if info.HasUpdate && info.LatestVersion != "" && info.LatestVersion != lastLoggedVer {
+				lastLoggedVer = info.LatestVersion
 				bot.Log("ok", "发现新版本 v%s（当前 v%s），可点击顶部更新并自动重启！", info.LatestVersion, AppVersion)
 			}
-		}()
-	}
+		}
+		time.Sleep(1800 * time.Millisecond)
+		runCheck()
+		ticker := time.NewTicker(20 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			runCheck()
+		}
+	}()
 
 	if *autoRun || cfg.AutoStart {
 		go func() {

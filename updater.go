@@ -195,6 +195,7 @@ func (u *Updater) CheckUpdate(ctx context.Context, updateURL string) UpdateInfo 
 		}
 		req.Header.Set("User-Agent", "AutoChat/"+AppVersion)
 		req.Header.Set("Accept", "application/vnd.github+json, application/json")
+		req.Header.Set("Cache-Control", "no-cache")
 
 		resp, err := client.Do(req)
 		if err != nil {
