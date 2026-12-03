@@ -32,11 +32,37 @@ import (
 )
 
 const (
-	autoReplySeenFileName   = "autoreply_seen.json"
-	autoReplyDraftsFileName = "autoreply_drafts.json"
-	maxPersistedSeenKeys    = 500
-	maxPersistedDrafts      = 80
+	autoReplySeenFileName             = "autoreply_seen.json"
+	autoReplyDraftsFileName           = "autoreply_drafts.json"
+	autoReplySilentWatermarksFileName = "autoreply_silent_watermarks.json"
+	maxPersistedSeenKeys              = 500
+	maxPersistedDrafts                = 80
 )
+
+// SilentLearnWatermark tracks the last observed message ID for an already-read private chat or muted/read group.
+type SilentLearnWatermark struct {
+	ChatID            string `json:"chat_id"`
+	ChatName          string `json:"chat_name"`
+	ChatMode          int    `json:"chat_mode"` // 1=private, 2=group
+	LastObservedMid   string `json:"last_observed_mid"`
+	LastMsgTime       string `json:"last_msg_time,omitempty"`
+	ObservedAt        string `json:"observed_at,omitempty"`
+	LastGroupScanUnix int64  `json:"last_group_scan_unix,omitempty"`
+}
+
+// SilentScanCandidate represents one recently active already-read private chat or muted/read group for batch catch-up.
+type SilentScanCandidate struct {
+	ChatID         string `json:"chat_id"`
+	ChatName       string `json:"chat_name"`
+	ChatMode       int    `json:"chat_mode"` // 1=private, 2=group
+	IsMutedGroup   bool   `json:"is_muted_group,omitempty"`
+	LastMsgID      string `json:"last_msg_id"`
+	LastSenderRole string `json:"last_sender_role"` // "self" | "customer" | "group"
+	MsgResume      string `json:"msg_resume"`
+	SendTime       string `json:"send_time,omitempty"`
+	AlreadyLearned bool   `json:"already_learned"`
+	MatchedKeyword string `json:"matched_keyword,omitempty"`
+}
 
 // UnreadChatItem represents one chat entry extracted from Tio-IM's Vue $store.state.Ws.chatList (or DOM fallback).
 type UnreadChatItem struct {
@@ -54,68 +80,85 @@ type UnreadChatItem struct {
 
 // ReplyDraftItem represents one detected unread customer message or generated reply draft persisted in the queue.
 type ReplyDraftItem struct {
-	ID                 string               `json:"id"`
-	ChatID             string               `json:"chat_id"`
-	ContactName        string               `json:"contact_name"`
-	MatchedKeyword     string               `json:"matched_keyword"`
-	MatchedProfile     string               `json:"matched_profile"`
-	MatchedSections    []string             `json:"matched_sections,omitempty"`
-	Status             string               `json:"status"` // unread_pending | needs_review | needs_human | sending | sent | dismissed | error
-	UnreadCount        int                  `json:"unread_count"`
-	LastMsgID          string               `json:"last_msg_id"`
-	LatestCustomerText string               `json:"latest_customer_text"`
-	ContextMessages    []ChatMessageContext `json:"context_messages,omitempty"`
-	IntentSummary      string               `json:"intent_summary"`
-	Thought            string               `json:"thought,omitempty"`
-	Segments           []string             `json:"segments"`
-	Reason             string               `json:"reason"`
-	MediaAlert         bool                 `json:"media_alert"`
-	MediaTypes         []string             `json:"media_types,omitempty"`
-	VisionAnalyzed     bool                 `json:"vision_analyzed,omitempty"`
-	VisionImageCount   int                  `json:"vision_image_count,omitempty"`
-	ImageCategory      string               `json:"image_category,omitempty"`
-	VisionSummary      string               `json:"vision_summary,omitempty"`
-	RiskAlert          bool                 `json:"risk_alert"`
-	RiskKeyword        string               `json:"risk_keyword,omitempty"`
-	UsedChannel        string               `json:"used_channel,omitempty"`
-	UsedModel          string               `json:"used_model,omitempty"`
-	LatencyMs          int64                `json:"latency_ms,omitempty"`
-	FallbackNote       string               `json:"fallback_note,omitempty"`
-	ErrorMsg           string               `json:"error_msg,omitempty"`
-	IsDryRun           bool                 `json:"is_dry_run,omitempty"`
-	IsFollowUp         bool                 `json:"is_followup,omitempty"`
-	FollowUpSilentDays float64              `json:"followup_silent_days,omitempty"`
-	CreatedAt          string               `json:"created_at"`
-	UpdatedAt          string               `json:"updated_at"`
-	SentAt             string               `json:"sent_at,omitempty"`
+	ID                   string                 `json:"id"`
+	ChatID               string                 `json:"chat_id"`
+	ContactName          string                 `json:"contact_name"`
+	MatchedKeyword       string                 `json:"matched_keyword"`
+	MatchedProfile       string                 `json:"matched_profile"`
+	MatchedSections      []string               `json:"matched_sections,omitempty"`
+	LookupTier           string                 `json:"lookup_tier,omitempty"` // "vault_graduated" | "vault_review" | "doc_grounded" | "no_answer_human"
+	DocEvidence          string                 `json:"doc_evidence,omitempty"`
+	MatchedSceneID       string                 `json:"matched_scene_id,omitempty"`
+	MatchedSceneTitle    string                 `json:"matched_scene_title,omitempty"`
+	MatchedSceneScore    float64                `json:"matched_scene_score,omitempty"`
+	SceneTotalSelections int                    `json:"scene_total_selections,omitempty"`
+	SceneMinSamples      int                    `json:"scene_min_samples,omitempty"`
+	ProbAutoRolled       bool                   `json:"prob_auto_rolled,omitempty"`
+	ProbAuditNote        string                 `json:"prob_audit_note,omitempty"`
+	VaultHitCount        int                    `json:"vault_hit_count,omitempty"`
+	SelectedOptionID     string                 `json:"selected_option_id,omitempty"`
+	CandidateOptions     []ReplyCandidateOption `json:"candidate_options,omitempty"`
+	Status               string                 `json:"status"` // unread_pending | needs_review | needs_human | sending | sent | dismissed | error
+	UnreadCount          int                    `json:"unread_count"`
+	LastMsgID            string                 `json:"last_msg_id"`
+	LatestCustomerText   string                 `json:"latest_customer_text"`
+	ContextMessages      []ChatMessageContext   `json:"context_messages,omitempty"`
+	IntentSummary        string                 `json:"intent_summary"`
+	Thought              string                 `json:"thought,omitempty"`
+	Segments             []string               `json:"segments"`
+	Reason               string                 `json:"reason"`
+	MediaAlert           bool                   `json:"media_alert"`
+	MediaTypes           []string               `json:"media_types,omitempty"`
+	VisionAnalyzed       bool                   `json:"vision_analyzed,omitempty"`
+	VisionImageCount     int                    `json:"vision_image_count,omitempty"`
+	ImageCategory        string                 `json:"image_category,omitempty"`
+	VisionSummary        string                 `json:"vision_summary,omitempty"`
+	RiskAlert            bool                   `json:"risk_alert"`
+	RiskKeyword          string                 `json:"risk_keyword,omitempty"`
+	UsedChannel          string                 `json:"used_channel,omitempty"`
+	UsedModel            string                 `json:"used_model,omitempty"`
+	LatencyMs            int64                  `json:"latency_ms,omitempty"`
+	FallbackNote         string                 `json:"fallback_note,omitempty"`
+	ErrorMsg             string                 `json:"error_msg,omitempty"`
+	IsDryRun             bool                   `json:"is_dry_run,omitempty"`
+	IsFollowUp           bool                   `json:"is_followup,omitempty"`
+	FollowUpSilentDays   float64                `json:"followup_silent_days,omitempty"`
+	CreatedAt            string                 `json:"created_at"`
+	UpdatedAt            string                 `json:"updated_at"`
+	SentAt               string                 `json:"sent_at,omitempty"`
 }
 
 // AutoReplyStatus describes the current runtime state & counters of the standalone AI Red-Dot watcher.
 type AutoReplyStatus struct {
-	Running         bool   `json:"running"`
-	Mode            string `json:"mode"` // "draft" or "auto"
-	StateText       string `json:"state_text"`
-	LoggedInAccount string `json:"logged_in_account,omitempty"`
-	LoggedInNick    string `json:"logged_in_nick,omitempty"`
-	WaitingVerify   bool   `json:"waiting_verify,omitempty"`
-	LastScanAt      string `json:"last_scan_at"`
-	TotalChatsSeen  int    `json:"total_chats_seen"`
-	DetectedCount   int    `json:"detected_count"`
-	PendingReview   int    `json:"pending_review"`
-	NeedsHumanCount int    `json:"needs_human_count"`
-	SentCount       int    `json:"sent_count"`
-	SentThisHour    int    `json:"sent_this_hour"`
-	LastError       string `json:"last_error,omitempty"`
+	Running            bool   `json:"running"`
+	SilentLearnOnly    bool   `json:"silent_learn_only"`
+	Mode               string `json:"mode"` // "silent_learn" | "graduated_auto" | "draft" | "auto"
+	StateText          string `json:"state_text"`
+	LoggedInAccount    string `json:"logged_in_account,omitempty"`
+	LoggedInNick       string `json:"logged_in_nick,omitempty"`
+	WaitingVerify      bool   `json:"waiting_verify,omitempty"`
+	LastScanAt         string `json:"last_scan_at"`
+	LastSilentScanAt   string `json:"last_silent_scan_at,omitempty"`
+	SilentScannedChats int    `json:"silent_scanned_chats"`
+	TotalChatsSeen     int    `json:"total_chats_seen"`
+	DetectedCount      int    `json:"detected_count"`
+	PendingReview      int    `json:"pending_review"`
+	NeedsHumanCount    int    `json:"needs_human_count"`
+	SentCount          int    `json:"sent_count"`
+	SentThisHour       int    `json:"sent_this_hour"`
+	LastError          string `json:"last_error,omitempty"`
 }
 
 // AutoReplySnapshot is returned by GET /api/ai/state and embedded in /api/state.
 type AutoReplySnapshot struct {
-	Status   AutoReplyStatus    `json:"status"`
-	Drafts   []ReplyDraftItem   `json:"drafts"`
-	Memory   MemoryMeta         `json:"memory"`
-	Learning LearningSnapshot   `json:"learning"`
-	FollowUp FollowUpSnapshot   `json:"followup"`
-	Presets  []AIProviderPreset `json:"presets"`
+	Status   AutoReplyStatus      `json:"status"`
+	Drafts   []ReplyDraftItem     `json:"drafts"`
+	Memory   MemoryMeta           `json:"memory"`
+	Learning LearningSnapshot     `json:"learning"`
+	FollowUp FollowUpSnapshot     `json:"followup"`
+	Vault    VaultStatus          `json:"vault"`
+	Playbook PlaybookBankSnapshot `json:"playbook"`
+	Presets  []AIProviderPreset   `json:"presets"`
 }
 
 type debounceEntry struct {
@@ -124,51 +167,65 @@ type debounceEntry struct {
 	LastChanged time.Time
 }
 
-// AutoReplyService manages the standalone manual-start AI red-dot watcher and persistent draft queue.
+// AutoReplyService manages the standalone manual-start AI red-dot watcher, hard-locked silent learning observer,
+// private GitHub knowledge vault, and graduation-gated probabilistic playbook engine.
 type AutoReplyService struct {
 	bot      *Bot
 	appDir   string
 	Learning *LearningService
 	FollowUp *FollowUpStore
+	Vault    *VaultService
+	Playbook *PlaybookBanditStore
 
 	mu   sync.Mutex
 	opMu sync.Mutex // serializes Chrome DOM/Vue actions (scan, open, send, login)
 
-	running            bool
-	runCancel          context.CancelFunc
-	runDone            chan struct{}
-	status             AutoReplyStatus
-	drafts             []ReplyDraftItem
-	seen               map[string]int64
-	aiSentMids         map[string]int64
-	knownSelfMid       map[string]string
-	knownOpenCustMid   map[string]string
-	baselineCaptured   bool
-	debounce           map[string]*debounceEntry
-	cooldown           map[string]time.Time
-	sentTimes          []time.Time
-	lastMemAt          time.Time
-	lastReloginAt      time.Time
-	reloginFailures    int
-	reloginCooldown    time.Duration
-	maxReloginFailures int
-	lastFollowUpScanAt string
-	followUpCandidates []FollowUpCandidate
-	nextAutoFollowUpAt time.Time
+	running             bool
+	silentLearnOnly     bool // HARD SEND LOCK: when true, auto-reply / red-dot opening / outbound sending are unconditionally blocked!
+	runCancel           context.CancelFunc
+	runDone             chan struct{}
+	status              AutoReplyStatus
+	drafts              []ReplyDraftItem
+	seen                map[string]int64
+	aiSentMids          map[string]int64
+	knownSelfMid        map[string]string
+	knownOpenCustMid    map[string]string
+	silentWatermarks    map[string]SilentLearnWatermark
+	silentBaselineReady bool
+	lastSilentScanAt    time.Time
+	baselineCaptured    bool
+	debounce            map[string]*debounceEntry
+	cooldown            map[string]time.Time
+	sentTimes           []time.Time
+	lastMemAt           time.Time
+	lastReloginAt       time.Time
+	reloginFailures     int
+	reloginCooldown     time.Duration
+	maxReloginFailures  int
+	lastFollowUpScanAt  string
+	followUpCandidates  []FollowUpCandidate
+	nextAutoFollowUpAt  time.Time
 }
 
 func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
+	vault := NewVaultService(bot, appDir)
+	playbook := NewPlaybookBanditStore(bot, appDir, vault)
+	learning := NewLearningService(bot, appDir)
+	learning.SetVault(vault)
 	svc := &AutoReplyService{
 		bot:                bot,
 		appDir:             appDir,
-		Learning:           NewLearningService(bot, appDir),
+		Learning:           learning,
 		FollowUp:           NewFollowUpStore(appDir),
-		status:             AutoReplyStatus{Mode: "draft", StateText: "未启动（需人工点击启动监听）"},
+		Vault:              vault,
+		Playbook:           playbook,
+		status:             AutoReplyStatus{Mode: "graduated_auto", StateText: "未启动（需人工点击启动监听或静默学习）"},
 		drafts:             []ReplyDraftItem{},
 		seen:               make(map[string]int64),
 		aiSentMids:         make(map[string]int64),
 		knownSelfMid:       make(map[string]string),
 		knownOpenCustMid:   make(map[string]string),
+		silentWatermarks:   make(map[string]SilentLearnWatermark),
 		debounce:           make(map[string]*debounceEntry),
 		cooldown:           make(map[string]time.Time),
 		reloginCooldown:    30 * time.Second,
@@ -188,6 +245,10 @@ func (s *AutoReplyService) draftsPath() string {
 	return filepath.Join(s.appDir, autoReplyDraftsFileName)
 }
 
+func (s *AutoReplyService) silentWatermarksPath() string {
+	return filepath.Join(s.appDir, autoReplySilentWatermarksFileName)
+}
+
 func (s *AutoReplyService) loadPersistedState() {
 	if raw, err := os.ReadFile(s.seenPath()); err == nil {
 		m := make(map[string]int64)
@@ -205,6 +266,36 @@ func (s *AutoReplyService) loadPersistedState() {
 			}
 			s.drafts = list
 		}
+	}
+	if raw, err := os.ReadFile(s.silentWatermarksPath()); err == nil {
+		m := make(map[string]SilentLearnWatermark)
+		if json.Unmarshal(raw, &m) == nil && len(m) > 0 {
+			s.silentWatermarks = m
+			s.silentBaselineReady = true
+		}
+	}
+}
+
+func (s *AutoReplyService) persistSilentWatermarksLocked() {
+	if len(s.silentWatermarks) > 1500 {
+		// Trim oldest entries if watermark map grows huge
+		type kv struct {
+			id string
+			ts string
+		}
+		all := make([]kv, 0, len(s.silentWatermarks))
+		for id, wm := range s.silentWatermarks {
+			all = append(all, kv{id, wm.ObservedAt})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].ts > all[j].ts })
+		kept := make(map[string]SilentLearnWatermark, 1000)
+		for i := 0; i < len(all) && i < 1000; i++ {
+			kept[all[i].id] = s.silentWatermarks[all[i].id]
+		}
+		s.silentWatermarks = kept
+	}
+	if b, err := json.MarshalIndent(s.silentWatermarks, "", "  "); err == nil {
+		_ = atomicWritePrivateFile(s.silentWatermarksPath(), b)
 	}
 }
 
@@ -290,6 +381,14 @@ func (s *AutoReplyService) IsRunning() bool {
 	return s.running
 }
 
+// IsSilentLearnOnly reports whether the service is currently in dedicated Silent-Scan Learning Mode
+// where ALL automatic outbound replies and unread red-dot openings are physically locked off.
+func (s *AutoReplyService) IsSilentLearnOnly() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running && s.silentLearnOnly
+}
+
 func (s *AutoReplyService) Snapshot() AutoReplySnapshot {
 	_, memMeta := LoadMemoryArchive(s.appDir)
 	var learnSnap LearningSnapshot
@@ -297,6 +396,14 @@ func (s *AutoReplyService) Snapshot() AutoReplySnapshot {
 		learnSnap = s.Learning.Snapshot()
 	}
 	cfg := s.currentConfig(DefaultConfig())
+	var vaultSnap VaultStatus
+	if s.Vault != nil {
+		vaultSnap = s.Vault.Snapshot(cfg)
+	}
+	var pbSnap PlaybookBankSnapshot
+	if s.Playbook != nil {
+		pbSnap = s.Playbook.Snapshot(cfg)
+	}
 	s.mu.Lock()
 	s.recomputeCountersLocked()
 	st := s.status
@@ -317,6 +424,8 @@ func (s *AutoReplyService) Snapshot() AutoReplySnapshot {
 		Memory:   memMeta,
 		Learning: learnSnap,
 		FollowUp: fuSnap,
+		Vault:    vaultSnap,
+		Playbook: pbSnap,
 		Presets:  AIProviderPresets(),
 	}
 }
@@ -326,6 +435,8 @@ func (s *AutoReplyService) broadcastUpdate() {
 	s.bot.broadcast("ai_status", snap.Status)
 	s.bot.broadcast("ai_drafts", snap.Drafts)
 	s.bot.broadcast("ai_followup", snap.FollowUp)
+	s.bot.broadcast("ai_vault", snap.Vault)
+	s.bot.broadcast("ai_playbook", snap.Playbook)
 }
 
 func (s *AutoReplyService) currentConfig(fallback Config) Config {
@@ -346,10 +457,16 @@ func (s *AutoReplyService) seenKey(chatID, lastMsgID string) string {
 }
 
 func aiModeLabel(mode string) string {
-	if mode == "auto" {
-		return "全自动分段回复模式"
+	switch mode {
+	case "silent_learn":
+		return "静默扫描学习模式（绝对禁发）"
+	case "graduated_auto":
+		return "严格毕业准入（仅毕业句概率自发）"
+	case "auto":
+		return "兼容旧版全自动模式"
+	default:
+		return "全人工审核模式"
 	}
-	return "草稿审核模式"
 }
 
 func (s *AutoReplyService) resetAccountSessionBaselineLocked() {
@@ -438,14 +555,18 @@ func (s *AutoReplyService) loginOrReuseSessionLocked(
 		s.resetAccountSessionBaselineLocked()
 	}
 	if s.running {
-		s.status.StateText = "监听中（" + aiModeLabel(cfg.AIReplyMode) + "）"
+		if s.silentLearnOnly {
+			s.status.StateText = "📚 静默扫描学习中（已物理锁死禁发，只录聊天 + 统计人工概率）"
+		} else {
+			s.status.StateText = "监听中（" + aiModeLabel(cfg.AIReplyMode) + "）"
+		}
 	}
 	s.mu.Unlock()
 
 	if switched {
 		disp := formatAccountDisplay(ident.DisplayAccount(acc.Account), ident.Nick)
 		if isRelogin {
-			s.bot.Log("ok", "🔄 检测到客服号掉线，已自动重登 %s 并恢复红点监听！", disp)
+			s.bot.Log("ok", "🔄 检测到客服号掉线，已自动重登 %s 并恢复运行！", disp)
 		} else {
 			s.bot.Log("ok", "🤖 已自动登录指定客服号：%s（已重置本号学习基线）", disp)
 		}
@@ -489,9 +610,9 @@ func (s *AutoReplyService) LoginDesignatedAccount(ctx context.Context, cfg Confi
 	s.mu.Lock()
 	if !s.running {
 		if switched {
-			s.status.StateText = "已登录客服号 " + disp + "（待启动监听）"
+			s.status.StateText = "已登录客服号 " + disp + "（待启动监听或静默学习）"
 		} else {
-			s.status.StateText = "客服号已在线 " + disp + "（待启动监听）"
+			s.status.StateText = "客服号已在线 " + disp + "（待启动监听或静默学习）"
 		}
 	}
 	s.mu.Unlock()
@@ -499,9 +620,58 @@ func (s *AutoReplyService) LoginDesignatedAccount(ctx context.Context, cfg Confi
 	return s.Snapshot(), nil
 }
 
-// Start manually activates the standalone AI red-dot monitor loop.
+// StartSilentLearning starts the dedicated hard-send-locked Silent-Scan Learning Mode:
+// NEVER opens unread red-dot chats, NEVER sends any outbound reply, ONLY silently observes already-read
+// private chats & muted/read groups, auto-uploads full transcripts to the Private GitHub Vault,
+// and records real human (Question -> Reply) frequencies & empirical probabilities!
+func (s *AutoReplyService) StartSilentLearning(cfg Config) error {
+	cfg.Normalize()
+	if strings.TrimSpace(cfg.AIReplyAccount) != "" && cfg.AIReplyPassword == "" {
+		return errors.New("已填写指定客服账号，请同时填写登录密码（或清空账号栏沿用左屏当前账号）")
+	}
+	if err := s.checkBatchMutualExclusion(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if s.running {
+		wasSilent := s.silentLearnOnly
+		s.mu.Unlock()
+		if wasSilent {
+			return errors.New("静默扫描学习模式已在运行中")
+		}
+		return errors.New("AI 红点客服监听正在运行中，请先点击停止后再切换静默扫描学习模式")
+	}
+	runCtx, runCancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	s.running = true
+	s.silentLearnOnly = true
+	s.runCancel = runCancel
+	s.runDone = runDone
+	s.debounce = make(map[string]*debounceEntry)
+	s.reloginFailures = 0
+	s.lastReloginAt = time.Time{}
+	s.status.Running = true
+	s.status.SilentLearnOnly = true
+	s.status.Mode = "silent_learn"
+	s.status.WaitingVerify = false
+	s.status.StateText = "📚 静默扫描学习中（已物理锁死禁发，只录聊天 + 统计人工概率）"
+	s.status.LastError = ""
+	s.mu.Unlock()
+
+	s.bot.Log("ok", "📚 已启动「静默扫描学习模式（绝对禁发）」：全程物理锁死 0 自动回复、不碰未读红点，只安静记录完整聊天、默认全自动上传私有仓库并统计人工回复频次与概率！")
+	s.broadcastUpdate()
+
+	go s.runPollLoop(runCtx, runDone, cfg)
+	return nil
+}
+
+// Start manually activates the standalone AI red-dot monitor loop (or delegates to StartSilentLearning if mode=="silent_learn").
 func (s *AutoReplyService) Start(cfg Config) error {
 	cfg.Normalize()
+	if cfg.AIReplyMode == "silent_learn" {
+		return s.StartSilentLearning(cfg)
+	}
 	if len(ParseKeywordList(cfg.AIReplyKeywords)) == 0 {
 		return errors.New("请先在「AI 客服」填写至少一个监控关键词（例如：关键词A, 关键词B，支持逗号或换行分隔）")
 	}
@@ -519,12 +689,17 @@ func (s *AutoReplyService) Start(cfg Config) error {
 
 	s.mu.Lock()
 	if s.running {
+		wasSilent := s.silentLearnOnly
 		s.mu.Unlock()
+		if wasSilent {
+			return errors.New("当前正在静默扫描学习中，请先点击「停止静默学习」后再启动红点客服")
+		}
 		return errors.New("AI 红点客服监听已在运行中")
 	}
 	runCtx, runCancel := context.WithCancel(context.Background())
 	runDone := make(chan struct{})
 	s.running = true
+	s.silentLearnOnly = false
 	s.runCancel = runCancel
 	s.runDone = runDone
 	s.debounce = make(map[string]*debounceEntry)
@@ -532,6 +707,7 @@ func (s *AutoReplyService) Start(cfg Config) error {
 	s.lastReloginAt = time.Time{}
 	modeLabel := aiModeLabel(cfg.AIReplyMode)
 	s.status.Running = true
+	s.status.SilentLearnOnly = false
 	s.status.Mode = cfg.AIReplyMode
 	s.status.WaitingVerify = false
 	if strings.TrimSpace(cfg.AIReplyAccount) != "" {
@@ -553,20 +729,23 @@ func (s *AutoReplyService) Start(cfg Config) error {
 	return nil
 }
 
-// Stop gracefully terminates the AI red-dot monitor loop.
+// Stop gracefully terminates either the AI red-dot monitor or Silent-Scan Learning mode.
 func (s *AutoReplyService) Stop() {
 	s.mu.Lock()
 	if !s.running {
 		s.mu.Unlock()
 		return
 	}
+	wasSilent := s.silentLearnOnly
 	cancel := s.runCancel
 	done := s.runDone
 	s.running = false
+	s.silentLearnOnly = false
 	s.runCancel = nil
 	s.status.Running = false
+	s.status.SilentLearnOnly = false
 	s.status.WaitingVerify = false
-	s.status.StateText = "已停止监听（待人工启动）"
+	s.status.StateText = "已停止（待人工启动监听或静默学习）"
 	s.mu.Unlock()
 
 	if cancel != nil {
@@ -578,7 +757,11 @@ func (s *AutoReplyService) Stop() {
 		case <-time.After(3 * time.Second):
 		}
 	}
-	s.bot.Log("warn", "🤖 「AI 红点客服」监听已停止")
+	if wasSilent {
+		s.bot.Log("warn", "📚 「静默扫描学习模式」已停止")
+	} else {
+		s.bot.Log("warn", "🤖 「AI 红点客服」监听已停止")
+	}
 	s.broadcastUpdate()
 }
 
@@ -2532,9 +2715,10 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 		return err
 	}
 
+	isSilentOnly := s.IsSilentLearnOnly() || cfg.AIReplyMode == "silent_learn"
 	keywords := ParseKeywordList(cfg.AIReplyKeywords)
 	ignores := ParseKeywordList(cfg.AIReplyIgnoreKeywords)
-	if len(keywords) == 0 {
+	if !isSilentOnly && len(keywords) == 0 {
 		return nil
 	}
 
@@ -2547,12 +2731,29 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 	s.mu.Lock()
 	s.status.LastScanAt = now.Format("15:04:05")
 	s.status.TotalChatsSeen = scanRes.Total
-	s.status.Mode = cfg.AIReplyMode
 	s.status.LastError = ""
-	if s.running {
-		s.status.StateText = "监听中（" + aiModeLabel(cfg.AIReplyMode) + "）"
+	if isSilentOnly {
+		s.status.Mode = "silent_learn"
+		s.status.SilentLearnOnly = true
+		if s.running {
+			s.status.StateText = "📚 静默扫描学习中（已物理锁死禁发，只录聊天 + 统计人工概率）"
+		}
+	} else {
+		s.status.Mode = cfg.AIReplyMode
+		s.status.SilentLearnOnly = false
+		if s.running {
+			s.status.StateText = "监听中（" + aiModeLabel(cfg.AIReplyMode) + "）"
+		}
 	}
 	s.mu.Unlock()
+
+	// HARD ISOLATION BRANCH: In Silent-Scan Learning Mode, NEVER open unread red-dot chats, NEVER generate
+	// auto-replies, NEVER run proactive follow-ups, and NEVER send outbound messages!
+	if isSilentOnly {
+		s.maybeRunSilentReadLearnLocked(runCtx, browserCtx, cfg, scanRes, bypassDebounce, true)
+		s.broadcastUpdate()
+		return nil
+	}
 
 	type candidate struct {
 		chat UnreadChatItem
@@ -2664,8 +2865,8 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 
 		activeChatIDs[c.ID] = struct{}{}
 
-		// Option: In Draft mode with AutoOpenInDraft=false, preserve left red dot and list immediately as unread_pending!
-		if cfg.AIReplyMode == "draft" && !cfg.AIReplyAutoOpenInDraft {
+		// Option: In Draft/Graduated mode with AutoOpenInDraft=false, preserve left red dot and list immediately as unread_pending!
+		if (cfg.AIReplyMode == "draft" || cfg.AIReplyMode == "graduated_auto") && !cfg.AIReplyAutoOpenInDraft {
 			draftID := fmt.Sprintf("dr_%d_%s", now.UnixMilli(), shortSHA256([]byte(sk))[:8])
 			s.status.DetectedCount++
 			s.upsertDraftLocked(ReplyDraftItem{
@@ -2677,7 +2878,7 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 				UnreadCount:        c.NotReadCount,
 				LastMsgID:          c.LastMsgID,
 				LatestCustomerText: strings.TrimSpace(c.MsgResume),
-				Reason:             "已保留左屏原始红点，点击「读取并生成草稿」后点开抓取近 20 条记录并调用 AI",
+				Reason:             "已保留左屏原始红点，点击「读取并生成草稿」后点开抓取近 20 条记录并检索仓库/文档",
 			})
 			continue
 		}
@@ -2692,9 +2893,9 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 			deb.LastChanged = now
 		}
 
-		// Layer 3: In full-auto mode, if the customer sends a quick follow-up inside the per-contact
+		// Layer 3: In full-auto or graduated-auto mode, if the customer sends a quick follow-up inside the per-contact
 		// cooldown window, defer cleanly until cooldown expires instead of downgrading to a draft!
-		if cfg.AIReplyMode == "auto" && !bypassDebounce && cfg.AIReplyCooldownSec > 0 {
+		if (cfg.AIReplyMode == "auto" || cfg.AIReplyMode == "graduated_auto") && !bypassDebounce && cfg.AIReplyCooldownSec > 0 {
 			if lastSent, hasCD := s.cooldown[c.ID]; hasCD {
 				if now.Sub(lastSent) < time.Duration(cfg.AIReplyCooldownSec)*time.Second {
 					continue
@@ -2718,7 +2919,7 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 	hasDebouncingRedDots := len(s.debounce) > 0
 	s.mu.Unlock()
 
-	// Capture newly detected left-IM manual replies into the learning pool (max 3 per cycle so UI stays snappy)
+	// Capture newly detected left-IM manual replies into the learning pool, private vault & playbook probability bank
 	for i, mc := range manualLearnList {
 		if i >= 3 || runCtx.Err() != nil {
 			break
@@ -2727,6 +2928,10 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 	}
 
 	if len(readyList) == 0 {
+		// Low-priority silent zero-red-dot observer: ONLY runs when red-dot queue & debounce queue are 100% idle!
+		if !bypassDebounce && !hasDebouncingRedDots && (cfg.AIReplySilentLearnEnabled || cfg.AIReplySilentGroupEnabled) && s.IsRunning() && runCtx.Err() == nil {
+			s.maybeRunSilentReadLearnLocked(runCtx, browserCtx, cfg, scanRes, false, false)
+		}
 		// Low-priority scheduled proactive follow-up: ONLY runs when red-dot queue AND burst-debounce queue are 100% idle!
 		if !bypassDebounce && !hasDebouncingRedDots && cfg.AIReplyFollowUpAutoEnabled && s.IsRunning() && runCtx.Err() == nil {
 			s.maybeRunScheduledFollowUpLocked(runCtx, browserCtx, cfg, scanRes)
@@ -2751,6 +2956,507 @@ func (s *AutoReplyService) runScanCycle(runCtx context.Context, cfg Config, bypa
 
 	s.broadcastUpdate()
 	return nil
+}
+
+func effectiveSilentPrivateKeywords(cfg Config) []string {
+	merged := strings.TrimSpace(cfg.AIReplyKeywords)
+	if extra := strings.TrimSpace(cfg.AIReplySilentLearnKeywords); extra != "" {
+		if merged != "" {
+			merged += "\n" + extra
+		} else {
+			merged = extra
+		}
+	}
+	return ParseKeywordList(merged)
+}
+
+// maybeRunSilentReadLearnLocked scans already-read zero-red-dot private chats (chatmode==1 && notreadcount==0)
+// and muted/read group chats (chatmode==2 && (msgfreeflag==1 || notreadcount==0)) whose lastmsgid advanced,
+// strictly yielding whenever the user interacted with left Chrome in the last 20 seconds.
+// Caller MUST hold s.opMu.
+func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
+	runCtx, browserCtx context.Context,
+	cfg Config,
+	scanRes chatListScanResult,
+	forceNow bool,
+	isDedicatedSilentMode bool,
+) int {
+	if runCtx.Err() != nil {
+		return 0
+	}
+	if !isDedicatedSilentMode && !cfg.AIReplySilentLearnEnabled && !cfg.AIReplySilentGroupEnabled {
+		return 0
+	}
+	// Protect user's active left-pane typing/clicking unless explicitly force-triggered
+	if !forceNow && s.bot != nil && s.bot.Viewport != nil && s.bot.Viewport.IsUserRecentlyActive(20*time.Second) {
+		return 0
+	}
+
+	now := time.Now()
+	interval := time.Duration(cfg.AIReplySilentLearnIntervalMin) * time.Minute
+	if isDedicatedSilentMode {
+		// Dedicated silent learning mode checks every 30s (still yields on user activity & deduplicates by watermark!)
+		interval = 30 * time.Second
+	}
+	s.mu.Lock()
+	due := forceNow || s.lastSilentScanAt.IsZero() || now.Sub(s.lastSilentScanAt) >= interval
+	baselineReady := s.silentBaselineReady
+	s.mu.Unlock()
+	if !due {
+		return 0
+	}
+
+	privKWs := effectiveSilentPrivateKeywords(cfg)
+	grpKWs := ParseKeywordList(cfg.AIReplySilentGroupKeywords)
+	ignores := ParseKeywordList(cfg.AIReplyIgnoreKeywords)
+	grpCooldownSec := int64(cfg.AIReplySilentGroupCooldownMin) * 60
+
+	type silentTarget struct {
+		chat   UnreadChatItem
+		hitKw  string
+		isCust bool
+	}
+	var targets []silentTarget
+	var baselineUpdates []SilentLearnWatermark
+
+	s.mu.Lock()
+	for _, c := range scanRes.Items {
+		if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.LastMsgID) == "" {
+			continue
+		}
+		if _, ignored := MatchAnyKeyword(c.Name, ignores); ignored {
+			continue
+		}
+
+		// Target Type 1: Already-read zero-red-dot private chat (NEVER touches unread red-dot private chats!)
+		if c.ChatMode == 1 {
+			if !cfg.AIReplySilentLearnEnabled && !isDedicatedSilentMode {
+				continue
+			}
+			if c.NotReadCount > 0 {
+				continue // HARD GUARD: NEVER steal unread private red dots!
+			}
+			hitKw := ""
+			if len(privKWs) > 0 {
+				var ok bool
+				hitKw, ok = MatchAnyKeyword(c.Name, privKWs)
+				if !ok {
+					continue
+				}
+			} else if !isDedicatedSilentMode {
+				continue
+			}
+			wm, hasWM := s.silentWatermarks[c.ID]
+			if !baselineReady && !forceNow && !hasWM {
+				baselineUpdates = append(baselineUpdates, SilentLearnWatermark{
+					ChatID:          c.ID,
+					ChatName:        c.Name,
+					ChatMode:        1,
+					LastObservedMid: c.LastMsgID,
+					LastMsgTime:     c.SendTime,
+					ObservedAt:      now.Format("2006-01-02 15:04:05"),
+				})
+				continue
+			}
+			if hasWM && wm.LastObservedMid == c.LastMsgID {
+				continue
+			}
+			// If last message was sent by unmodified AI auto-reply, advance watermark silently without re-scraping
+			if _, sentByAI := s.aiSentMids[s.seenKey(c.ID, c.LastMsgID)]; sentByAI {
+				s.silentWatermarks[c.ID] = SilentLearnWatermark{
+					ChatID:          c.ID,
+					ChatName:        c.Name,
+					ChatMode:        1,
+					LastObservedMid: c.LastMsgID,
+					LastMsgTime:     c.SendTime,
+					ObservedAt:      now.Format("2006-01-02 15:04:05"),
+				}
+				continue
+			}
+			isSelfLast := scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID
+			targets = append(targets, silentTarget{chat: c, hitKw: hitKw, isCust: !isSelfLast})
+			continue
+		}
+
+		// Target Type 2: Muted or already-read group chat / official announcement group
+		if c.ChatMode == 2 && cfg.AIReplySilentGroupEnabled {
+			if c.MsgFreeFlag != 1 && c.NotReadCount > 0 {
+				continue
+			}
+			if len(grpKWs) == 0 {
+				continue // Require explicit group keywords for automatic background group scanning
+			}
+			hitKw, ok := MatchAnyKeyword(c.Name, grpKWs)
+			if !ok {
+				continue
+			}
+			wm, hasWM := s.silentWatermarks[c.ID]
+			if !baselineReady && !forceNow && !hasWM {
+				baselineUpdates = append(baselineUpdates, SilentLearnWatermark{
+					ChatID:            c.ID,
+					ChatName:          c.Name,
+					ChatMode:          2,
+					LastObservedMid:   c.LastMsgID,
+					LastMsgTime:       c.SendTime,
+					ObservedAt:        now.Format("2006-01-02 15:04:05"),
+					LastGroupScanUnix: now.Unix(),
+				})
+				continue
+			}
+			if hasWM && wm.LastObservedMid == c.LastMsgID {
+				continue
+			}
+			if hasWM && !forceNow && wm.LastGroupScanUnix > 0 && now.Unix()-wm.LastGroupScanUnix < grpCooldownSec {
+				continue // Anti-flood group cooldown
+			}
+			targets = append(targets, silentTarget{chat: c, hitKw: hitKw})
+		}
+	}
+	if len(baselineUpdates) > 0 {
+		for _, wm := range baselineUpdates {
+			s.silentWatermarks[wm.ChatID] = wm
+		}
+		s.silentBaselineReady = true
+		s.persistSilentWatermarksLocked()
+	} else if !s.silentBaselineReady {
+		s.silentBaselineReady = true
+	}
+	s.lastSilentScanAt = now
+	s.mu.Unlock()
+
+	if len(baselineUpdates) > 0 && s.bot != nil {
+		s.bot.Log("info", "📚 静默学习水位线基线已建立（共登记 %d 个已读私聊/免打扰群；后续新增对话将自动静默采集，如需补采历史请点「扫描最近已读补学」）", len(baselineUpdates))
+	}
+	if len(targets) == 0 {
+		return 0
+	}
+
+	harvested := 0
+	for i, tg := range targets {
+		if i >= 3 || runCtx.Err() != nil {
+			break
+		}
+		if !forceNow && s.bot != nil && s.bot.Viewport != nil && s.bot.Viewport.IsUserRecentlyActive(20*time.Second) {
+			break
+		}
+		if ok := s.harvestSingleSilentChatLocked(runCtx, browserCtx, cfg, tg.chat, tg.hitKw); ok {
+			harvested++
+		}
+	}
+	if harvested > 0 {
+		s.mu.Lock()
+		s.status.LastSilentScanAt = time.Now().Format("15:04:05")
+		s.status.SilentScannedChats += harvested
+		s.mu.Unlock()
+		if cfg.AIReplyExitChatAfterReply && runCtx.Err() == nil {
+			s.exitActiveChatWindowLocked(runCtx, browserCtx, cfg)
+		}
+	}
+	return harvested
+}
+
+// harvestSingleSilentChatLocked opens one already-read private chat or muted/read group chat,
+// auto-archives the complete transcript to the Private Vault, extracts real human Q&A frequencies
+// into PlaybookBanditStore (for private chats), and feeds LearningService.
+// Caller MUST hold s.opMu.
+func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx context.Context, cfg Config, chat UnreadChatItem, hitKw string) bool {
+	if chat.ID == "" {
+		return false
+	}
+	if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
+		return false
+	}
+	fetchCnt := cfg.AIReplyHistoryCount
+	if fetchCnt < 20 {
+		fetchCnt = 20
+	}
+	chatType := "private"
+	if chat.ChatMode == 2 {
+		chatType = "group"
+		if fetchCnt < 40 {
+			fetchCnt = 40
+		}
+	}
+	scraped, err := scrapeActiveChatMessages(browserCtx, fetchCnt)
+	if err != nil || len(scraped.Messages) == 0 {
+		return false
+	}
+	chatName := strings.TrimSpace(chat.Name)
+	if chatName == "" {
+		chatName = scraped.ContactName
+	}
+	lastMid := strings.TrimSpace(chat.LastMsgID)
+	if lastMid == "" {
+		lastMid = scraped.Messages[len(scraped.Messages)-1].Mid
+	}
+
+	// 1. Default Auto-Upload Full Chat Transcript to Private GitHub Vault (deduplicated by mid)
+	addedMsgs := 0
+	if s.Vault != nil {
+		if n, _, verr := s.Vault.AppendRawChatTranscript(chatType, chat.ID, chatName, scraped.Messages); verr == nil {
+			addedMsgs = n
+		}
+	}
+
+	// 2. Private chats: Extract real (Customer Question -> Human Reply) turns to train Playbook frequencies & probabilities!
+	pbRecorded := 0
+	if chatType == "private" && s.Playbook != nil {
+		turns := ExtractHumanQATurns(scraped.Messages)
+		for _, turn := range turns {
+			if turn.LastSelfMid != "" {
+				s.mu.Lock()
+				_, sentByAI := s.aiSentMids[s.seenKey(chat.ID, turn.LastSelfMid)]
+				s.mu.Unlock()
+				if sentByAI {
+					continue // Never count pure unmodified AI auto-replies as human preference!
+				}
+			}
+			turnKey := ""
+			if turn.LastSelfMid != "" {
+				turnKey = chat.ID + ":" + turn.LastSelfMid
+			}
+			if sc, ok := s.Playbook.RecordObservedHumanTurn(turn.CustomerText, turn.HumanSegments, turnKey); ok {
+				pbRecorded++
+				if s.bot != nil {
+					minS := effectiveSceneMinSamples(sc, cfg)
+					s.bot.Log("info", "📊 静默学习统计人工回复 → 场景「%s」（累计 %d/%d 次，已入队同步私有仓库）", sc.Title, sc.TotalSelections, minS)
+				}
+			}
+		}
+	}
+
+	// 3. Feed substantive conversation into LearningService for AI self-evolution distillation
+	if s.Learning != nil {
+		var ctxLines []string
+		var custLines []string
+		var selfLines []string
+		start := len(scraped.Messages) - 12
+		if start < 0 {
+			start = 0
+		}
+		for _, m := range scraped.Messages[start:] {
+			if m.Role == "system" || strings.TrimSpace(m.Text) == "" {
+				continue
+			}
+			who := "客户"
+			if chatType == "group" {
+				if strings.TrimSpace(m.Sender) != "" {
+					who = m.Sender
+				} else {
+					who = "群成员"
+				}
+			}
+			if m.Role == "self" {
+				who = "人工(我方)"
+				selfLines = append(selfLines, strings.TrimSpace(m.Text))
+			} else {
+				custLines = append(custLines, strings.TrimSpace(m.Text))
+			}
+			ctxLines = append(ctxLines, who+": "+strings.TrimSpace(m.Text))
+		}
+		joinedCust := strings.TrimSpace(strings.Join(custLines, "\n"))
+		joinedSelf := strings.TrimSpace(strings.Join(selfLines, "\n"))
+		if !isTrivialChatText(joinedCust) || !isTrivialChatText(joinedSelf) {
+			src := "silent_read_private"
+			isCustTurn := joinedSelf == ""
+			if chatType == "group" {
+				src = "silent_read_group"
+				isCustTurn = true
+			}
+			s.Learning.RecordManualSample(ManualReplySample{
+				ChatID:         chat.ID,
+				ContactName:    chatName,
+				MatchedKeyword: hitKw,
+				Source:         src,
+				IsCustomerTurn: isCustTurn,
+				CustomerText:   truncateRunes(joinedCust, 500),
+				HumanReplyText: truncateRunes(joinedSelf, 500),
+				ContextSnippet: strings.Join(ctxLines, "\n"),
+				LastSelfMid:    lastMid,
+				DedupKey:       fmt.Sprintf("silent:%s:%s:%s", chatType, chat.ID, lastMid),
+			})
+		}
+	}
+
+	// 4. Advance persistent silent watermark
+	now := time.Now()
+	s.mu.Lock()
+	s.silentWatermarks[chat.ID] = SilentLearnWatermark{
+		ChatID:            chat.ID,
+		ChatName:          chatName,
+		ChatMode:          chat.ChatMode,
+		LastObservedMid:   lastMid,
+		LastMsgTime:       chat.SendTime,
+		ObservedAt:        now.Format("2006-01-02 15:04:05"),
+		LastGroupScanUnix: now.Unix(),
+	}
+	s.persistSilentWatermarksLocked()
+	s.mu.Unlock()
+
+	if s.bot != nil && (addedMsgs > 0 || pbRecorded > 0) {
+		kindLabel := "已读无红点私聊"
+		if chatType == "group" {
+			kindLabel = "免打扰/已读群聊"
+		}
+		s.bot.Log("ok", "📚 静默采集完成（%s「%s」）：新增完整归档 %d 条消息，统计人工问答 %d 轮", kindLabel, chatName, addedMsgs, pbRecorded)
+	}
+	return true
+}
+
+// ScanSilentReadCandidates lists recently active already-read private chats & muted/read groups (default 7 days)
+// without opening any window (zero interference), so the user can batch-harvest history into Vault & Playbook.
+func (s *AutoReplyService) ScanSilentReadCandidates(ctx context.Context, cfg Config, days int) ([]SilentScanCandidate, error) {
+	cfg.Normalize()
+	if days <= 0 {
+		days = 7
+	}
+	if days > 60 {
+		days = 60
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	browserCtx, err := s.ensureBrowserForScanLocked(ctx, cfg, true)
+	if err != nil {
+		return nil, err
+	}
+	scanRes, err := scanChatListFromBrowser(browserCtx)
+	if err != nil {
+		return nil, fmt.Errorf("扫描会话列表失败: %w", err)
+	}
+
+	privKWs := effectiveSilentPrivateKeywords(cfg)
+	grpKWs := ParseKeywordList(cfg.AIReplySilentGroupKeywords)
+	ignores := ParseKeywordList(cfg.AIReplyIgnoreKeywords)
+	cutoff := followUpNow().AddDate(0, 0, -days)
+
+	s.mu.Lock()
+	wmCopy := make(map[string]SilentLearnWatermark, len(s.silentWatermarks))
+	for k, v := range s.silentWatermarks {
+		wmCopy[k] = v
+	}
+	s.mu.Unlock()
+
+	out := make([]SilentScanCandidate, 0, 32)
+	for _, c := range scanRes.Items {
+		if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.LastMsgID) == "" {
+			continue
+		}
+		if _, ignored := MatchAnyKeyword(c.Name, ignores); ignored {
+			continue
+		}
+		// Never touch unread private red dots!
+		if c.ChatMode == 1 && c.NotReadCount > 0 {
+			continue
+		}
+		if c.ChatMode == 2 && c.MsgFreeFlag != 1 && c.NotReadCount > 0 {
+			continue
+		}
+		if c.ChatMode != 1 && c.ChatMode != 2 {
+			continue
+		}
+		if ts, ok := parseTioSendTime(c.SendTime, followUpNow().Location()); ok && ts.Before(cutoff) {
+			continue
+		}
+		hitKw := ""
+		if c.ChatMode == 1 && len(privKWs) > 0 {
+			hitKw, _ = MatchAnyKeyword(c.Name, privKWs)
+		} else if c.ChatMode == 2 && len(grpKWs) > 0 {
+			hitKw, _ = MatchAnyKeyword(c.Name, grpKWs)
+		}
+		role := "customer"
+		if c.ChatMode == 2 {
+			role = "group"
+		} else if scanRes.CurrUID != "" && c.LastMsgUID == scanRes.CurrUID {
+			role = "self"
+		}
+		wm, hasWM := wmCopy[c.ID]
+		learned := hasWM && wm.LastObservedMid == c.LastMsgID
+		out = append(out, SilentScanCandidate{
+			ChatID:         c.ID,
+			ChatName:       c.Name,
+			ChatMode:       c.ChatMode,
+			IsMutedGroup:   c.ChatMode == 2 && c.MsgFreeFlag == 1,
+			LastMsgID:      c.LastMsgID,
+			LastSenderRole: role,
+			MsgResume:      truncateRunes(strings.TrimSpace(c.MsgResume), 60),
+			SendTime:       c.SendTime,
+			AlreadyLearned: learned,
+			MatchedKeyword: hitKw,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].AlreadyLearned != out[j].AlreadyLearned {
+			return !out[i].AlreadyLearned
+		}
+		return out[i].SendTime > out[j].SendTime
+	})
+	if len(out) > 60 {
+		out = out[:60]
+	}
+	return out, nil
+}
+
+// HarvestSilentReadChats batch-reads selected already-read private chats & muted/read groups,
+// auto-uploads complete transcripts to Private GitHub Vault, records human reply frequencies,
+// and optionally triggers AI self-evolution proposal distillation immediately.
+func (s *AutoReplyService) HarvestSilentReadChats(ctx context.Context, cfg Config, chatIDs []string, triggerDigest bool) (int, AutoReplySnapshot, error) {
+	cfg.Normalize()
+	if len(chatIDs) == 0 {
+		return 0, s.Snapshot(), errors.New("请先勾选至少 1 个已读私聊或免打扰群会话")
+	}
+	if len(chatIDs) > 20 {
+		chatIDs = chatIDs[:20]
+	}
+
+	s.opMu.Lock()
+	browserCtx, err := s.ensureBrowserForScanLocked(ctx, cfg, true)
+	if err != nil {
+		s.opMu.Unlock()
+		return 0, s.Snapshot(), err
+	}
+	scanRes, err := scanChatListFromBrowser(browserCtx)
+	if err != nil {
+		s.opMu.Unlock()
+		return 0, s.Snapshot(), err
+	}
+	byID := make(map[string]UnreadChatItem, len(scanRes.Items))
+	for _, c := range scanRes.Items {
+		byID[c.ID] = c
+	}
+
+	harvested := 0
+	for _, cid := range chatIDs {
+		if ctx.Err() != nil {
+			break
+		}
+		c, ok := byID[strings.TrimSpace(cid)]
+		if !ok {
+			continue
+		}
+		if c.ChatMode == 1 && c.NotReadCount > 0 {
+			continue // Never steal unread private red dots!
+		}
+		if s.harvestSingleSilentChatLocked(ctx, browserCtx, cfg, c, "历史补学") {
+			harvested++
+		}
+	}
+	if harvested > 0 {
+		s.mu.Lock()
+		s.status.LastSilentScanAt = time.Now().Format("15:04:05")
+		s.status.SilentScannedChats += harvested
+		s.mu.Unlock()
+		if cfg.AIReplyExitChatAfterReply && ctx.Err() == nil {
+			s.exitActiveChatWindowLocked(ctx, browserCtx, cfg)
+		}
+	}
+	s.opMu.Unlock()
+
+	if triggerDigest && harvested > 0 && s.Learning != nil {
+		_, _ = s.Learning.DigestPendingSamplesNow(ctx, cfg)
+	}
+	s.broadcastUpdate()
+	return harvested, s.Snapshot(), nil
 }
 
 // exitActiveChatWindowLocked refreshes the Tio-IM page while holding s.opMu so the server releases
@@ -2796,6 +3502,7 @@ func (s *AutoReplyService) exitActiveChatWindowLocked(runCtx, browserCtx context
 }
 
 // captureManualLeftIMReplyLocked scrapes a chat where the human just typed a direct reply in the left IM,
+// auto-archives it to the Private Vault, records human reply frequency in PlaybookBanditStore,
 // records the Q&A pair for hourly AI learning, and resolves any stale pending card for that customer.
 // Caller must hold s.opMu.
 func (s *AutoReplyService) captureManualLeftIMReplyLocked(runCtx, browserCtx context.Context, chat UnreadChatItem, hitKw string) {
@@ -2805,9 +3512,12 @@ func (s *AutoReplyService) captureManualLeftIMReplyLocked(runCtx, browserCtx con
 	if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
 		return
 	}
-	scraped, err := scrapeActiveChatMessages(browserCtx, 10)
+	scraped, err := scrapeActiveChatMessages(browserCtx, 16)
 	if err != nil || len(scraped.Messages) == 0 {
 		return
+	}
+	if s.Vault != nil {
+		_, _, _ = s.Vault.AppendRawChatTranscript("private", chat.ID, chat.Name, scraped.Messages)
 	}
 
 	// Extract trailing self burst (human's reply) and the immediately preceding customer burst
@@ -2887,6 +3597,13 @@ func (s *AutoReplyService) captureManualLeftIMReplyLocked(runCtx, browserCtx con
 		LastSelfMid:    lastSelfMid,
 		DedupKey:       "mid:" + chat.ID + ":" + lastSelfMid,
 	})
+	if s.Playbook != nil && len(custLines) > 0 {
+		turnKey := ""
+		if lastSelfMid != "" {
+			turnKey = chat.ID + ":" + lastSelfMid
+		}
+		_, _ = s.Playbook.RecordObservedHumanTurn(strings.Join(custLines, "\n"), selfLines, turnKey)
+	}
 }
 
 var (
@@ -2929,8 +3646,79 @@ func detectPersonalOrOfflineBoundaryRequest(text string) (category, matched stri
 	return "", "", false
 }
 
-// processMatchedChatLocked opens the customer's chat, scrapes recent messages, checks media/risk guards,
-// invokes AI with the V3 memory archive, and either queues a review draft or auto-sends segmented lines.
+// buildVaultCandidateOptions builds deduplicated clickable ReplyCandidateOptions from a matched PlaybookScene
+// and any high-scoring VaultRawChatHits.
+func buildVaultCandidateOptions(cfg Config, scene *PlaybookScene, sceneScore float64, rawHits []VaultRawChatHit) []ReplyCandidateOption {
+	opts := make([]ReplyCandidateOption, 0, 4)
+	seenFP := make(map[string]struct{})
+
+	if scene != nil {
+		minS := effectiveSceneMinSamples(*scene, cfg)
+		grad := scene.TotalSelections >= minS
+		for _, o := range scene.Options {
+			if o.Disabled || len(o.Segments) == 0 {
+				continue
+			}
+			fp := normalizeReplyFingerprint(strings.Join(o.Segments, "\n"))
+			if _, dup := seenFP[fp]; dup {
+				continue
+			}
+			seenFP[fp] = struct{}{}
+			pct := int(o.Probability*100 + 0.5)
+			lbl := fmt.Sprintf("📚 仓库话术 · 人工选中 %d/%d 次 (%d%%)", o.PickCount, scene.TotalSelections, pct)
+			if o.PickCount == 0 {
+				lbl = "📚 仓库候选 · 尚未被人工选中 (0%)"
+			}
+			opts = append(opts, ReplyCandidateOption{
+				OptionID:    o.ID,
+				SceneID:     scene.ID,
+				Source:      "vault_scene",
+				Label:       lbl,
+				Segments:    append([]string(nil), o.Segments...),
+				PickCount:   o.PickCount,
+				TotalPicks:  scene.TotalSelections,
+				Probability: o.Probability,
+				MatchScore:  sceneScore,
+				Graduated:   grad && o.PickCount >= cfg.AIReplyProbOptionMinPicks,
+			})
+			if len(opts) >= 3 {
+				break
+			}
+		}
+	}
+
+	for i, h := range rawHits {
+		if len(opts) >= 3 {
+			break
+		}
+		segs := cleanReplySegments(strings.Split(h.HumanReply, "\n"), cfg.AIReplySplitSegments)
+		if len(segs) == 0 {
+			continue
+		}
+		fp := normalizeReplyFingerprint(strings.Join(segs, "\n"))
+		if _, dup := seenFP[fp]; dup {
+			continue
+		}
+		seenFP[fp] = struct{}{}
+		opts = append(opts, ReplyCandidateOption{
+			OptionID:   fmt.Sprintf("raw_%d_%s", i+1, shortSHA256([]byte(fp))[:6]),
+			Source:     "vault_raw_chat",
+			Label:      fmt.Sprintf("🗂️ 历史实聊命中（相似度 %.0f%%）", h.Score*100),
+			Segments:   segs,
+			MatchScore: h.Score,
+		})
+	}
+	return opts
+}
+
+// processMatchedChatLocked opens the customer's chat, scrapes recent messages, auto-archives to Private Vault,
+// checks media/risk guards, then executes the strict v2.0.0 3-Tier Lookup Waterfall:
+//   Tier 1: Search Private Vault keywords (PlaybookBanditStore + raw_chats).
+//           ONLY graduated scenes (>= MinSamples human picks + human-picked sentence + redline pass) may auto-send!
+//           Ungraduated vault hits ALWAYS surface clickable multi-option review cards for human selection.
+//   Tier 2: Vault miss -> Search Document Knowledge Base (QuickQAs / DailyBriefings / memory_archive / memory_learned).
+//           Grounded doc hits ALWAYS surface human review cards in graduated_auto/draft modes (0/5 not graduated!).
+//   Tier 3: Neither Vault nor Docs have a grounded answer -> Yellow needs_human blank alert (NEVER fabricate!).
 // Caller must hold s.opMu.
 func (s *AutoReplyService) processMatchedChatLocked(
 	runCtx, browserCtx context.Context,
@@ -2940,6 +3728,10 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	isDryRun bool,
 	existingDraftID string,
 ) ReplyDraftItem {
+	// Hard physical guard: NEVER generate or send automatic replies while in Silent-Scan Learning Mode!
+	if !isDryRun && (s.IsSilentLearnOnly() || cfg.AIReplyMode == "silent_learn") {
+		return ReplyDraftItem{}
+	}
 	s.bot.Log("info", "🤖 命中红点客户「%s」（关键词：%s，未读 %d 条），正在抓取近 %d 条记录...", chat.Name, hitKw, chat.NotReadCount, cfg.AIReplyHistoryCount)
 
 	if !isDryRun && chat.ID != "" {
@@ -2966,6 +3758,11 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	lastMsgID := strings.TrimSpace(chat.LastMsgID)
 	if lastMsgID == "" && len(scraped.Messages) > 0 {
 		lastMsgID = scraped.Messages[len(scraped.Messages)-1].Mid
+	}
+
+	// Default automatic archival of full scanned private chat to Private GitHub Vault (deduplicated by mid)
+	if !isDryRun && s.Vault != nil && len(scraped.Messages) > 0 {
+		_, _, _ = s.Vault.AppendRawChatTranscript("private", chatID, contactName, scraped.Messages)
 	}
 
 	// Double-check: in normal red-dot mode, never reply if the latest non-system message is already from self
@@ -3007,9 +3804,6 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	}
 
 	// Guard 1: Non-text media guard
-	// - Voice/video/file/redpacket: ALWAYS yellow needs_human in all modes
-	// - Images: when AIReplyAutoVisionReply=true (or draft/dry-run), capture up to 4 images for multimodal auto-explain!
-	// - Financial receipts / blurry unreadable images are escalated to yellow via image_category=="financial_verify"
 	var visionImages []AIImageAttachment
 	carriedVisualContext := false
 	if mediaPolicy == "yellow_only" {
@@ -3040,7 +3834,6 @@ func (s *AutoReplyService) processMatchedChatLocked(
 			item.VisionImageCount = len(visionImages)
 			s.bot.Log("info", "🖼️ 客户「%s」发来图片/表情包，已抓到 %d 张高清图（%s），正送入多模态 AI 自动识图解释...", contactName, len(visionImages), formatCapturedImagesDiag(visionImages))
 		} else if !isDryRun {
-			// Seamless fallback to classic Guard 1 yellow alert if image couldn't be captured
 			item.Status = "needs_human"
 			item.MediaAlert = true
 			item.MediaTypes = mediaTypes
@@ -3067,8 +3860,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		}
 	}
 
-	// Guard 1.5: Personal / physical / offline boundary requests (asking for personal photo/selfie,
-	// video/voice call, private WeChat, or personal studio address / offline meetup) -> 0-token Yellow Human Alert!
+	// Guard 1.5: Personal / physical / offline boundary requests -> 0-token Yellow Human Alert!
 	if bCat, bHit, isBoundary := detectPersonalOrOfflineBoundaryRequest(latestCustText); isBoundary {
 		item.Status = "needs_human"
 		item.Segments = []string{}
@@ -3086,33 +3878,233 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		return item
 	}
 
-	// Guard 2: Sensitive keyword circuit breaker (even in full-auto mode, AI still drafts calming reply, NEVER auto-sends!)
+	// Guard 2: Sensitive keyword circuit breaker (NEVER auto-sends even on graduated scenes!)
 	sensitiveKWs := ParseKeywordList(cfg.AIReplySensitiveKeywords)
 	if riskKw, hitRisk := MatchAnyKeyword(latestCustText, sensitiveKWs); hitRisk {
 		item.RiskAlert = true
 		item.RiskKeyword = riskKw
 	}
 
-	// Invoke LLM with V3 Memory Archive (+ approved learned addenda + Quick Q&As + Daily Briefings) + Local Contact Notes + Recent Messages (+ Vision Images)
+	// =========================================================================
+	// TIER 1: Private Vault Keyword Search FIRST (< 2ms local mirror lookup!)
+	// =========================================================================
+	var matchedScene *PlaybookScene
+	var sceneScore float64
+	var rawVaultHits []VaultRawChatHit
+	var vaultCandidates []ReplyCandidateOption
+	if cfg.AIReplyPlaybookFirstEnabled && len(visionImages) == 0 && !item.MediaAlert {
+		if s.Playbook != nil {
+			matchedScene, sceneScore, _ = s.Playbook.MatchScene(latestCustText)
+		}
+		if s.Vault != nil {
+			rawVaultHits = s.Vault.SearchRawChatQA(latestCustText, 3)
+		}
+		item.VaultHitCount = len(rawVaultHits)
+		if matchedScene != nil {
+			item.MatchedSceneID = matchedScene.ID
+			item.MatchedSceneTitle = matchedScene.Title
+			item.MatchedSceneScore = sceneScore
+			item.SceneTotalSelections = matchedScene.TotalSelections
+			item.SceneMinSamples = effectiveSceneMinSamples(*matchedScene, cfg)
+		}
+		vaultCandidates = buildVaultCandidateOptions(cfg, matchedScene, sceneScore, rawVaultHits)
+
+		// Tier 1A — GRADUATED SENTENCE PROBABILISTIC AUTO-SEND (the ONLY non-legacy auto-send gate!)
+		if matchedScene != nil && !isDryRun && !item.RiskAlert && !item.MediaAlert && (cfg.AIReplyMode == "graduated_auto" || cfg.AIReplyMode == "auto") && cfg.AIReplyProbAutoEnabled {
+			redlineChecker := func(segs []string) (string, bool) {
+				if issues, violated := CheckTextAgainstHardRedlines(cfg, segs); violated && len(issues) > 0 {
+					return issues[0], true
+				}
+				return "", false
+			}
+			gradRes := s.Playbook.EvaluateGraduationAndSample(cfg, matchedScene, sceneScore, redlineChecker, nil)
+			if gradRes.Allowed {
+				s.mu.Lock()
+				s.recomputeCountersLocked()
+				lastSent, hasCD := s.cooldown[chatID]
+				overHourCap := len(s.sentTimes) >= cfg.AIReplyMaxPerHour
+				inCooldown := hasCD && time.Since(lastSent) < time.Duration(cfg.AIReplyCooldownSec)*time.Second
+				s.mu.Unlock()
+
+				if !overHourCap && !inCooldown {
+					item.LookupTier = "vault_graduated"
+					item.IntentSummary = "命中毕业仓库场景：" + gradRes.Scene.Title
+					item.Segments = append([]string(nil), gradRes.SelectedOption.Segments...)
+					item.SelectedOptionID = gradRes.SelectedOption.ID
+					item.CandidateOptions = vaultCandidates
+					item.ProbAutoRolled = true
+					item.ProbAuditNote = gradRes.AuditNote
+					item.Reason = gradRes.AuditNote
+					item.UsedChannel = "vault_playbook"
+					item.UsedModel = "empirical_probability"
+					item.Status = "sending"
+					s.mu.Lock()
+					s.status.DetectedCount++
+					s.upsertDraftLocked(item)
+					s.mu.Unlock()
+
+					// Natural human reading+typing buffer before sending graduated reply
+					if cfg.AIReplyThinkDelayMax > 0 {
+						minS, maxS := cfg.AIReplyThinkDelayMin, cfg.AIReplyThinkDelayMax
+						if minS < 0 {
+							minS = 0
+						}
+						if maxS < minS {
+							maxS = minS
+						}
+						waitMs := int64(minS) * 1000
+						if maxS > minS {
+							waitMs += rand.Int63n(int64(maxS-minS) * 1000)
+						}
+						if waitMs > 250 {
+							s.bot.Log("info", "⏳ 毕业句拟人打字缓冲 %.1fs 后发送（%s）", float64(waitMs)/1000.0, gradRes.Scene.Title)
+							if !sleepCtx(runCtx, time.Duration(waitMs)*time.Millisecond) {
+								item.Status = "needs_review"
+								item.Reason = "拟人缓冲期间监听已停止，已转为人工草稿"
+								s.mu.Lock()
+								s.upsertDraftLocked(item)
+								s.mu.Unlock()
+								return item
+							}
+						}
+					}
+
+					if sendErr := s.sendSegmentsToChatLocked(runCtx, browserCtx, chatID, contactName, item.Segments); sendErr != nil {
+						item.Status = "error"
+						item.ErrorMsg = sendErr.Error()
+						s.mu.Lock()
+						s.upsertDraftLocked(item)
+						s.mu.Unlock()
+						s.bot.Log("error", "🎲 毕业句概率自动发送给客户「%s」失败: %v", contactName, sendErr)
+						return item
+					}
+					item.Status = "sent"
+					item.SentAt = time.Now().Format("2006-01-02 15:04:05")
+					s.mu.Lock()
+					s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+					s.persistSeenLocked()
+					s.cooldown[chatID] = time.Now()
+					s.sentTimes = append(s.sentTimes, time.Now())
+					s.status.SentCount++
+					s.upsertDraftLocked(item)
+					s.mu.Unlock()
+
+					AppendContactNote(s.appDir, chatID, contactName, ContactNoteEntry{
+						CustomerMsg:   truncateRunes(latestCustText, 80),
+						IntentSummary: item.IntentSummary,
+						ReplySummary:  truncateRunes(strings.Join(item.Segments, " / "), 100),
+						MatchedTarget: gradRes.Scene.Title,
+					})
+					s.bot.Log("ok", "✅%s → 已自动发给「%s」", gradRes.AuditNote, contactName)
+					return item
+				}
+			} else if gradRes.BlockReason != "" && matchedScene != nil {
+				item.ProbAuditNote = gradRes.BlockReason
+			}
+		}
+	}
+
+	// =========================================================================
+	// TIER 2: Document Knowledge Base Lookup (+ AI Option alongside ungraduated Vault hits)
+	// =========================================================================
 	memText, _ := LoadCombinedMemoryArchiveAll(s.appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
 	contactNotes := GetContactNotes(s.appDir, chatID)
-	aiRes, aiErr := GenerateAIReply(runCtx, cfg, AIReplyRequest{
-		ContactName:    contactName,
-		MatchedKeyword: hitKw,
-		Messages:       scraped.Messages,
-		Images:         visionImages,
-		ContactNotes:   contactNotes,
-		MemoryArchive:  memText,
-		QuickQAs:       cfg.AIReplyQuickQAs,
-		DailyBriefings: cfg.AIReplyDailyBriefings,
-		HardRedlines:   cfg.AIReplyHardRedlines,
-		ExtraPrompt:    cfg.AIReplyExtraPrompt,
-		SplitSegments:  cfg.AIReplySplitSegments,
-	})
+	strictDocGrounding := (cfg.AIReplyMode == "graduated_auto" || cfg.AIReplyMode == "draft") && len(visionImages) == 0 && !item.MediaAlert && len(vaultCandidates) == 0
+	hasLLMKey := strings.TrimSpace(cfg.AIReplyPrimaryKey) != "" || (cfg.AIReplyFallbackEnabled && strings.TrimSpace(cfg.AIReplyFallbackKey) != "")
+
+	var aiRes AIReplyResult
+	var aiErr error
+	if hasLLMKey {
+		aiRes, aiErr = GenerateAIReply(runCtx, cfg, AIReplyRequest{
+			ContactName:        contactName,
+			MatchedKeyword:     hitKw,
+			Messages:           scraped.Messages,
+			Images:             visionImages,
+			ContactNotes:       contactNotes,
+			MemoryArchive:      memText,
+			QuickQAs:           cfg.AIReplyQuickQAs,
+			DailyBriefings:     cfg.AIReplyDailyBriefings,
+			HardRedlines:       cfg.AIReplyHardRedlines,
+			ExtraPrompt:        cfg.AIReplyExtraPrompt,
+			SplitSegments:      cfg.AIReplySplitSegments,
+			StrictDocGrounding: strictDocGrounding,
+			VaultReferenceHits: rawVaultHits,
+		})
+	} else if len(vaultCandidates) == 0 {
+		aiErr = errors.New("未配置 AI 大模型 API Key 且私有仓库未命中关键词")
+	}
+
+	// If Tier 1 already found Vault candidates, surface multi-option review card even if LLM errored!
+	if len(vaultCandidates) > 0 {
+		if aiErr == nil && aiRes.ShouldReply && !aiRes.NeedsHuman && len(aiRes.Segments) > 0 {
+			aiFP := normalizeReplyFingerprint(strings.Join(aiRes.Segments, "\n"))
+			dupAI := false
+			for _, vc := range vaultCandidates {
+				if normalizeReplyFingerprint(strings.Join(vc.Segments, "\n")) == aiFP {
+					dupAI = true
+					break
+				}
+			}
+			if !dupAI {
+				vaultCandidates = append(vaultCandidates, ReplyCandidateOption{
+					OptionID: "ai_ctx_" + shortSHA256([]byte(aiFP))[:6],
+					SceneID:  item.MatchedSceneID,
+					Source:   "ai_contextual",
+					Label:    "✨ AI 结合记忆现拟（点选发送后将自动入库计 1 次）",
+					Segments: append([]string(nil), aiRes.Segments...),
+				})
+			}
+			item.MatchedProfile = aiRes.MatchedProfile
+			item.MatchedSections = append([]string(nil), aiRes.MatchedSections...)
+			item.Thought = aiRes.Thought
+			item.UsedChannel = aiRes.UsedChannel
+			item.UsedModel = aiRes.UsedModel
+			item.LatencyMs = aiRes.LatencyMs
+		}
+		item.LookupTier = "vault_review"
+		item.CandidateOptions = vaultCandidates
+		item.Segments = append([]string(nil), vaultCandidates[0].Segments...)
+		item.SelectedOptionID = vaultCandidates[0].OptionID
+		item.Status = "needs_review"
+		if item.IntentSummary == "" {
+			if matchedScene != nil {
+				item.IntentSummary = "命中仓库场景：" + matchedScene.Title
+			} else {
+				item.IntentSummary = "命中私有仓库历史实聊话术"
+			}
+		}
+		if item.RiskAlert {
+			item.Reason = fmt.Sprintf("⚠️ 命中高敏词「%s」：已列出仓库话术选项，强制人工审核发送", item.RiskKeyword)
+		} else if matchedScene != nil {
+			rem := item.SceneMinSamples - item.SceneTotalSelections
+			if rem < 0 {
+				rem = 0
+			}
+			if item.ProbAuditNote != "" {
+				item.Reason = "📚 第1阶命中仓库话术（" + item.ProbAuditNote + "），请人工点选下方选项发送"
+			} else {
+				item.Reason = fmt.Sprintf("📚 第1阶命中仓库场景「%s」（已训练 %d/%d 次，再选 %d 次解锁按概率自发），请点击下方选项发送",
+					matchedScene.Title, item.SceneTotalSelections, item.SceneMinSamples, rem)
+			}
+		} else {
+			item.Reason = fmt.Sprintf("🗂️ 第1阶命中 %d 条历史实聊话术（尚未建立毕业场景），请人工点选发送并开始累计概率", len(rawVaultHits))
+		}
+		s.mu.Lock()
+		if !isDryRun {
+			s.status.DetectedCount++
+			s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
+			s.persistSeenLocked()
+		}
+		s.upsertDraftLocked(item)
+		s.mu.Unlock()
+		s.bot.Log("ok", "📚 客户「%s」第1阶命中仓库话术，已生成 %d 个可选回复待人工点选发送（累计概率训练中）", contactName, len(vaultCandidates))
+		return item
+	}
+
 	if aiErr != nil {
 		item.Status = "error"
 		item.ErrorMsg = aiErr.Error()
-		item.Reason = "AI 生成话术失败，可点击「重新生成」重试或检查模型 Key"
+		item.Reason = "AI 查文档与生成话术失败，可点击「重新生成」重试或检查模型 Key"
 		s.mu.Lock()
 		s.status.DetectedCount++
 		s.upsertDraftLocked(item)
@@ -3123,6 +4115,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 
 	item.MatchedProfile = aiRes.MatchedProfile
 	item.MatchedSections = append([]string(nil), aiRes.MatchedSections...)
+	item.DocEvidence = aiRes.DocEvidence
 	item.IntentSummary = aiRes.IntentSummary
 	item.Thought = aiRes.Thought
 	item.Segments = aiRes.Segments
@@ -3169,13 +4162,18 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		return item
 	}
 
-	// Guard 3: Financial receipt / account check / quota increase / special approval / unknown archive details -> Yellow Human Escalation!
-	if aiRes.ImageCategory == "financial_verify" || aiRes.NeedsHuman || !aiRes.ShouldReply || len(aiRes.Segments) == 0 {
+	// =========================================================================
+	// TIER 3: Neither Vault NOR Document Knowledge Base Has Answer -> Yellow Human Escalation!
+	// =========================================================================
+	if aiRes.ImageCategory == "financial_verify" || !aiRes.AnswerFoundInDocs || aiRes.NeedsHuman || !aiRes.ShouldReply || len(aiRes.Segments) == 0 {
+		item.LookupTier = "no_answer_human"
 		item.Status = "needs_human"
 		item.Segments = []string{}
 		if strings.TrimSpace(item.Reason) == "" {
 			if aiRes.ImageCategory == "financial_verify" {
 				item.Reason = "图片属于转账回执/个人查账核验或模糊无法辨认，已安全标黄待人工核实"
+			} else if !aiRes.AnswerFoundInDocs {
+				item.Reason = "🟡 第3阶：私有仓库与记忆文档库均未找到明确答案，已留空请人工回复（回复后将自动录入仓库并开始累计概率）"
 			} else {
 				item.Reason = "涉及具体查账/加仓/特批或档案未覆盖事项，AI 已留空不盲回，请人工核实后亲手回复"
 			}
@@ -3188,13 +4186,31 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		}
 		s.upsertDraftLocked(item)
 		s.mu.Unlock()
-		s.bot.Log("warn", "🟡 客户「%s」涉及查账/转账回执或需人工核实事项，AI 已留空不盲回并标黄待人工处理（原因：%s）", contactName, item.Reason)
+		s.bot.Log("warn", "🟡 客户「%s」第3阶转人工：仓库与文档均无明确依据或需人工核实，已留空标黄待人工处理（原因：%s）", contactName, item.Reason)
 		return item
 	}
 
+	// Tier 2 Grounded Document Answer: wrap as CandidateOption #1 for human confirmation!
+	item.LookupTier = "doc_grounded"
+	docLbl := "📄 第2阶命中文档知识库（尚未毕业 0/5 · 审核点击发送后计入仓库）"
+	if strings.TrimSpace(item.DocEvidence) != "" {
+		docLbl = fmt.Sprintf("📄 文档库命中（依据：%s · 未毕业 0/5）", truncateRunes(item.DocEvidence, 26))
+	}
+	docOptID := "doc_" + shortSHA256([]byte(strings.Join(aiRes.Segments, "\n")))[:6]
+	item.CandidateOptions = []ReplyCandidateOption{
+		{
+			OptionID: docOptID,
+			Source:   "doc_grounded",
+			Label:    docLbl,
+			Segments: append([]string(nil), aiRes.Segments...),
+		},
+	}
+	item.SelectedOptionID = docOptID
+
 	// Decide: Auto-Send vs Human Draft Review
-	// In full-auto mode, safe explained images (explain / error_qa / casual) are auto-sent when AIReplyAutoVisionReply=true;
-	// financial_verify receipts, vision downgrades, and non-image media (voice/video/file/redpacket) NEVER auto-send!
+	// STRICT GRADUATION IRON LAW:
+	// - In "graduated_auto" mode, Tier 2 ungraduated doc answers NEVER auto-send (only Tier 1 graduated sentences auto-send)!
+	// - Only legacy compatibility mode "auto" preserves direct LLM auto-sending for backward compatibility.
 	imageAutoAllowed := !item.MediaAlert || (cfg.AIReplyAutoVisionReply && item.VisionAnalyzed && item.ImageCategory != "financial_verify")
 	shouldAutoSend := !isDryRun && cfg.AIReplyMode == "auto" && !item.RiskAlert && imageAutoAllowed && aiRes.ShouldReply && !aiRes.NeedsHuman && len(aiRes.Segments) > 0
 	if shouldAutoSend {
@@ -3217,6 +4233,12 @@ func (s *AutoReplyService) processMatchedChatLocked(
 
 	if item.RiskAlert {
 		item.Reason = fmt.Sprintf("⚠️ 命中高敏熔断词「%s」：已按档案生成安抚草稿，强制人工确认后方可发送", item.RiskKeyword)
+	} else if !shouldAutoSend && cfg.AIReplyMode == "graduated_auto" {
+		if strings.TrimSpace(item.DocEvidence) != "" {
+			item.Reason = fmt.Sprintf("📄 第2阶：仓库未命中，已从文档找到依据（%s），因尚未满 %d 次毕业门槛，请人工审核点击发送并计 1 次训练", item.DocEvidence, cfg.AIReplyProbAutoMinSamples)
+		} else {
+			item.Reason = fmt.Sprintf("📄 第2阶：仓库未命中，已从记忆文档生成参考草稿（未达 %d 次毕业条件，绝不擅自自动发），请人工审核发送", cfg.AIReplyProbAutoMinSamples)
+		}
 	}
 
 	if !shouldAutoSend {
@@ -3233,7 +4255,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 			s.bot.Log("warn", "🛡️ 客户「%s」触发高敏词「%s」熔断，已生成 %d 段安抚草稿等待人工确认（模型 %s · %dms）",
 				contactName, item.RiskKeyword, len(item.Segments), item.UsedModel, item.LatencyMs)
 		} else {
-			s.bot.Log("ok", "📝 已为客户「%s」生成 %d 段草稿（匹配：%s · 模型 %s · %dms），待右侧审核发送",
+			s.bot.Log("ok", "📄 第2阶文档查答：已为客户「%s」生成 %d 段参考草稿（匹配：%s · 模型 %s · %dms），等待人工点击发送（未毕业绝不自动发）",
 				contactName, len(item.Segments), item.MatchedProfile, item.UsedModel, item.LatencyMs)
 		}
 		return item
@@ -3350,6 +4372,9 @@ func (s *AutoReplyService) recordChatLastMidAsAISent(browserCtx context.Context,
 }
 
 func (s *AutoReplyService) sendSegmentsToChatLocked(runCtx, browserCtx context.Context, chatID, contactName string, segments []string) error {
+	if s.IsSilentLearnOnly() {
+		return errors.New("当前处于「静默扫描学习模式」，已物理锁死绝对禁止发送消息（请先停止静默学习后再发信）")
+	}
 	if len(segments) == 0 {
 		return errors.New("回复内容为空")
 	}
@@ -3501,8 +4526,14 @@ func (s *AutoReplyService) FocusDraftChat(ctx context.Context, cfg Config, draft
 	return opened, nil
 }
 
-// ConfirmSendDraft sends the approved (or user-edited) segmented reply to that exact customer.
+// ConfirmSendDraft preserves backward compatibility by delegating to ConfirmSendDraftWithOption.
 func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, draftID, editedText string) (ReplyDraftItem, error) {
+	return s.ConfirmSendDraftWithOption(ctx, cfg, draftID, editedText, "")
+}
+
+// ConfirmSendDraftWithOption sends the human-selected option (or edited/handwritten reply) to that exact customer,
+// then records the human's choice in PlaybookBanditStore to update frequencies, empirical probabilities, and graduation progress.
+func (s *AutoReplyService) ConfirmSendDraftWithOption(ctx context.Context, cfg Config, draftID, editedText, selectedOptionID string) (ReplyDraftItem, error) {
 	cfg.Normalize()
 	s.mu.Lock()
 	idx := -1
@@ -3523,9 +4554,29 @@ func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, dra
 	origSegsText := strings.TrimSpace(strings.Join(item.Segments, "\n"))
 
 	segs := item.Segments
+	chosenOptID := strings.TrimSpace(selectedOptionID)
+	chosenOptSource := "card_picked"
+	if chosenOptID != "" {
+		for _, opt := range item.CandidateOptions {
+			if opt.OptionID == chosenOptID && len(opt.Segments) > 0 {
+				segs = append([]string(nil), opt.Segments...)
+				if opt.Source == "doc_grounded" {
+					chosenOptSource = "doc_promoted"
+				} else if opt.Source == "ai_contextual" {
+					chosenOptSource = "card_picked"
+				}
+				break
+			}
+		}
+	}
 	if strings.TrimSpace(editedText) != "" {
 		rawLines := strings.Split(strings.ReplaceAll(editedText, "\r\n", "\n"), "\n")
 		segs = cleanReplySegments(rawLines, cfg.AIReplySplitSegments)
+		if origStatus == "needs_human" {
+			chosenOptSource = "manual_new"
+		} else {
+			chosenOptSource = "card_edited"
+		}
 	}
 	if len(segs) == 0 {
 		return item, errors.New("发送内容不能为空")
@@ -3540,6 +4591,9 @@ func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, dra
 	}
 
 	item.Segments = segs
+	if chosenOptID != "" {
+		item.SelectedOptionID = chosenOptID
+	}
 	item.Status = "sending"
 	item.ErrorMsg = ""
 	s.mu.Lock()
@@ -3584,6 +4638,27 @@ func (s *AutoReplyService) ConfirmSendDraft(ctx context.Context, cfg Config, dra
 		ReplySummary:  truncateRunes(strings.Join(segs, " / "), 100),
 		MatchedTarget: item.MatchedProfile,
 	})
+
+	// Record human option choice into PlaybookBanditStore to update empirical frequencies & graduation progress!
+	if !item.IsFollowUp && s.Playbook != nil && strings.TrimSpace(item.LatestCustomerText) != "" {
+		if sc, opt, recorded := s.Playbook.RecordCardSelection(item.MatchedSceneID, chosenOptID, item.LatestCustomerText, item.IntentSummary, segs, chosenOptSource); recorded {
+			minS := effectiveSceneMinSamples(sc, cfg)
+			item.MatchedSceneID = sc.ID
+			item.MatchedSceneTitle = sc.Title
+			item.SceneTotalSelections = sc.TotalSelections
+			item.SceneMinSamples = minS
+			item.SelectedOptionID = opt.ID
+			s.mu.Lock()
+			s.upsertDraftLocked(item)
+			s.mu.Unlock()
+			pct := int(opt.Probability*100 + 0.5)
+			if sc.TotalSelections >= minS {
+				s.bot.Log("ok", "🎓 人工选择已计入场景「%s」：累计 %d/%d 次（✅ 已毕业！该句当前占比 %d%%，后续命中可按概率自动发送）", sc.Title, sc.TotalSelections, minS, pct)
+			} else {
+				s.bot.Log("info", "📊 人工选择已计入场景「%s」：累计 %d/%d 次（该句占比 %d%%，再选 %d 次解锁概率自发）", sc.Title, sc.TotalSelections, minS, pct, minS-sc.TotalSelections)
+			}
+		}
+	}
 
 	// Channel A: Capture human-handwritten (needs_human) or human-edited AI drafts for hourly learning!
 	if cfg.AIReplyLearnEnabled && s.Learning != nil {

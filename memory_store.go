@@ -347,8 +347,10 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 		}
 	}
 
-	// Small/plain archives without multi-profile or changelog noise stay verbatim.
-	if len(chunks) < 3 || (rawChars <= 4000 && profileCount < 2 && logCount == 0) {
+	// Small/plain archives with ZERO customer profiles and ZERO log/group-style noise stay verbatim.
+	// Whenever even 1 single-customer profile chunk exists (e.g., first learned customer progress),
+	// always run contact-key filtering so Customer A's progress NEVER leaks to Customer B.
+	if len(chunks) == 0 || (rawChars <= 4000 && profileCount == 0 && logCount == 0) {
 		if rawChars <= maxRunes {
 			return text, rawChars, rawChars, 0, 0
 		}
@@ -438,6 +440,9 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 		case "quick_qa":
 			return 1
 		case "learned":
+			if strings.Contains(ch.Title, "自我进化优化准则") || strings.Contains(ch.Title, "AI 自我优化") {
+				return 1
+			}
 			return 2
 		case "briefing":
 			if strings.Contains(ch.Title, "每日讲话知识点") || strings.Contains(ch.Title, "每日讲话原话节录") {
@@ -517,6 +522,12 @@ func LoadLearnedMemory(appDir string) string {
 // AppendLearnedMemory atomically appends a human-approved learning section to memory_learned.md (0600).
 // Keeping approved addenda in memory_learned.md guarantees read-only Google Docs sync never wipes them.
 func AppendLearnedMemory(appDir, heading, markdown string) (MemoryMeta, error) {
+	return AppendLearnedMemoryWithID(appDir, "", heading, markdown)
+}
+
+// AppendLearnedMemoryWithID atomically appends an approved proposal block wrapped in invisible HTML
+// anchor markers so RevertLearnedMemoryProposal can remove any individual proposal cleanly on demand.
+func AppendLearnedMemoryWithID(appDir, proposalID, heading, markdown string) (MemoryMeta, error) {
 	md := strings.TrimSpace(strings.ReplaceAll(markdown, "\r\n", "\n"))
 	if md == "" {
 		return MemoryMeta{}, errors.New("学习增量内容不能为空")
@@ -527,6 +538,7 @@ func AppendLearnedMemory(appDir, heading, markdown string) (MemoryMeta, error) {
 	} else if !strings.HasPrefix(hd, "#") {
 		hd = "### " + hd
 	}
+	pid := strings.TrimSpace(proposalID)
 
 	memoryStoreMu.Lock()
 	existing := ""
@@ -538,9 +550,15 @@ func AppendLearnedMemory(appDir, heading, markdown string) (MemoryMeta, error) {
 		sb.WriteString(existing)
 		sb.WriteString("\n\n")
 	}
+	if pid != "" {
+		sb.WriteString("<!-- autochat_proposal:" + pid + " -->\n")
+	}
 	sb.WriteString(hd)
 	sb.WriteString("\n\n")
 	sb.WriteString(md)
+	if pid != "" {
+		sb.WriteString("\n<!-- /autochat_proposal:" + pid + " -->")
+	}
 	sb.WriteString("\n")
 	if err := atomicWritePrivateFile(LearnedMemoryPath(appDir), []byte(sb.String())); err != nil {
 		memoryStoreMu.Unlock()
@@ -550,6 +568,105 @@ func AppendLearnedMemory(appDir, heading, markdown string) (MemoryMeta, error) {
 
 	_, meta := LoadMemoryArchive(appDir)
 	return meta, nil
+}
+
+// SaveLearnedMemoryRaw atomically replaces memory_learned.md after saving a .bak backup copy (0600).
+func SaveLearnedMemoryRaw(appDir, content string) (MemoryMeta, error) {
+	clean := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	path := LearnedMemoryPath(appDir)
+
+	memoryStoreMu.Lock()
+	if prev, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(prev)) > 0 {
+		_ = atomicWritePrivateFile(path+".bak", prev)
+	}
+	var payload []byte
+	if clean != "" {
+		payload = []byte(clean + "\n")
+	}
+	if err := atomicWritePrivateFile(path, payload); err != nil {
+		memoryStoreMu.Unlock()
+		return MemoryMeta{}, err
+	}
+	memoryStoreMu.Unlock()
+
+	_, meta := LoadMemoryArchive(appDir)
+	return meta, nil
+}
+
+// RevertLearnedMemoryProposal cleanly strips an anchored proposal block from memory_learned.md (leaving a .bak backup).
+func RevertLearnedMemoryProposal(appDir, proposalID string) (MemoryMeta, bool, error) {
+	pid := strings.TrimSpace(proposalID)
+	if pid == "" {
+		return MemoryMeta{}, false, errors.New("提案 ID 不能为空")
+	}
+	startTag := "<!-- autochat_proposal:" + pid + " -->"
+	endTag := "<!-- /autochat_proposal:" + pid + " -->"
+	path := LearnedMemoryPath(appDir)
+
+	memoryStoreMu.Lock()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		memoryStoreMu.Unlock()
+		if os.IsNotExist(err) {
+			return MemoryMeta{}, false, nil
+		}
+		return MemoryMeta{}, false, err
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	st := strings.Index(text, startTag)
+	if st < 0 {
+		memoryStoreMu.Unlock()
+		_, meta := LoadMemoryArchive(appDir)
+		return meta, false, nil
+	}
+	ed := strings.Index(text[st:], endTag)
+	if ed < 0 {
+		memoryStoreMu.Unlock()
+		_, meta := LoadMemoryArchive(appDir)
+		return meta, false, nil
+	}
+	edIdx := st + ed + len(endTag)
+	_ = atomicWritePrivateFile(path+".bak", raw)
+	before := strings.TrimRight(text[:st], "\n \t")
+	after := strings.TrimLeft(text[edIdx:], "\n \t")
+	var updated string
+	switch {
+	case before != "" && after != "":
+		updated = before + "\n\n" + after + "\n"
+	case before != "":
+		updated = before + "\n"
+	case after != "":
+		updated = after + "\n"
+	default:
+		updated = ""
+	}
+	if err := atomicWritePrivateFile(path, []byte(updated)); err != nil {
+		memoryStoreMu.Unlock()
+		return MemoryMeta{}, false, err
+	}
+	memoryStoreMu.Unlock()
+
+	_, meta := LoadMemoryArchive(appDir)
+	return meta, true, nil
+}
+
+// ExportFullMergedMemoryMarkdown compiles the base memory archive, approved learned addenda,
+// Quick Q&As, and Daily Briefings into a single clean downloadable Markdown document.
+func ExportFullMergedMemoryMarkdown(appDir string, cfg Config) string {
+	combined, _ := LoadCombinedMemoryArchiveAll(appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
+	var sb strings.Builder
+	sb.WriteString("# AutoChat 完整合并记忆知识档案\n")
+	sb.WriteString(fmt.Sprintf("> 导出时间：%s\n\n", time.Now().Format("2006-01-02 15:04:05")))
+	if strings.TrimSpace(cfg.AIReplyHardRedlines) != "" {
+		sb.WriteString("## 【硬性业务红线（最高优先级）】\n\n")
+		sb.WriteString(strings.TrimSpace(cfg.AIReplyHardRedlines))
+		sb.WriteString("\n\n")
+	}
+	if strings.TrimSpace(combined) != "" {
+		sb.WriteString(strings.TrimSpace(combined))
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
 
 // LoadCombinedMemoryArchive returns the base V3 memory archive merged with human-approved learned addenda.
@@ -1145,7 +1262,12 @@ func classifyMemoryChunkKind(sectionPath, title, content string) string {
 	case containsAnySubstr(head, "每日讲话", "大群讲话", "大群演讲", "群聊讲话", "群公告", "会议纪要") ||
 		(containsAnySubstr(titleLow, "演讲", "讲话", "大群会议记录") && !containsAnySubstr(titleLow, "建档")):
 		return "briefing"
-	case containsAnySubstr(head, "人工审核", "学习增量", "实战学习", "审核归档"):
+	case (!isGlobalKnowledgeTitle(titleLow) && !containsAnySubstr(head, "话术", "方法", "模板") &&
+		containsAnySubstr(head, "客户进展", "单客进展", "客户档案", "重点对象", "跟进对象")) ||
+		mdProfileItemHeadRe.MatchString(titleLow) ||
+		isStandaloneProfileSubFieldTitle(titleLow):
+		return "profile"
+	case containsAnySubstr(head, "人工审核", "学习增量", "实战学习", "审核归档", "自我进化优化准则", "自我进化"):
 		return "learned"
 	case containsAnySubstr(titleLow, "建档") && !containsAnySubstr(titleLow, "话术", "规则", "演讲", "讲话"):
 		return "log"
@@ -1241,6 +1363,9 @@ func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
 	for i := 0; i < len(lines); i++ {
 		rawLine := lines[i]
 		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "<!--") && strings.HasSuffix(trimmed, "-->") {
+			continue
+		}
 
 		// 1) Markdown heading (# / ## / ### / ####)
 		if m := mdHeadingRe.FindStringSubmatch(trimmed); len(m) == 3 {

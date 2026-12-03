@@ -120,6 +120,19 @@ func (v *ViewportBridge) touchUserActivity() {
 	}
 }
 
+// IsUserRecentlyActive reports whether the user interacted with the left Chrome pane within the given window.
+func (v *ViewportBridge) IsUserRecentlyActive(within time.Duration) bool {
+	if v == nil || within <= 0 {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.lastUserInteract.IsZero() {
+		return false
+	}
+	return time.Since(v.lastUserInteract) < within
+}
+
 // AttachBrowser binds a freshly launched Chrome context to the live viewport bridge.
 func (v *ViewportBridge) AttachBrowser(browserCtx context.Context) {
 	v.mu.Lock()

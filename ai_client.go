@@ -184,28 +184,32 @@ type AIReplyRequest struct {
 	IsFollowUp         bool
 	FollowUpSilentDays float64
 	FollowUpHook       string
+	StrictDocGrounding bool
+	VaultReferenceHits []VaultRawChatHit
 }
 
 // AIReplyResult holds the parsed AI reply segments and diagnostic metadata.
 type AIReplyResult struct {
-	ShouldReply      bool     `json:"should_reply"`
-	NeedsHuman       bool     `json:"needs_human,omitempty"`
-	MatchedProfile   string   `json:"matched_profile"`
-	MatchedSections  []string `json:"matched_sections,omitempty"`
-	IntentSummary    string   `json:"intent_summary"`
-	Thought          string   `json:"thought,omitempty"` // internal pre-reply reasoning; NEVER sent to customers
-	Segments         []string `json:"segments"`
-	Reason           string   `json:"reason"`
-	UsedChannel      string   `json:"used_channel"` // "primary" or "fallback"
-	UsedModel        string   `json:"used_model"`
-	LatencyMs        int64    `json:"latency_ms"`
-	FallbackNote     string   `json:"fallback_note,omitempty"`
-	GuardRewritten   bool     `json:"guard_rewritten,omitempty"`
-	ParseError       bool     `json:"parse_error,omitempty"`
-	VisionUsed       bool     `json:"vision_used,omitempty"`
-	VisionDowngraded bool     `json:"vision_downgraded,omitempty"`
-	ImageCategory    string   `json:"image_category,omitempty"` // "explain" | "error_qa" | "casual" | "financial_verify"
-	VisionSummary    string   `json:"vision_summary,omitempty"` // concise factual summary of what the vision model saw in the image(s)
+	ShouldReply       bool     `json:"should_reply"`
+	NeedsHuman        bool     `json:"needs_human,omitempty"`
+	AnswerFoundInDocs bool     `json:"answer_found_in_docs"`
+	DocEvidence       string   `json:"doc_evidence,omitempty"`
+	MatchedProfile    string   `json:"matched_profile"`
+	MatchedSections   []string `json:"matched_sections,omitempty"`
+	IntentSummary     string   `json:"intent_summary"`
+	Thought           string   `json:"thought,omitempty"` // internal pre-reply reasoning; NEVER sent to customers
+	Segments          []string `json:"segments"`
+	Reason            string   `json:"reason"`
+	UsedChannel       string   `json:"used_channel"` // "primary" or "fallback"
+	UsedModel         string   `json:"used_model"`
+	LatencyMs         int64    `json:"latency_ms"`
+	FallbackNote      string   `json:"fallback_note,omitempty"`
+	GuardRewritten    bool     `json:"guard_rewritten,omitempty"`
+	ParseError        bool     `json:"parse_error,omitempty"`
+	VisionUsed        bool     `json:"vision_used,omitempty"`
+	VisionDowngraded  bool     `json:"vision_downgraded,omitempty"`
+	ImageCategory     string   `json:"image_category,omitempty"` // "explain" | "error_qa" | "casual" | "financial_verify"
+	VisionSummary     string   `json:"vision_summary,omitempty"` // concise factual summary of what the vision model saw in the image(s)
 }
 
 type llmHTTPError struct {
@@ -1081,9 +1085,9 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	sys.WriteString("- ❌「非常理解您的辛苦，不用有任何压力，有任何问题随时问我哦！」→ ✅ [\"辛苦了，忙了一天早点歇着，缓过来再聊\"]\n")
 	sys.WriteString("6. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔，必须严格输出一个合法 JSON 对象：\n")
 	if len(req.Images) > 0 {
-		sys.WriteString(`{"thought":"内部审题(绝不发给客户)：1.对方最后一句和图片问啥 2.核对红线/讲话/Q&A准确口径 3.怎么极简大白话短答","should_reply":true,"needs_human":false,"image_category":"explain","vision_summary":"一句话客观概括图片里的核心标题/步骤/报错内容","matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简大白话图解短气泡","第二条简洁直给步骤重点"],"reason":"简短说明依据"}`)
+		sys.WriteString(`{"thought":"内部审题(绝不发给客户)：1.对方最后一句和图片问啥 2.核对红线/讲话/Q&A准确口径 3.怎么极简大白话短答","should_reply":true,"needs_human":false,"answer_found_in_docs":true,"doc_evidence":"命中的文档/图片依据","image_category":"explain","vision_summary":"一句话客观概括图片里的核心标题/步骤/报错内容","matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简大白话图解短气泡","第二条简洁直给步骤重点"],"reason":"简短说明依据"}`)
 	} else {
-		sys.WriteString(`{"thought":"内部审题(绝不发给客户)：1.对方最后一句真正在问啥 2.核对红线/讲话/Q&A准确口径 3.怎么极简微信大白话短答","should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简真人短气泡","第二条简洁直给重点"],"reason":"简短说明依据"}`)
+		sys.WriteString(`{"thought":"内部审题(绝不发给客户)：1.对方最后一句真正在问啥 2.核对红线/讲话/Q&A准确口径 3.怎么极简微信大白话短答","should_reply":true,"needs_human":false,"answer_found_in_docs":true,"doc_evidence":"命中的文档条款简述（若文档无依据填无）","matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简真人短气泡","第二条简洁直给重点"],"reason":"简短说明依据"}`)
 	}
 
 	var usr strings.Builder
@@ -1143,10 +1147,23 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 			usr.WriteString(fmt.Sprintf("- [%s] 客户曾说「%s」｜意图：%s｜我方曾回：%s\n", n.Time, n.CustomerMsg, n.IntentSummary, n.ReplySummary))
 		}
 	}
+	if len(req.VaultReferenceHits) > 0 {
+		usr.WriteString("\n【🏛️ 私有仓库历史高匹配人工实聊参考（仅学习真实大白话口吻与口径，严禁泄露任何其他客户姓名）】：\n")
+		for i, h := range req.VaultReferenceHits {
+			usr.WriteString(fmt.Sprintf("(%d) 类似提问：%s → 人工曾回复：%s\n", i+1, h.Question, h.HumanReply))
+		}
+	}
 	if formatted := FormatRetrievedMemorySection(retrieved); formatted != "" {
 		usr.WriteString("\n========== 🎯 【本次对话精准命中的档案情景原条（最高优先级 · 简单问答极简直给，复杂方法当场讲清实操不画饼）】 ==========\n")
 		usr.WriteString(formatted)
 		usr.WriteString("\n========== 【精准命中原条结束（严禁违背硬性业务红线，严禁编造档案外地址/承诺，严禁AI官腔废话，严禁拖延画饼）】 ==========\n")
+	}
+	if req.StrictDocGrounding && len(req.Images) == 0 && !req.IsFollowUp {
+		usr.WriteString("\n========== 📄 【第 2 阶严格有据查文档守卫（铁律：文档无答案必须留空转人工！）】 ==========\n")
+		usr.WriteString("当前仓库关键词库未命中此问题，你正在执行「第 2 阶：从记忆文档/快捷Q&A/每日讲话/硬红线中寻找有据答案」：\n")
+		usr.WriteString("1. 如果上方【硬性业务红线】、【近期每日讲话】、【精准命中原条】或【前置记忆档案】中确实明确写明了能直接回答该问题的依据（或属于日常打招呼/纯情绪安抚），请设置 \"answer_found_in_docs\": true，在 \"doc_evidence\" 简写命中的出处条款，并给出极简微信真人短答供人工核对。\n")
+		usr.WriteString("2. 如果客户问的是业务规则/活动/费用/流程/账号/政策细节，而上方所有文档里根本没有写明对应答案，**严禁猜测、严禁编造、严禁胡乱应付**！必须输出 \"answer_found_in_docs\": false、\"should_reply\": false、\"needs_human\": true、\"segments\": []，并在 \"reason\" 明确写明「文档未找到明确依据，请人工回复」！\n")
+		usr.WriteString("========== 【严格有据查文档守卫结束】 ==========\n")
 	}
 	if len(req.Images) > 0 {
 		gifHints := make([]string, 0, len(req.Images))
@@ -1729,16 +1746,18 @@ func extractBalancedJSONArray(raw, key string) (string, bool) {
 }
 
 type aiReplyJSONDTO struct {
-	Thought        string   `json:"thought"`
-	ShouldReply    *bool    `json:"should_reply"`
-	NeedsHuman     *bool    `json:"needs_human"`
-	ImageCategory  string   `json:"image_category"`
-	VisionSummary  string   `json:"vision_summary"`
-	MatchedProfile string   `json:"matched_profile"`
-	IntentSummary  string   `json:"intent_summary"`
-	Segments       []string `json:"segments"`
-	Reply          string   `json:"reply"`
-	Reason         string   `json:"reason"`
+	Thought           string   `json:"thought"`
+	ShouldReply       *bool    `json:"should_reply"`
+	NeedsHuman        *bool    `json:"needs_human"`
+	AnswerFoundInDocs *bool    `json:"answer_found_in_docs"`
+	DocEvidence       string   `json:"doc_evidence"`
+	ImageCategory     string   `json:"image_category"`
+	VisionSummary     string   `json:"vision_summary"`
+	MatchedProfile    string   `json:"matched_profile"`
+	IntentSummary     string   `json:"intent_summary"`
+	Segments          []string `json:"segments"`
+	Reply             string   `json:"reply"`
+	Reason            string   `json:"reason"`
 }
 
 func normalizeImageCategory(raw string) string {
@@ -1758,15 +1777,21 @@ func normalizeImageCategory(raw string) string {
 
 func finalizeAIReplyFromDTO(dto aiReplyJSONDTO, splitSegments bool) AIReplyResult {
 	imgCat := normalizeImageCategory(dto.ImageCategory)
+	answerFound := true
+	if dto.AnswerFoundInDocs != nil {
+		answerFound = *dto.AnswerFoundInDocs
+	}
 	res := AIReplyResult{
-		ShouldReply:    true,
-		NeedsHuman:     dto.NeedsHuman != nil && *dto.NeedsHuman,
-		ImageCategory:  imgCat,
-		VisionSummary:  strings.TrimSpace(dto.VisionSummary),
-		MatchedProfile: strings.TrimSpace(dto.MatchedProfile),
-		IntentSummary:  strings.TrimSpace(dto.IntentSummary),
-		Thought:        strings.TrimSpace(dto.Thought),
-		Reason:         strings.TrimSpace(dto.Reason),
+		ShouldReply:       true,
+		NeedsHuman:        dto.NeedsHuman != nil && *dto.NeedsHuman,
+		AnswerFoundInDocs: answerFound,
+		DocEvidence:       strings.TrimSpace(dto.DocEvidence),
+		ImageCategory:     imgCat,
+		VisionSummary:     strings.TrimSpace(dto.VisionSummary),
+		MatchedProfile:    strings.TrimSpace(dto.MatchedProfile),
+		IntentSummary:     strings.TrimSpace(dto.IntentSummary),
+		Thought:           strings.TrimSpace(dto.Thought),
+		Reason:            strings.TrimSpace(dto.Reason),
 	}
 	if dto.ShouldReply != nil {
 		res.ShouldReply = *dto.ShouldReply
@@ -1778,6 +1803,15 @@ func finalizeAIReplyFromDTO(dto aiReplyJSONDTO, splitSegments bool) AIReplyResul
 		res.Segments = []string{}
 		if res.Reason == "" {
 			res.Reason = "图片属于转账回执/个人查账核验或模糊无法辨认，已安全标黄待人工核实"
+		}
+		return res
+	}
+	if !res.AnswerFoundInDocs {
+		res.ShouldReply = false
+		res.NeedsHuman = true
+		res.Segments = []string{}
+		if res.Reason == "" {
+			res.Reason = "仓库与记忆文档均未找到明确依据，已留空标黄请人工回复"
 		}
 		return res
 	}
@@ -2089,56 +2123,133 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 	return resFB, nil
 }
 
-// LearningDigestResult holds the structured Markdown addendum distilled from human replies.
-type LearningDigestResult struct {
-	Heading     string `json:"heading"`
-	Summary     string `json:"summary"`
-	Markdown    string `json:"markdown"`
-	UsedChannel string `json:"used_channel"`
-	UsedModel   string `json:"used_model"`
-	LatencyMs   int64  `json:"latency_ms"`
+// LearnedProfileUpdate captures one isolated single-customer progress update from silent/manual conversations.
+type LearnedProfileUpdate struct {
+	ContactName  string `json:"contact_name"`
+	Progress     string `json:"progress"`
+	NextStrategy string `json:"next_strategy,omitempty"`
 }
 
-// GenerateLearningDigest distills recent manual human replies into a clean Markdown update proposal
-// ready for human review before committing to the memory archive.
+// LearnedQAItem captures one newly discovered Q&A rule from authentic human answers.
+type LearnedQAItem struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
+// LearnedPlaybookExample captures one reusable high-EQ human phrasing example.
+type LearnedPlaybookExample struct {
+	Scenario string `json:"scenario"`
+	Reply    string `json:"reply"`
+}
+
+// LearnedBriefingCandidate captures an official announcement / speech point distilled from muted groups.
+type LearnedBriefingCandidate struct {
+	Date      string   `json:"date,omitempty"`
+	Title     string   `json:"title"`
+	Speaker   string   `json:"speaker,omitempty"`
+	KeyPoints []string `json:"key_points"`
+}
+
+// LearningDigestResult holds the structured self-evolution proposal distilled from human/silent conversations.
+type LearningDigestResult struct {
+	Heading            string                     `json:"heading"`
+	Summary            string                     `json:"summary"`
+	Markdown           string                     `json:"markdown"`
+	ConflictWarnings   []string                   `json:"conflict_warnings,omitempty"`
+	ProfileUpdates     []LearnedProfileUpdate     `json:"profile_updates,omitempty"`
+	KnowledgeQAs       []LearnedQAItem            `json:"knowledge_qa,omitempty"`
+	PlaybookExamples   []LearnedPlaybookExample   `json:"playbook_examples,omitempty"`
+	StyleOptimizations []string                   `json:"style_optimizations,omitempty"`
+	BriefingCandidates []LearnedBriefingCandidate `json:"briefing_candidates,omitempty"`
+	UsedChannel        string                     `json:"used_channel"`
+	UsedModel          string                     `json:"used_model"`
+	LatencyMs          int64                      `json:"latency_ms"`
+}
+
+// CompactionPreviewResult holds the before/after preview of AI-driven learned memory compaction.
+type CompactionPreviewResult struct {
+	OriginalChars  int    `json:"original_chars"`
+	CompactedChars int    `json:"compacted_chars"`
+	SavedChars     int    `json:"saved_chars"`
+	Summary        string `json:"summary"`
+	Markdown       string `json:"markdown"`
+	UsedChannel    string `json:"used_channel"`
+	UsedModel      string `json:"used_model"`
+	LatencyMs      int64  `json:"latency_ms"`
+}
+
+// CheckTextAgainstHardRedlines runs the sub-millisecond deterministic policy sentinel against candidate text.
+func CheckTextAgainstHardRedlines(cfg Config, segments []string) ([]string, bool) {
+	if len(segments) == 0 {
+		return nil, false
+	}
+	return detectPolicyContradiction(
+		AIReplyResult{ShouldReply: true, Segments: segments},
+		AIReplyRequest{
+			HardRedlines:   cfg.AIReplyHardRedlines,
+			ExtraPrompt:    cfg.AIReplyExtraPrompt,
+			QuickQAs:       cfg.AIReplyQuickQAs,
+			DailyBriefings: cfg.AIReplyDailyBriefings,
+		},
+	)
+}
+
+// GenerateLearningDigest preserves backward compatibility while delegating to the v2.0.0 self-evolution engine.
 func GenerateLearningDigest(ctx context.Context, cfg Config, samples []ManualReplySample, archiveOutline string) (LearningDigestResult, error) {
+	return GenerateLearningDigestV2(ctx, cfg, samples, archiveOutline, cfg.AIReplyHardRedlines, "")
+}
+
+// GenerateLearningDigestV2 distills silent-read private/group chats and manual human replies into
+// structured 5-section self-evolution proposals with deduplication and dual LLM+deterministic redline checks.
+func GenerateLearningDigestV2(ctx context.Context, cfg Config, samples []ManualReplySample, archiveOutline, hardRedlines, existingLearned string) (LearningDigestResult, error) {
 	if len(samples) == 0 {
-		return LearningDigestResult{}, errors.New("暂无可整理的人工回复样本")
+		return LearningDigestResult{}, errors.New("暂无可整理的人工回复/静默学习样本")
 	}
 
 	var sys strings.Builder
-	sys.WriteString("你是一名沟通档案整理助手。请仔细学习下方【人工亲手回复客户的真实样本】，对照【现有档案结构】，提炼出结构清晰、精炼实用的 Markdown 增量更新内容，供人工审核后追加到沟通记忆档案中。\n\n")
-	sys.WriteString("【整理硬要求】\n")
-	sys.WriteString("1. 原汁原味保留人工回复的真实大白话表达、共情切入点与简洁节奏，绝不要把人工简短自然的话扩写成官话套话。\n")
-	sys.WriteString("2. 按以下 3 个清晰小节整理（没有内容的某小节可省略，不要凑字数）：\n")
-	sys.WriteString("   - **一、客户跟进进展更新**：记录对应客户的最新状态、关心点与后续应对要点。\n")
-	sys.WriteString("   - **二、人工实战话术范例沉淀**：提炼「遇到什么场景/问题 → 人工真实怎么说（保留原句范例）」便于后续复用。\n")
-	sys.WriteString("   - **三、AI 语气与策略修正要点**：如果样本包含「AI 原草稿 vs 人工修改后」对比，总结 AI 下次应避免什么、改成什么语气。\n")
-	sys.WriteString("3. 严禁编造样本里没出现的数字、承诺或事实。\n")
-	sys.WriteString("4. 必须严格输出一个合法 JSON 对象：\n")
-	sys.WriteString(`{"heading":"人工回复学习归档（YYYY-MM-DD HH:MM）","summary":"一句话概括本次学到的核心收获","markdown":"整理好的完整 Markdown 正文（不含最外层大标题）"}`)
+	sys.WriteString("你是一名沟通档案整理与 AI 自我进化分析助手。请仔细分析下方【人工真实对话 / 无红点已读私聊 / 免打扰群聊样本】，对照【现有档案大纲】、【已有进化记忆】与【硬性业务红线】，去重提炼高价值的新增知识、单客进展、话术范例、AI 自我优化反思准则与官方群讲话要点。\n\n")
+	sys.WriteString("【整理硬铁律】\n")
+	sys.WriteString("1. 严格去重：已在【已有进化记忆】中记录过的相同知识与进展不再重复输出。\n")
+	sys.WriteString("2. 原汁原味：保留人工回复的真实大白话表达与短句节奏，严禁扩写成官腔说明书。\n")
+	sys.WriteString("3. 单客隔离：每位客户的新进展严格写入 profile_updates 数组对应条目，严禁把多个客户混写在同一段。\n")
+	sys.WriteString("4. 红线冲突审计：若某条样本里的说法疑似与【硬性业务红线】矛盾，必须在 conflict_warnings 数组中明确写出警示提醒人工复核！无冲突则返回 []。\n")
+	sys.WriteString("5. 严禁编造样本里没出现过的数字、金额、承诺或事实；没有内容的板块返回空数组 []。\n")
+	sys.WriteString("6. 必须严格输出一个合法 JSON 对象：\n")
+	sys.WriteString(`{"heading":"实战学习进化归档（YYYY-MM-DD HH:MM）","summary":"一句话概括本次学到的核心收获","conflict_warnings":[],"profile_updates":[{"contact_name":"客户备注名","progress":"客户最新状态与关心点","next_strategy":"下次跟进建议"}],"knowledge_qa":[{"question":"客户新问法","answer":"准确大白话口径"}],"playbook_examples":[{"scenario":"具体场景","reply":"人工高情商短句范例"}],"style_optimizations":["AI 下次应遵守的一条自我优化准则"],"briefing_candidates":[{"date":"YYYY-MM-DD","title":"群通知/讲话标题","speaker":"发言人","key_points":["核心要点1"]}],"markdown":"可选兼容正文"}`)
 
 	var usr strings.Builder
-	if strings.TrimSpace(archiveOutline) != "" {
-		usr.WriteString("【现有记忆档案目录大纲】：\n")
-		usr.WriteString(strings.TrimSpace(archiveOutline))
+	if strings.TrimSpace(hardRedlines) != "" {
+		usr.WriteString("【🚫 当前硬性业务红线（用于防冲突审计，绝不可被错误样本覆盖）】：\n")
+		usr.WriteString(strings.TrimSpace(hardRedlines))
 		usr.WriteString("\n\n")
 	}
-	usr.WriteString(fmt.Sprintf("【本次新增的 %d 条人工真实回复样本】：\n", len(samples)))
+	if strings.TrimSpace(archiveOutline) != "" {
+		usr.WriteString("【现有记忆档案目录大纲】：\n")
+		usr.WriteString(truncateRunes(strings.TrimSpace(archiveOutline), 1600))
+		usr.WriteString("\n\n")
+	}
+	if strings.TrimSpace(existingLearned) != "" {
+		usr.WriteString("【已入库的近期进化记忆（用于严格去重，勿重复提炼）】：\n")
+		usr.WriteString(truncateRunes(strings.TrimSpace(existingLearned), 1800))
+		usr.WriteString("\n\n")
+	}
+	usr.WriteString(fmt.Sprintf("【本次新增的 %d 条实战/静默学习样本】：\n", len(samples)))
 	for i, sp := range samples {
-		usr.WriteString(fmt.Sprintf("\n--- 样本 #%d（时间：%s｜来源：%s｜客户：%s）---\n", i+1, sp.CapturedAt, sp.SourceLabel(), sp.ContactName))
+		usr.WriteString(fmt.Sprintf("\n--- 样本 #%d（时间：%s｜来源：%s｜对象：%s）---\n", i+1, sp.CapturedAt, sp.SourceLabel(), sp.ContactName))
 		if strings.TrimSpace(sp.ContextSnippet) != "" {
-			usr.WriteString("近期上下文：\n" + strings.TrimSpace(sp.ContextSnippet) + "\n")
+			usr.WriteString("近期上下文：\n" + truncateRunes(strings.TrimSpace(sp.ContextSnippet), 800) + "\n")
 		}
 		if strings.TrimSpace(sp.CustomerText) != "" {
-			usr.WriteString("客户提问/消息：" + strings.TrimSpace(sp.CustomerText) + "\n")
+			usr.WriteString("对方提问/消息：" + truncateRunes(strings.TrimSpace(sp.CustomerText), 400) + "\n")
 		}
 		if strings.TrimSpace(sp.AIOriginalText) != "" {
-			usr.WriteString("AI 原生成草稿：" + strings.TrimSpace(sp.AIOriginalText) + "\n")
+			usr.WriteString("AI 原生成草稿：" + truncateRunes(strings.TrimSpace(sp.AIOriginalText), 400) + "\n")
 		}
-		usr.WriteString("人工最终真实回复：" + strings.TrimSpace(sp.HumanReplyText) + "\n")
+		if strings.TrimSpace(sp.HumanReplyText) != "" {
+			usr.WriteString("人工最终真实回复：" + truncateRunes(strings.TrimSpace(sp.HumanReplyText), 500) + "\n")
+		}
 	}
-	usr.WriteString("\n请提炼出可直接审阅并追加进记忆档案的严格 JSON 结果。")
+	usr.WriteString("\n请输出可直接审阅并安全入库的结构化严格 JSON 结果。")
 
 	primary := LLMChannelConfig{
 		Name:        "primary",
@@ -2146,7 +2257,7 @@ func GenerateLearningDigest(ctx context.Context, cfg Config, samples []ManualRep
 		BaseURL:     cfg.AIReplyPrimaryURL,
 		Model:       cfg.AIReplyPrimaryModel,
 		APIKey:      cfg.AIReplyPrimaryKey,
-		Temperature: 0.35,
+		Temperature: 0.30,
 	}
 	fallback := LLMChannelConfig{
 		Name:        "fallback",
@@ -2154,7 +2265,7 @@ func GenerateLearningDigest(ctx context.Context, cfg Config, samples []ManualRep
 		BaseURL:     cfg.AIReplyFallbackURL,
 		Model:       cfg.AIReplyFallbackModel,
 		APIKey:      cfg.AIReplyFallbackKey,
-		Temperature: 0.35,
+		Temperature: 0.30,
 	}
 
 	t0 := time.Now()
@@ -2167,15 +2278,97 @@ func GenerateLearningDigest(ctx context.Context, cfg Config, samples []ManualRep
 			raw, usedModel, _, err = invokeLLMChannel(ctx, fallback, sys.String(), usr.String(), true)
 		}
 		if err != nil {
-			return LearningDigestResult{}, fmt.Errorf("AI 整理人工学习样本失败: %w", err)
+			return LearningDigestResult{}, fmt.Errorf("AI 整理学习样本失败: %w", err)
 		}
 	}
 
 	res := parseLearningDigestOutput(raw)
+	// Deterministic local redline sentinel check over generated Markdown so conflicts are ALWAYS flagged even if LLM misses them!
+	if issues, violated := CheckTextAgainstHardRedlines(cfg, []string{res.Markdown}); violated {
+		seenW := make(map[string]struct{}, len(res.ConflictWarnings))
+		for _, w := range res.ConflictWarnings {
+			seenW[strings.TrimSpace(w)] = struct{}{}
+		}
+		for _, iss := range issues {
+			msg := "【本地硬红线哨兵】" + iss
+			if _, ok := seenW[msg]; !ok {
+				seenW[msg] = struct{}{}
+				res.ConflictWarnings = append(res.ConflictWarnings, msg)
+			}
+		}
+	}
 	res.UsedChannel = usedCh
 	res.UsedModel = usedModel
 	res.LatencyMs = time.Since(t0).Milliseconds()
 	return res, nil
+}
+
+func renderStructuredLearningMarkdown(res LearningDigestResult) string {
+	var sb strings.Builder
+	if len(res.ProfileUpdates) > 0 {
+		for _, p := range res.ProfileUpdates {
+			name := strings.TrimSpace(p.ContactName)
+			prog := strings.TrimSpace(p.Progress)
+			if name == "" || prog == "" {
+				continue
+			}
+			sb.WriteString(fmt.Sprintf("#### 客户进展 · %s\n", name))
+			sb.WriteString("- 最新状态：" + prog + "\n")
+			if st := strings.TrimSpace(p.NextStrategy); st != "" {
+				sb.WriteString("- 应对要点：" + st + "\n")
+			}
+			sb.WriteString("\n")
+		}
+	}
+	if len(res.KnowledgeQAs) > 0 {
+		sb.WriteString("#### 新业务口径与常见问答\n")
+		for _, qa := range res.KnowledgeQAs {
+			q := strings.TrimSpace(qa.Question)
+			a := strings.TrimSpace(qa.Answer)
+			if q == "" || a == "" {
+				continue
+			}
+			sb.WriteString(fmt.Sprintf("- **问**：%s\n  **答**：%s\n", q, a))
+		}
+		sb.WriteString("\n")
+	}
+	if len(res.PlaybookExamples) > 0 {
+		sb.WriteString("#### 人工高情商实战话术范例\n")
+		for _, ex := range res.PlaybookExamples {
+			sc := strings.TrimSpace(ex.Scenario)
+			rp := strings.TrimSpace(ex.Reply)
+			if sc == "" || rp == "" {
+				continue
+			}
+			sb.WriteString(fmt.Sprintf("- **场景（%s）**：%s\n", sc, rp))
+		}
+		sb.WriteString("\n")
+	}
+	if len(res.StyleOptimizations) > 0 {
+		sb.WriteString("#### 🧠 AI 自我进化优化准则\n")
+		for _, r := range res.StyleOptimizations {
+			if t := strings.TrimSpace(r); t != "" {
+				sb.WriteString("- " + t + "\n")
+			}
+		}
+		sb.WriteString("\n")
+	}
+	if len(res.BriefingCandidates) > 0 {
+		sb.WriteString("#### 群公告 / 官方讲话要点提案\n")
+		for _, b := range res.BriefingCandidates {
+			if strings.TrimSpace(b.Title) == "" && len(b.KeyPoints) == 0 {
+				continue
+			}
+			sb.WriteString(fmt.Sprintf("- **%s %s**：\n", strings.TrimSpace(b.Date), strings.TrimSpace(b.Title)))
+			for _, kp := range b.KeyPoints {
+				if t := strings.TrimSpace(kp); t != "" {
+					sb.WriteString("  - " + t + "\n")
+				}
+			}
+		}
+		sb.WriteString("\n")
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 func parseLearningDigestOutput(raw string) LearningDigestResult {
@@ -2190,33 +2383,140 @@ func parseLearningDigestOutput(raw string) LearningDigestResult {
 	}
 
 	var dto struct {
-		Heading  string `json:"heading"`
-		Summary  string `json:"summary"`
-		Markdown string `json:"markdown"`
+		Heading            string                     `json:"heading"`
+		Summary            string                     `json:"summary"`
+		Markdown           string                     `json:"markdown"`
+		ConflictWarnings   []string                   `json:"conflict_warnings"`
+		ProfileUpdates     []LearnedProfileUpdate     `json:"profile_updates"`
+		KnowledgeQAs       []LearnedQAItem            `json:"knowledge_qa"`
+		PlaybookExamples   []LearnedPlaybookExample   `json:"playbook_examples"`
+		StyleOptimizations []string                   `json:"style_optimizations"`
+		BriefingCandidates []LearnedBriefingCandidate `json:"briefing_candidates"`
 	}
 	defaultHeading := "人工回复学习归档（" + time.Now().Format("2006-01-02 15:04") + "）"
-	if json.Unmarshal([]byte(jsonText), &dto) == nil && strings.TrimSpace(dto.Markdown) != "" {
+	if json.Unmarshal([]byte(jsonText), &dto) == nil {
 		hd := strings.TrimSpace(dto.Heading)
 		if hd == "" {
 			hd = defaultHeading
 		}
 		sum := strings.TrimSpace(dto.Summary)
 		if sum == "" {
-			sum = "已从最新人工回复中提炼出客户进展与实战话术范例"
+			sum = "已从最新实战与静默对话中提炼出客户进展、话术与自我优化要点"
 		}
-		return LearningDigestResult{
-			Heading:  hd,
-			Summary:  sum,
-			Markdown: strings.TrimSpace(dto.Markdown),
+		cleanWarnings := make([]string, 0, len(dto.ConflictWarnings))
+		for _, w := range dto.ConflictWarnings {
+			if t := strings.TrimSpace(w); t != "" {
+				cleanWarnings = append(cleanWarnings, t)
+			}
+		}
+		cleanStyles := make([]string, 0, len(dto.StyleOptimizations))
+		for _, r := range dto.StyleOptimizations {
+			if t := strings.TrimSpace(r); t != "" {
+				cleanStyles = append(cleanStyles, t)
+			}
+		}
+		res := LearningDigestResult{
+			Heading:            hd,
+			Summary:            sum,
+			ConflictWarnings:   cleanWarnings,
+			ProfileUpdates:     dto.ProfileUpdates,
+			KnowledgeQAs:       dto.KnowledgeQAs,
+			PlaybookExamples:   dto.PlaybookExamples,
+			StyleOptimizations: cleanStyles,
+			BriefingCandidates: dto.BriefingCandidates,
+		}
+		// Deterministic Go Markdown rendering guarantees zero-cross-contamination #### 客户进展 · <name> headings!
+		structuredMD := renderStructuredLearningMarkdown(res)
+		if structuredMD != "" {
+			res.Markdown = structuredMD
+		} else if strings.TrimSpace(dto.Markdown) != "" {
+			res.Markdown = strings.TrimSpace(dto.Markdown)
+		}
+		if strings.TrimSpace(res.Markdown) != "" {
+			return res
 		}
 	}
 	// Plain Markdown fallback
 	cleaned := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "```markdown", ""), "```", ""))
 	return LearningDigestResult{
 		Heading:  defaultHeading,
-		Summary:  "已从最新人工回复中提炼出可审核的学习增量",
+		Summary:  "已从最新实战对话中提炼出可审核的学习增量",
 		Markdown: cleaned,
 	}
+}
+
+// CompactLearnedMemoryWithAI deduplicates and condenses accumulated memory_learned.md while preserving
+// hard numbers, latest per-customer progress (under #### 客户进展 · <name>), and Top 12 AI self-optimization rules.
+func CompactLearnedMemoryWithAI(ctx context.Context, cfg Config, learnedText, hardRedlines string) (CompactionPreviewResult, error) {
+	src := strings.TrimSpace(learnedText)
+	if src == "" {
+		return CompactionPreviewResult{}, errors.New("当前进化记忆增量为空，无需瘦身整合")
+	}
+	origChars := len([]rune(src))
+	if strings.TrimSpace(cfg.AIReplyPrimaryKey) == "" && (!cfg.AIReplyFallbackEnabled || strings.TrimSpace(cfg.AIReplyFallbackKey) == "") {
+		return CompactionPreviewResult{}, errors.New("请先在「④ AI 大模型通道」填写 API Key 才能执行记忆整合瘦身")
+	}
+
+	var sys strings.Builder
+	sys.WriteString("你是专业知识库整理专家。请将下方长期累积的【AutoChat 进化记忆增量】进行无损去重与瘦身整合：\n")
+	sys.WriteString("1. 同一位客户的多条历史进展合并为一条最新状态，标题必须严格保持 `#### 客户进展 · <客户名>`（确保单客隔离零串台）；\n")
+	sys.WriteString("2. 重复或意思相近的 Q&A 与话术范例去重归并，保留最精炼地道的一版，严禁丢失任何具体数字、金额、比例、时间点或网址；\n")
+	sys.WriteString("3. 所有 AI 自我优化准则提炼精选为 Top 12 条，统一放在 `#### 🧠 AI 自我进化优化准则` 下；\n")
+	sys.WriteString("4. 若发现与【硬性业务红线】明显冲突的过时旧条目，直接剔除；\n")
+	sys.WriteString("5. 严格输出 JSON：`{\"summary\":\"一句话说明合并精简了哪些重复项\",\"markdown\":\"整合后的完整干净 Markdown 正文\"}`")
+
+	var usr strings.Builder
+	if strings.TrimSpace(hardRedlines) != "" {
+		usr.WriteString("【硬性业务红线】：\n" + strings.TrimSpace(hardRedlines) + "\n\n")
+	}
+	usr.WriteString("【待瘦身整合的原始进化记忆（共 " + strconv.Itoa(origChars) + " 字）】：\n")
+	usr.WriteString(truncateRunes(src, 18000))
+
+	primary := LLMChannelConfig{
+		Name:        "primary",
+		Proto:       cfg.AIReplyPrimaryProto,
+		BaseURL:     cfg.AIReplyPrimaryURL,
+		Model:       cfg.AIReplyPrimaryModel,
+		APIKey:      cfg.AIReplyPrimaryKey,
+		Temperature: 0.20,
+	}
+	fallback := LLMChannelConfig{
+		Name:        "fallback",
+		Proto:       cfg.AIReplyFallbackProto,
+		BaseURL:     cfg.AIReplyFallbackURL,
+		Model:       cfg.AIReplyFallbackModel,
+		APIKey:      cfg.AIReplyFallbackKey,
+		Temperature: 0.20,
+	}
+	t0 := time.Now()
+	usedCh := "primary"
+	raw, usedModel, _, err := invokeLLMChannel(ctx, primary, sys.String(), usr.String(), true)
+	if err != nil {
+		if cfg.AIReplyFallbackEnabled && strings.TrimSpace(fallback.APIKey) != "" {
+			t0 = time.Now()
+			usedCh = "fallback"
+			raw, usedModel, _, err = invokeLLMChannel(ctx, fallback, sys.String(), usr.String(), true)
+		}
+		if err != nil {
+			return CompactionPreviewResult{}, fmt.Errorf("记忆瘦身整合调用失败: %w", err)
+		}
+	}
+	parsed := parseLearningDigestOutput(raw)
+	compMD := strings.TrimSpace(parsed.Markdown)
+	if compMD == "" {
+		return CompactionPreviewResult{}, errors.New("模型返回的瘦身结果为空，未修改原文件")
+	}
+	compChars := len([]rune(compMD))
+	return CompactionPreviewResult{
+		OriginalChars:  origChars,
+		CompactedChars: compChars,
+		SavedChars:     origChars - compChars,
+		Summary:        parsed.Summary,
+		Markdown:       compMD,
+		UsedChannel:    usedCh,
+		UsedModel:      usedModel,
+		LatencyMs:      time.Since(t0).Milliseconds(),
+	}, nil
 }
 
 var (

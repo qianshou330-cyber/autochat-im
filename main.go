@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -1570,9 +1571,13 @@ func main() {
 		broadcastConfigSync(mergedCfg, "")
 		bot.broadcast("avatars_update", avPool)
 		bot.broadcast("dining_update", dnPool)
-		if stats.MemorySynced {
+		if stats.MemorySynced || stats.LearnedSynced {
 			_, memMeta := LoadMemoryArchive(appDir)
 			bot.broadcast("ai_memory_update", memMeta)
+		}
+		if stats.PlaybookScenesSynced > 0 && bot.AutoReply != nil && bot.AutoReply.Playbook != nil {
+			bot.AutoReply.Playbook.loadPersisted()
+			bot.broadcast("ai_playbook", bot.AutoReply.Playbook.Snapshot(mergedCfg))
 		}
 
 		writeJSON(w, map[string]any{
@@ -1584,9 +1589,48 @@ func main() {
 		})
 	})
 
-	// ---- Standalone Manual-Start AI Red-Dot Customer Service Auto-Reply APIs (v1.5.0) ----
+	// ---- Standalone Manual-Start AI Red-Dot Customer Service Auto-Reply APIs (v1.5.0 / v2.0.0) ----
 	mux.HandleFunc("/api/ai/state", func(w http.ResponseWriter, r *http.Request) {
 		lifecycle.MarkHTTPActivity(time.Now().UnixMilli())
+		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/silent-learn/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		clientID := strings.TrimSpace(r.Header.Get("X-Client-ID"))
+		cfgMu.Lock()
+		c := cfg
+		if r.Body != nil {
+			bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			if len(strings.TrimSpace(string(bodyBytes))) > 0 {
+				var next Config
+				next = c
+				if err := json.Unmarshal(bodyBytes, &next); err == nil {
+					next.Normalize()
+					_ = SaveConfig(cfgPath, next)
+					cfg = next
+					c = next
+					broadcastConfigSync(next, clientID)
+				}
+			}
+		}
+		cfgMu.Unlock()
+		if err := bot.AutoReply.StartSilentLearning(c); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "ai_reply": bot.AutoReply.Snapshot()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/silent-learn/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		bot.AutoReply.Stop()
 		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
 	})
 
@@ -2292,6 +2336,7 @@ func main() {
 		var req struct {
 			DraftID    string `json:"draft_id"`
 			EditedText string `json:"edited_text"`
+			OptionID   string `json:"option_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
@@ -2300,7 +2345,7 @@ func main() {
 		cfgMu.RLock()
 		c := cfg
 		cfgMu.RUnlock()
-		item, err := bot.AutoReply.ConfirmSendDraft(r.Context(), c, req.DraftID, req.EditedText)
+		item, err := bot.AutoReply.ConfirmSendDraftWithOption(r.Context(), c, req.DraftID, req.EditedText, req.OptionID)
 		if err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "draft": item, "ai_reply": bot.AutoReply.Snapshot()})
 			return
@@ -2360,7 +2405,7 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
 	})
 
-	// ---- Hourly Manual-Reply Learning & Independent Remote Memory Sync Daemon (v1.5.0 / v1.8.0) ----
+	// ---- Hourly Manual-Reply Learning, Independent Memory Sync Daemon & Private Vault Auto-Uploader (v1.5.0 / v1.8.0 / v2.0.0) ----
 	memSyncCtx, memSyncCancel := context.WithCancel(context.Background())
 	go func() {
 		<-quitCh
@@ -2374,6 +2419,9 @@ func main() {
 	}
 	bot.AutoReply.Learning.StartScheduler(quitCh, getCfgSnapshot)
 	bot.AutoReply.StartMemorySyncDaemon(memSyncCtx, getCfgSnapshot)
+	if bot.AutoReply.Vault != nil {
+		bot.AutoReply.Vault.StartAutoUploader(quitCh, getCfgSnapshot, bot.AutoReply.Playbook)
+	}
 
 	mux.HandleFunc("/api/ai/learning/digest-now", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -2413,6 +2461,130 @@ func main() {
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true, "proposal": prop, "meta": meta, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/learning/approve-all", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		approved, skipped, err := bot.AutoReply.Learning.ApproveAllPending(r.Context(), c)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "approved": approved, "skipped_conflicted": skipped, "ai_reply": bot.AutoReply.Snapshot()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "approved": approved, "skipped_conflicted": skipped, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/learning/revert", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ProposalID string `json:"proposal_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		prop, meta, err := bot.AutoReply.Learning.RevertProposal(r.Context(), c, req.ProposalID)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "ai_reply": bot.AutoReply.Snapshot()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "proposal": prop, "meta": meta, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/learning/compact-preview", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		prev, err := bot.AutoReply.Learning.PreviewCompaction(r.Context(), c)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "preview": prev})
+	})
+
+	mux.HandleFunc("/api/ai/learning/compact-apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Markdown string `json:"markdown"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxMemorySyncBytes)).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		meta, err := bot.AutoReply.Learning.ApplyCompaction(r.Context(), c, req.Markdown)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "meta": meta, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/learning/scan-silent", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Days int `json:"days"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		cands, err := bot.AutoReply.ScanSilentReadCandidates(r.Context(), c, req.Days)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "candidates": cands})
+	})
+
+	mux.HandleFunc("/api/ai/learning/harvest-silent", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ChatIDs       []string `json:"chat_ids"`
+			TriggerDigest bool     `json:"trigger_digest"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		cnt, snap, err := bot.AutoReply.HarvestSilentReadChats(r.Context(), c, req.ChatIDs, req.TriggerDigest)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "ai_reply": snap})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "harvested": cnt, "ai_reply": snap})
 	})
 
 	mux.HandleFunc("/api/ai/learning/retry-upload", func(w http.ResponseWriter, r *http.Request) {
@@ -2464,6 +2636,282 @@ func main() {
 		}
 		bot.AutoReply.Learning.ClearFinishedProposals()
 		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	// ---- v2.0.0 Learned Memory Bidirectional Sync, Full Export & Apps Script Test ----
+	mux.HandleFunc("/api/ai/memory/learned", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			content := LoadLearnedMemory(appDir)
+			writeJSON(w, map[string]any{"ok": true, "content": content, "chars": len([]rune(content))})
+		case http.MethodPost:
+			var req struct {
+				Content string `json:"content"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, maxMemorySyncBytes+64*1024)).Decode(&req); err != nil {
+				writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			meta, err := SaveLearnedMemoryRaw(appDir, req.Content)
+			if err != nil {
+				writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			bot.broadcast("ai_memory_update", meta)
+			writeJSON(w, map[string]any{"ok": true, "meta": meta, "chars": len([]rune(strings.TrimSpace(req.Content)))})
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	mux.HandleFunc("/api/ai/memory/export-merged", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		md := ExportFullMergedMemoryMarkdown(appDir, c)
+		fname := fmt.Sprintf("autochat_memory_merged_%s.md", time.Now().Format("20060102"))
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+		_, _ = io.WriteString(w, md)
+	})
+
+	mux.HandleFunc("/api/ai/memory/test-upload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			UploadURL string `json:"upload_url"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		u := strings.TrimSpace(req.UploadURL)
+		if u == "" {
+			u = EffectiveMemoryUploadURL(c)
+		}
+		if u == "" {
+			writeJSON(w, map[string]any{"ok": false, "error": "请先填写 Google Apps Script 双向回写地址"})
+			return
+		}
+		if err := UploadApprovedMemoryToRemote(r.Context(), u, "连通性测试（可忽略）", "- AutoChat v2.0.0 双向回写连通测试成功 ("+time.Now().Format("2006-01-02 15:04:05")+")"); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "message": "Google 文档双向回写连通测试成功！"})
+	})
+
+	// ---- v2.0.0 Private GitHub Knowledge Vault & Probabilistic Playbook Bank APIs ----
+	mux.HandleFunc("/api/ai/vault/status", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		writeJSON(w, map[string]any{
+			"ok":       true,
+			"vault":    bot.AutoReply.Vault.Snapshot(c),
+			"playbook": bot.AutoReply.Playbook.Snapshot(c),
+		})
+	})
+
+	mux.HandleFunc("/api/ai/vault/test", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Repo   string `json:"repo"`
+			Branch string `json:"branch"`
+			Token  string `json:"token"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		if strings.TrimSpace(req.Repo) != "" {
+			c.AIReplyVaultRepo = req.Repo
+		}
+		if strings.TrimSpace(req.Branch) != "" {
+			c.AIReplyVaultBranch = req.Branch
+		}
+		if strings.TrimSpace(req.Token) != "" {
+			c.AIReplyVaultToken = req.Token
+		}
+		c.Normalize()
+		okPriv, fullName, err := bot.AutoReply.Vault.VerifyPrivateRepo(r.Context(), c, true)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "private": okPriv, "error": err.Error(), "vault": bot.AutoReply.Vault.Snapshot(c)})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "private": okPriv, "repo": fullName, "vault": bot.AutoReply.Vault.Snapshot(c)})
+	})
+
+	mux.HandleFunc("/api/ai/vault/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		pushed, pulled, err := bot.AutoReply.Vault.SyncAllWithGitHub(r.Context(), c, bot.AutoReply.Playbook)
+		snap := bot.AutoReply.Snapshot()
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "pushed": pushed, "pulled": pulled, "ai_reply": snap})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "pushed": pushed, "pulled": pulled, "ai_reply": snap})
+	})
+
+	mux.HandleFunc("/api/ai/vault/search", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		q := strings.TrimSpace(req.Query)
+		sc, score, kws := bot.AutoReply.Playbook.MatchScene(q)
+		rawHits := bot.AutoReply.Vault.SearchRawChatQA(q, 4)
+		memText, _ := LoadCombinedMemoryArchiveAll(appDir, c.AIReplyQuickQAs, c.AIReplyDailyBriefings)
+		docChunks := RetrieveRelevantMemoryChunks(memText, "", []ChatMessageContext{{Role: "customer", Text: q}}, 4)
+		docLabels := RetrievedChunkLabels(docChunks)
+
+		tier := "no_answer_human"
+		canAuto := false
+		audit := "仓库与文档库均未命中，将进入第3阶标黄留空请人工回复"
+		if sc != nil {
+			minS := effectiveSceneMinSamples(*sc, c)
+			if sc.TotalSelections >= minS && score >= c.AIReplyProbAutoMinScore && sc.AutoEnabled && hasEligibleGraduatedOption(*sc, c) {
+				tier = "vault_graduated"
+				canAuto = true
+				audit = fmt.Sprintf("第1阶命中已毕业场景「%s」（%d/%d 次 · 匹配 %.0f%%），将按人工概率自动发送", sc.Title, sc.TotalSelections, minS, score*100)
+			} else {
+				tier = "vault_review"
+				audit = fmt.Sprintf("第1阶命中未毕业场景「%s」（%d/%d 次 · 匹配 %.0f%%），将出多选项给人工点选", sc.Title, sc.TotalSelections, minS, score*100)
+			}
+		} else if len(rawHits) > 0 {
+			tier = "vault_review"
+			audit = fmt.Sprintf("第1阶命中 %d 条历史实聊记录，将出选项给人工审核", len(rawHits))
+		} else if len(docLabels) > 0 {
+			tier = "doc_grounded"
+			audit = fmt.Sprintf("第1阶仓库未命中 → 第2阶命中文档库（%s），将出参考草稿给人工核对（绝不自动发）", strings.Join(docLabels, " / "))
+		}
+		writeJSON(w, map[string]any{
+			"ok":               true,
+			"tier":             tier,
+			"can_auto":         canAuto,
+			"audit":            audit,
+			"scene":            sc,
+			"scene_score":      score,
+			"matched_keywords": kws,
+			"raw_hits":         rawHits,
+			"doc_labels":       docLabels,
+		})
+	})
+
+	mux.HandleFunc("/api/ai/playbook/scenes", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		writeJSON(w, map[string]any{"ok": true, "playbook": bot.AutoReply.Playbook.Snapshot(c)})
+	})
+
+	mux.HandleFunc("/api/ai/playbook/scenes/toggle-auto", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			SceneID     string `json:"scene_id"`
+			AutoEnabled bool   `json:"auto_enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		sc, err := bot.AutoReply.Playbook.ToggleSceneAuto(req.SceneID, req.AutoEnabled)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		bot.AutoReply.broadcastUpdate()
+		writeJSON(w, map[string]any{"ok": true, "scene": sc, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/playbook/scenes/toggle-option", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			SceneID  string `json:"scene_id"`
+			OptionID string `json:"option_id"`
+			Disabled bool   `json:"disabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		sc, err := bot.AutoReply.Playbook.ToggleOptionDisabled(req.SceneID, req.OptionID, req.Disabled)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		bot.AutoReply.broadcastUpdate()
+		writeJSON(w, map[string]any{"ok": true, "scene": sc, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/playbook/scenes/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			SceneID string `json:"scene_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if err := bot.AutoReply.Playbook.DeleteScene(req.SceneID); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		bot.AutoReply.broadcastUpdate()
+		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/ai/playbook/scenes/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024))
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			bot.AutoReply.Playbook.MergeFromRemoteJSON(raw)
+		}
+		mergedRaw, _ := bot.AutoReply.Playbook.MarshalJSON()
+		var bank PlaybookBank
+		_ = json.Unmarshal(mergedRaw, &bank)
+		bot.AutoReply.broadcastUpdate()
+		writeJSON(w, map[string]any{"ok": true, "bank": bank})
 	})
 
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {

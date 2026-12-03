@@ -2784,17 +2784,24 @@
               </div>
             </div>
             <div class="m-node-body">
-              <div class="ai-hero-bar">
-                <button type="button" id="btnToggleAIWatcher" class="btn btn-ai-toggle" onclick="toggleAIWatcher()">
+              <div class="ai-hero-bar" style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" id="btnToggleAIWatcher" class="btn btn-ai-toggle" style="flex:1;min-width:140px;" onclick="toggleAIWatcher()">
                   ▶ 启动 AI 红点监听
                 </button>
+                <button type="button" id="btnToggleSilentLearn" class="btn btn-soft-primary" style="flex:1;min-width:155px;font-weight:800;border:1.5px solid rgba(14,116,144,0.38);" onclick="toggleAISilentLearning()" title="学习期间物理锁死 0 自动回复、绝不碰未读红点，只安静记录完整聊天、默认全自动上传私有仓库并统计人工回复概率">
+                  📚 启动静默学习(绝对禁发)
+                </button>
+              </div>
+              <div id="aiSilentLockBanner" class="hidden" style="padding:7px 9px;border-radius:9px;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.35);color:#065f46;font-size:11.5px;font-weight:700;line-height:1.45;">
+                🔒 静默扫描学习模式已开启（已物理锁死绝对禁发）：绝不擅自回复消息、不碰未读红点，持续静默采集已读私聊与免打扰群 → 全自动上传私有仓库 → 统计人工真实回复频次与概率。
               </div>
               <div class="ai-sub-actions">
                 <button type="button" id="btnAIScanNow" class="btn btn-outline btn-xs" onclick="scanAIReplyNow()" title="立刻扫描一次左侧未读红点列表">立即扫描红点</button>
-                <button type="button" id="btnAITestActive" class="btn btn-soft-primary btn-xs" onclick="testActiveChatAIDraft()" title="读取当前左屏打开的会话近 20 条记录并试生成一条草稿（绝不自动发送）">试跑当前会话(不发)</button>
+                <button type="button" id="btnAITestActive" class="btn btn-soft-primary btn-xs" onclick="testActiveChatAIDraft()" title="读取当前左屏打开的会话近 20 条记录并试跑三阶查库（绝不自动发送）">试跑当前会话(不发)</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="scanSilentReadCandidatesUI(true)" title="列出最近 7 天已读私聊与免打扰群，勾选一键补采上传并学习">🔍 扫描最近7天补学</button>
               </div>
               <div class="ai-status-line">
-                <span id="aiWatcherStateText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">未启动（需人工点击启动监听）</span>
+                <span id="aiWatcherStateText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">未启动（需人工点击启动监听或静默学习）</span>
                 <span id="aiWatcherStats" style="flex-shrink:0;">待审 <b>0</b> · 已发 <b>0</b></span>
               </div>
               <div id="aiVerifyAlert" class="ai-verify-alert hidden">
@@ -2828,14 +2835,18 @@
                 </div>
               </div>
 
-              <div class="mode-tabs">
-                <button type="button" id="aiModeDraft" class="mode-tab active" onclick="setAIReplyMode('draft')">
-                  <strong>① 草稿审核模式</strong>
-                  <span>推荐 · 人工确认后再发</span>
+              <div class="mode-tabs" style="grid-template-columns:repeat(3,1fr);">
+                <button type="button" id="aiModeGraduated" class="mode-tab active" onclick="setAIReplyMode('graduated_auto')">
+                  <strong>① 毕业准入(推荐)</strong>
+                  <span>仅满5次毕业句自发</span>
+                </button>
+                <button type="button" id="aiModeDraft" class="mode-tab" onclick="setAIReplyMode('draft')">
+                  <strong>② 全人工选发</strong>
+                  <span>全出选项人工点发</span>
                 </button>
                 <button type="button" id="aiModeAuto" class="mode-tab" onclick="setAIReplyMode('auto')">
-                  <strong>② 全自动分段回复</strong>
-                  <span>遇媒体/敏感词仍拦截</span>
+                  <strong>③ 旧版全自动</strong>
+                  <span>未毕业也AI直发</span>
                 </button>
               </div>
 
@@ -3076,12 +3087,103 @@
             </div>
           </div>
 
+          <!-- Node 🏛️: Private GitHub Knowledge Vault & Probabilistic Playbook Bank (v2.0.0) -->
+          <div id="node-ai-vault" class="m-node collapsed" data-node-id="node-ai-vault" style="--nc:var(--c-emerald);">
+            <div class="m-node-head" onclick="toggleMindNode('node-ai-vault')">
+              <div class="m-node-head-l">
+                <span class="m-step-ico" style="font-size:11px;">🏛️</span>
+                <span class="m-node-title">私有 GitHub 知识仓库 &amp; 概率话术库</span>
+              </div>
+              <div class="m-node-head-r">
+                <span id="sumAIVault" class="mini-badge">0 场景 · 0 已毕业</span>
+                <span class="m-chev">▾</span>
+              </div>
+            </div>
+            <div class="m-node-body">
+              <div id="aiVaultStatusBanner" class="ai-mem-banner empty">
+                未配置私有 GitHub 仓库（仍会完整保存在本机镜像 data/vault_cache/；填写私有仓库与 Token 后默认全自动后台上传完整聊天记录与人工概率库，严禁上传公开仓库）。
+              </div>
+              <div class="row-2" style="grid-template-columns:1fr 82px;align-items:end;">
+                <div>
+                  <label class="field-label">私有 GitHub 仓库（严格校验 private: true）</label>
+                  <input type="text" id="ai_reply_vault_repo" placeholder="例如：owner/private-chat-vault" />
+                </div>
+                <div>
+                  <label class="field-label">分支</label>
+                  <input type="text" id="ai_reply_vault_branch" value="main" placeholder="main" />
+                </div>
+              </div>
+              <div class="field">
+                <label class="field-label">GitHub Token（仅需该私有库 Contents 读写权限 · 本机 0600 私有保存）</label>
+                <div class="ai-account-pw-wrap">
+                  <input type="password" id="ai_reply_vault_token" autocomplete="off" placeholder="github_pat_...（导出 .zip 备份自动剥离清零）" />
+                  <button type="button" class="btn btn-outline btn-xs" style="padding:0 7px;flex-shrink:0;" onclick="toggleSecretInput('ai_reply_vault_token', this)">显示</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <label class="check-item" style="color:#065f46;font-weight:700;">
+                  <input type="checkbox" id="ai_reply_vault_auto_upload" checked />
+                  <span>扫描到的完整私聊 / 群聊记录默认全自动后台上传私有仓库（按 mid 去重）</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="ai_reply_playbook_first_enabled" checked />
+                  <span>遇问三阶瀑布流：先搜仓库关键词 → 搜不到再查记忆文档 → 无答案标黄转人工</span>
+                </label>
+                <label class="check-item" style="color:#0e7490;font-weight:700;">
+                  <input type="checkbox" id="ai_reply_prob_auto_enabled" checked />
+                  <span>仅当符合毕业条件的句子，才按人工历史选择概率自动发送</span>
+                </label>
+              </div>
+              <div class="row-3">
+                <div>
+                  <label class="field-label" title="同一场景人工累计选满多少次后解锁按概率自动发送（默认 5 次）">毕业次数门槛</label>
+                  <input type="number" id="ai_reply_prob_auto_min_samples" min="3" max="20" value="5" />
+                </div>
+                <div>
+                  <label class="field-label" title="单条句子至少被人工真实选过/写过几次才能进入自动概率池（严禁 0 次 AI 句自动发）">单句最低选中</label>
+                  <input type="number" id="ai_reply_prob_option_min_picks" min="1" max="5" value="1" />
+                </div>
+                <div>
+                  <label class="field-label" title="关键词匹配置信度门禁（0.55~0.95，默认 0.72）">匹配度门禁</label>
+                  <input type="number" id="ai_reply_prob_auto_min_score" min="0.55" max="0.95" step="0.01" value="0.72" />
+                </div>
+              </div>
+              <div class="ai-sub-actions">
+                <button type="button" id="btnAIVaultTest" class="btn btn-soft-primary btn-xs" onclick="testAIVaultConnection()">🔒 校验私有库权限</button>
+                <button type="button" id="btnAIVaultSync" class="btn btn-primary btn-xs" onclick="syncAIVaultNow()">☁️ 立即双向同步仓库</button>
+              </div>
+
+              <!-- Sub-2ms 3-Tier Lookup Simulator -->
+              <div class="ai-mem-test-box" style="margin-top:4px;border-color:rgba(16,185,129,0.28);background:rgba(16,185,129,0.04);">
+                <div class="ai-mem-test-head">
+                  <span>🔍 模拟客户提问 · 测试三阶查库（仓库 → 文档 → 人工 · 0 消耗）</span>
+                </div>
+                <div style="display:flex;gap:5px;align-items:center;">
+                  <input type="text" id="aiVaultSearchQuery" style="flex:1;font-size:12px;" placeholder="输入模拟提问，如：提现提示余额不足怎么办" onkeydown="if(event.key==='Enter'){event.preventDefault();testAIVaultSearch();}" />
+                  <button type="button" class="btn btn-soft-primary btn-xs" onclick="testAIVaultSearch()">测试检索</button>
+                </div>
+                <div id="aiVaultSearchResult" class="ai-mem-test-results hidden" style="margin-top:5px;"></div>
+              </div>
+
+              <!-- Playbook Scene Probability Dashboard -->
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
+                <span style="font-size:12px;font-weight:800;color:var(--text);">📊 关键词话术场景与人工概率仪表盘</span>
+                <span id="aiPlaybookSummaryPill" class="mini-badge">累计人工选择 0 次</span>
+              </div>
+              <div id="aiPlaybookSceneList" class="ai-draft-list" style="min-height:48px;max-height:260px;">
+                <div class="dining-gallery-empty" style="padding:10px 8px;">
+                  暂无已训练的话术场景<br />点击顶部「📚 启动静默学习(绝对禁发)」或审稿点选回复，系统将自动统计人工回复频次与经验概率，满 5 次后自动毕业。
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Node 3: Preloaded Memory & Hourly Learning Evolution (Default Folded) -->
           <div id="node-ai-memory" class="m-node collapsed" data-node-id="node-ai-memory" style="--nc:var(--c-cyan);">
             <div class="m-node-head" onclick="toggleMindNode('node-ai-memory')">
               <div class="m-node-head-l">
                 <span class="m-step-ico">③</span>
-                <span class="m-node-title">前置记忆档案与学习进化</span>
+                <span class="m-node-title">前置记忆档案与自我进化学习</span>
               </div>
               <div class="m-node-head-r">
                 <span id="sumAIMemory" class="mini-badge">未导入</span>
@@ -3110,11 +3212,12 @@
                 <button type="button" id="btnAISyncMem" class="btn btn-primary btn-xs" onclick="syncMemoryFromURLNow()">立即同步档案</button>
                 <button type="button" class="btn btn-soft-primary btn-xs" onclick="document.getElementById('aiMemoryFileInput').click()">导入 .md/.txt</button>
                 <button type="button" id="btnAIToggleMemEdit" class="btn btn-outline btn-xs" onclick="toggleMemoryEditor()">查看/编辑全文</button>
+                <button type="button" class="btn btn-outline btn-xs" onclick="exportFullMergedMemoryDoc()" title="下载包含主档案、已同意进化记忆、快捷 Q&A、每日讲话的完整 .md 文档">📥 导出合并文档</button>
                 <button type="button" class="btn btn-outline btn-xs" onclick="exportContactNotesMarkdown()" title="复制每位已沟通客户的最近摘要，方便一键粘贴回填到 Google 文档">复制单客摘要</button>
                 <input id="aiMemoryFileInput" type="file" accept=".md,.txt,.markdown,text/plain,text/markdown" class="hidden" onchange="importMemoryLocalFile(this.files)" />
               </div>
               <div id="aiMemoryEditorWrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
-                <textarea id="aiMemoryEditorText" rows="8" style="min-height:130px;" placeholder="在此查看或粘贴前置记忆与话术标准全文（仅写入私有目录 memory_archive.md，绝不上传 GitHub）"></textarea>
+                <textarea id="aiMemoryEditorText" rows="8" style="min-height:130px;" placeholder="在此查看或粘贴前置记忆与话术标准全文（仅写入私有目录 memory_archive.md，绝不上传公开库）"></textarea>
                 <div class="ai-sub-actions" style="justify-content:flex-end;">
                   <button type="button" class="btn btn-outline btn-xs" onclick="toggleMemoryEditor(false)">收起</button>
                   <button type="button" id="btnAISaveMem" class="btn btn-primary btn-xs" onclick="saveLocalMemoryEditor()">保存到私有目录</button>
@@ -3138,7 +3241,7 @@
                 </div>
                 <textarea id="aiBriefingRawText" rows="4" style="width:100%;min-height:76px;font-size:12px;margin-bottom:5px;" placeholder="直接整段粘贴群聊讲话内容（支持带 昨天 19:00 / 12-01 18:58 时间戳与发言人昵称，会自动清洗去重并拆成原子知识点）"></textarea>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span style="font-size:11px;color:#64748b;">仅存本机/云端私有配置 · 绝不上传 GitHub</span>
+                  <span style="font-size:11px;color:#64748b;">仅存本机/云端私有配置 · 绝不上传公开库</span>
                   <button type="button" id="btnAIIngestBriefing" class="btn btn-primary btn-xs" onclick="ingestAIDailyBriefing()">✨ 一键拆点并永久记住</button>
                 </div>
                 <div id="aiBriefingsList" style="display:flex;flex-direction:column;gap:6px;margin-top:7px;"></div>
@@ -3172,15 +3275,46 @@
                 <div id="aiVisionTestResult" class="ai-mem-test-results hidden" style="margin-top:5px;"></div>
               </div>
 
-              <!-- Hourly Manual-Reply Learning & Human-Approval Upload Section -->
+              <!-- Zero-Red-Dot Silent Observer + Self-Evolution Learning Section (v2.0.0) -->
               <div class="ai-llm-section" style="margin-top:2px;">
                 <div class="ai-llm-head">
                   <label class="check-item" style="margin:0;font-weight:800;color:var(--text);">
                     <input type="checkbox" id="ai_reply_learn_enabled" checked />
-                    <span>学习人工回复并定期整理（需人工同意才上传档案）</span>
+                    <span>🧬 无红点静默采集 &amp; AI 自我进化学习（人工确认入库）</span>
                   </label>
                 </div>
-                <div class="row-2" style="grid-template-columns:1fr 92px;align-items:end;">
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                  <label class="check-item" style="color:#0e7490;font-weight:700;">
+                    <input type="checkbox" id="ai_reply_silent_learn_enabled" checked />
+                    <span>静默采集已读无红点私聊（左屏 20s 内有操作自动让路，绝不碰未读红点）</span>
+                  </label>
+                  <div class="row-2" style="grid-template-columns:1fr 86px;align-items:end;">
+                    <div>
+                      <label class="field-label">额外静默学习私聊关键词（可选 · 只学不回）</label>
+                      <input type="text" id="ai_reply_silent_learn_keywords" placeholder="留空自动复用监控关键词" />
+                    </div>
+                    <div>
+                      <label class="field-label">巡检(分)</label>
+                      <input type="number" id="ai_reply_silent_learn_interval_min" min="2" max="60" value="5" />
+                    </div>
+                  </div>
+                  <label class="check-item" style="color:#6d28d9;font-weight:700;">
+                    <input type="checkbox" id="ai_reply_silent_group_enabled" checked />
+                    <span>静默采集免打扰 / 已读群聊与官方通知群（归档全群记录 + 提炼群讲话）</span>
+                  </label>
+                  <div class="row-2" style="grid-template-columns:1fr 86px;align-items:end;">
+                    <div>
+                      <label class="field-label">静默学习群名称关键词（逗号分隔 · 留空仅手动补采）</label>
+                      <input type="text" id="ai_reply_silent_group_keywords" placeholder="例如：官方群, 通知群, 学习群" />
+                    </div>
+                    <div>
+                      <label class="field-label">防刷冷却(分)</label>
+                      <input type="number" id="ai_reply_silent_group_cooldown_min" min="5" max="240" value="20" />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="row-2" style="grid-template-columns:1fr 92px;align-items:end;margin-top:4px;">
                   <div id="aiLearningStatusLine" class="ai-status-line" style="height:31px;">
                     <span>待整理样本 <b>0</b> 条 · 待审 <b>0</b> 份</span>
                   </div>
@@ -3189,14 +3323,43 @@
                     <input type="number" id="ai_reply_learn_interval_min" min="15" max="1440" value="60" title="默认 60 分钟（每小时自动整理 1 次）" />
                   </div>
                 </div>
-                <div class="ai-sub-actions">
-                  <button type="button" id="btnAIDigestNow" class="btn btn-soft-primary btn-xs" onclick="digestAILearningNow()">立即整理学习</button>
-                  <button type="button" class="btn btn-outline btn-xs" onclick="clearDoneAILearningProposals()">清理已处理提案</button>
+                <div class="ai-sub-actions" style="flex-wrap:wrap;">
+                  <button type="button" id="btnAIScanSilent" class="btn btn-soft-primary btn-xs" onclick="scanSilentReadCandidatesUI(false)">🔍 扫描最近7天补学</button>
+                  <button type="button" id="btnAIDigestNow" class="btn btn-primary btn-xs" onclick="digestAILearningNow()">🧠 立即整理进化提案</button>
+                  <button type="button" id="btnAIApproveAll" class="btn btn-outline btn-xs" onclick="approveAllSafeAILearningProposals()" title="一键同意所有无红线冲突警示的待审提案（有冲突的保留待核对）">✅ 一键同意无冲突</button>
+                  <button type="button" id="btnAICompactPreview" class="btn btn-outline btn-xs" onclick="previewAILearnedCompaction()">✨ 记忆瘦身整合</button>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="clearDoneAILearningProposals()">清理已处理</button>
                   <span id="aiLearningNextHint" class="hint" style="margin:0;margin-left:auto;">每 60 分钟自动整理</span>
                 </div>
-                <div id="aiLearningProposals" class="ai-draft-list" style="min-height:48px;max-height:260px;">
+
+                <!-- 7-Day Silent History Catch-up Drawer -->
+                <div id="aiSilentScanDrawer" class="hidden" style="margin-top:6px;padding:8px;border-radius:10px;background:rgba(14,116,144,0.05);border:1px solid rgba(14,116,144,0.24);">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+                    <span id="aiSilentScanTitle" style="font-size:12px;font-weight:800;color:#0e7490;">最近 7 天已读私聊 &amp; 免打扰群补学清单</span>
+                    <div style="display:flex;gap:5px;">
+                      <button type="button" class="btn btn-outline btn-xs" onclick="toggleAllSilentCandidates()">全选未学</button>
+                      <button type="button" id="btnAIHarvestSilent" class="btn btn-primary btn-xs" onclick="harvestSelectedSilentChats(false)">📥 采集并自动上传仓库</button>
+                      <button type="button" class="btn btn-outline btn-xs" onclick="document.getElementById('aiSilentScanDrawer').classList.add('hidden')">收起</button>
+                    </div>
+                  </div>
+                  <div id="aiSilentCandidateList" style="display:flex;flex-direction:column;gap:4px;max-height:180px;overflow-y:auto;"></div>
+                </div>
+
+                <!-- Learned Memory Compaction Preview Drawer -->
+                <div id="aiCompactPreviewBox" class="hidden" style="margin-top:6px;padding:8px;border-radius:10px;background:rgba(124,58,237,0.05);border:1px solid rgba(124,58,237,0.25);">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
+                    <span id="aiCompactMeta" style="font-size:12px;font-weight:800;color:#6d28d9;">进化记忆瘦身整合预览</span>
+                    <div style="display:flex;gap:5px;">
+                      <button type="button" class="btn btn-outline btn-xs" onclick="document.getElementById('aiCompactPreviewBox').classList.add('hidden')">取消</button>
+                      <button type="button" id="btnAICompactApply" class="btn btn-primary btn-xs" onclick="applyAILearnedCompaction()">✅ 确认替换（保留 .bak）</button>
+                    </div>
+                  </div>
+                  <textarea id="aiCompactPreviewText" rows="6" style="width:100%;min-height:100px;font-size:12px;"></textarea>
+                </div>
+
+                <div id="aiLearningProposals" class="ai-draft-list" style="min-height:48px;max-height:280px;">
                   <div class="dining-gallery-empty" style="padding:10px 8px;">
-                    暂无待审核的学习提案<br />当你在右侧修改草稿、手写标黄卡片或在左屏直接回复关键词客户后，系统将自动收录并每小时提炼一份待审增量，经你点「同意」后才写入上传档案。
+                    暂无待审核的进化学习提案<br />开启「📚 静默学习」或日常审稿/左屏回复后，系统自动收录并提炼客户进展、新 Q&amp;A、话术与自我优化准则，经你点「同意」后四轨同步入库。
                   </div>
                 </div>
               </div>
@@ -3204,7 +3367,8 @@
               <details class="source-cfg" style="margin-top:2px;">
                 <summary>私有 Google 文档双向自动读写指南（24 行 Apps Script，免公开文档）</summary>
                 <div class="hint" style="margin:5px 0 4px;">在 Google 文档顶部点 <b>扩展程序 → Apps Script</b> 粘贴下方代码并部署为 Web 应用（执行身份选“我”，访问权限选“任何人”），将 <code>Web应用URL?token=你的口令</code> 填到上方同步框，即可同时支持<b>定时拉取 + 人工同意后自动追加回写</b>：</div>
-                <div style="display:flex;justify-content:flex-end;margin-bottom:4px;">
+                <div style="display:flex;justify-content:flex-end;gap:6px;margin-bottom:4px;">
+                  <button type="button" class="btn btn-soft-primary btn-xs" onclick="testGoogleDocsWriteback()">测试回写连通性</button>
                   <button type="button" class="btn btn-outline btn-xs" onclick="copyBidirectionalAppsScript()">一键复制脚本</button>
                 </div>
                 <pre id="aiAppsScriptCode" class="ai-code-snippet">function doGet(e) {
@@ -3691,14 +3855,19 @@ function doPost(e) {
     let currentAvatarList = [];
     let lightboxIdx = -1;
 
-    // Standalone AI Red-Dot Customer Service & Proactive Follow-Up state (v1.6.0)
-    let currentAIReplyMode = 'draft';
+    // Standalone AI Red-Dot Customer Service, Silent Learning & Private Vault state (v2.0.0)
+    let currentAIReplyMode = 'graduated_auto';
     let aiWatcherRunning = false;
-    let aiStatusSnapshot = { running: false, mode: 'draft', state_text: '未启动（需人工点击启动监听）', pending_review: 0, needs_human_count: 0, sent_count: 0 };
+    let aiSilentLearnRunning = false;
+    let aiStatusSnapshot = { running: false, silent_learn_only: false, mode: 'graduated_auto', state_text: '未启动（需人工点击启动监听或静默学习）', pending_review: 0, needs_human_count: 0, sent_count: 0, silent_scanned_chats: 0 };
     let aiDraftsCache = [];
     let aiMemoryMetaCache = { has_content: false, char_count: 0 };
     let aiLearningCache = { enabled: true, interval_min: 60, pending_samples: 0, pending_approval: 0, proposals: [] };
     let aiFollowUpCache = { auto_enabled: false, active_window: '09:30-21:30', within_window: true, daily_sent_count: 0, daily_cap: 15, candidates: [], dnd_contacts: [], stopped_contacts: [] };
+    let aiVaultCache = { configured: false, auto_upload: true, repo: '', branch: 'main', verified_private: false, archived_private_chats: 0, archived_group_chats: 0, archived_messages: 0, pending_uploads: 0 };
+    let aiPlaybookCache = { total_scenes: 0, graduated_scenes: 0, total_human_picks: 0, min_samples_global: 5, scenes: [] };
+    let aiSilentCandidatesCache = [];
+    const aiSilentCandidatesSelected = new Set();
     const aiFollowUpSelected = new Set();
     let aiPresetsCache = [];
     let aiQuickQAs = [];
@@ -3710,7 +3879,7 @@ function doPost(e) {
 
     // ---- Mindmap Node-Tree Navigation, Folding & Live Runtime Pulse ----
     const MINDMAP_FOLD_STORAGE_KEY = 'autochat_folded_nodes';
-    const DEFAULT_FOLDED_NODES = ['node-script-strategy', 'node-dining-collect', 'node-ai-followup', 'node-ai-memory', 'node-ai-llm', 'node-logs-adv'];
+    const DEFAULT_FOLDED_NODES = ['node-script-strategy', 'node-dining-collect', 'node-ai-followup', 'node-ai-vault', 'node-ai-memory', 'node-ai-llm', 'node-logs-adv'];
     const MINDMAP_BRANCHES = {
       script: {
         color: 'var(--c-cyan)',
@@ -3751,6 +3920,7 @@ function doPost(e) {
           { id: 'node-ai-control', label: '① 监听' },
           { id: 'node-ai-followup', label: '🔔 回访' },
           { id: 'node-ai-queue', label: '② 草稿' },
+          { id: 'node-ai-vault', label: '🏛️ 仓库' },
           { id: 'node-ai-memory', label: '③ 档案' },
           { id: 'node-ai-llm', label: '④ 模型' }
         ]
@@ -3918,12 +4088,23 @@ function doPost(e) {
       const dTrim = !!(document.getElementById('dining_trim_bottom') && document.getElementById('dining_trim_bottom').checked);
       setBadge('sumDiningCollect', '采 ' + dCnt + ' 张 · ' + (dTrim ? '裁底6%' : '不裁剪'));
 
-      // Tab 5 (AI Red-Dot Customer Service) node summaries
-      const aiModeLabel = currentAIReplyMode === 'auto' ? '全自动' : '草稿审核';
-      setBadge('sumAIStatus', (aiWatcherRunning ? '监听中 · ' : '未启动 · ') + aiModeLabel);
+      // Tab 5 (AI Red-Dot Customer Service, Silent Learning & Private Vault) node summaries
+      const aiModeLabel = currentAIReplyMode === 'auto'
+        ? '旧版全自动'
+        : (currentAIReplyMode === 'draft' ? '全人工选发' : '毕业准入');
+      if (aiSilentLearnRunning) {
+        setBadge('sumAIStatus', '🔒 静默学习中(禁发)');
+      } else {
+        setBadge('sumAIStatus', (aiWatcherRunning ? '监听中 · ' : '未启动 · ') + aiModeLabel);
+      }
       if (typeof updateAIOnlineAccountPill === 'function') updateAIOnlineAccountPill();
       const pendingCnt = (aiStatusSnapshot.pending_review || 0) + (aiStatusSnapshot.needs_human_count || 0);
       setBadge('sumAIQueue', '待审 ' + pendingCnt + ' · 共 ' + (aiDraftsCache ? aiDraftsCache.length : 0) + ' 条');
+      const pbTotal = (aiPlaybookCache && typeof aiPlaybookCache.total_scenes === 'number') ? aiPlaybookCache.total_scenes : 0;
+      const pbGrad = (aiPlaybookCache && typeof aiPlaybookCache.graduated_scenes === 'number') ? aiPlaybookCache.graduated_scenes : 0;
+      const vPending = (aiVaultCache && typeof aiVaultCache.pending_uploads === 'number') ? aiVaultCache.pending_uploads : 0;
+      const vSuffix = vPending > 0 ? (' · 待传 ' + vPending) : ((aiVaultCache && aiVaultCache.verified_private) ? ' · 私有库✓' : '');
+      setBadge('sumAIVault', pbTotal + ' 场景 · ' + pbGrad + ' 已毕业' + vSuffix);
       const fuAutoOn = !!(document.getElementById('ai_reply_followup_auto_enabled') && document.getElementById('ai_reply_followup_auto_enabled').checked);
       const fuCap = parseInt((document.getElementById('ai_reply_followup_daily_cap') && document.getElementById('ai_reply_followup_daily_cap').value) || '15', 10) || 15;
       const fuSent = (aiFollowUpCache && typeof aiFollowUpCache.daily_sent_count === 'number') ? aiFollowUpCache.daily_sent_count : 0;
@@ -5683,6 +5864,21 @@ function doPost(e) {
         ai_reply_memory_upload_url: strVal('ai_reply_memory_upload_url'),
         ai_reply_learn_enabled: chkVal('ai_reply_learn_enabled', true),
         ai_reply_learn_interval_min: numVal('ai_reply_learn_interval_min', 60, 15, 1440),
+        ai_reply_silent_learn_enabled: chkVal('ai_reply_silent_learn_enabled', true),
+        ai_reply_silent_learn_interval_min: numVal('ai_reply_silent_learn_interval_min', 5, 2, 60),
+        ai_reply_silent_learn_keywords: strVal('ai_reply_silent_learn_keywords'),
+        ai_reply_silent_group_enabled: chkVal('ai_reply_silent_group_enabled', true),
+        ai_reply_silent_group_keywords: strVal('ai_reply_silent_group_keywords'),
+        ai_reply_silent_group_cooldown_min: numVal('ai_reply_silent_group_cooldown_min', 20, 5, 240),
+        ai_reply_vault_auto_upload: chkVal('ai_reply_vault_auto_upload', true),
+        ai_reply_vault_repo: strVal('ai_reply_vault_repo'),
+        ai_reply_vault_branch: strVal('ai_reply_vault_branch', 'main') || 'main',
+        ai_reply_vault_token: strVal('ai_reply_vault_token'),
+        ai_reply_playbook_first_enabled: chkVal('ai_reply_playbook_first_enabled', true),
+        ai_reply_prob_auto_enabled: chkVal('ai_reply_prob_auto_enabled', true),
+        ai_reply_prob_auto_min_samples: numVal('ai_reply_prob_auto_min_samples', 5, 3, 20),
+        ai_reply_prob_option_min_picks: numVal('ai_reply_prob_option_min_picks', 1, 1, 5),
+        ai_reply_prob_auto_min_score: floatVal('ai_reply_prob_auto_min_score', 0.72, 0.55, 0.95),
         ai_reply_hard_redlines: (document.getElementById('ai_reply_hard_redlines') ? document.getElementById('ai_reply_hard_redlines').value : ''),
         ai_reply_quick_qas: Array.isArray(aiQuickQAs) ? aiQuickQAs.map(x => ({
           id: String(x.id || ''),
@@ -5784,11 +5980,11 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
-        // AI Red-Dot Customer Service & Proactive Follow-Up settings (v1.6.0)
+        // AI Red-Dot Customer Service, Silent Learning & Private Vault settings (v2.0.0)
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
         setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
-        setAIReplyMode(cfg.ai_reply_mode || 'draft', true);
+        setAIReplyMode(cfg.ai_reply_mode || 'graduated_auto', true);
         setEl('ai_reply_keywords', cfg.ai_reply_keywords || '');
         setEl('ai_reply_ignore_keywords', cfg.ai_reply_ignore_keywords || '');
         setEl('ai_reply_sensitive_keywords', cfg.ai_reply_sensitive_keywords || '退本, 退款, 报警, 骗子, 反诈, 投诉, 银行卡, 冻结, 公安, 派出所, 律师');
@@ -5810,6 +6006,21 @@ function doPost(e) {
         setEl('ai_reply_memory_upload_url', cfg.ai_reply_memory_upload_url || '');
         setChk('ai_reply_learn_enabled', cfg.ai_reply_learn_enabled !== false);
         setEl('ai_reply_learn_interval_min', cfg.ai_reply_learn_interval_min ?? 60);
+        setChk('ai_reply_silent_learn_enabled', cfg.ai_reply_silent_learn_enabled !== false);
+        setEl('ai_reply_silent_learn_interval_min', cfg.ai_reply_silent_learn_interval_min ?? 5);
+        setEl('ai_reply_silent_learn_keywords', cfg.ai_reply_silent_learn_keywords || '');
+        setChk('ai_reply_silent_group_enabled', cfg.ai_reply_silent_group_enabled !== false);
+        setEl('ai_reply_silent_group_keywords', cfg.ai_reply_silent_group_keywords || '');
+        setEl('ai_reply_silent_group_cooldown_min', cfg.ai_reply_silent_group_cooldown_min ?? 20);
+        setChk('ai_reply_vault_auto_upload', cfg.ai_reply_vault_auto_upload !== false);
+        setEl('ai_reply_vault_repo', cfg.ai_reply_vault_repo || '');
+        setEl('ai_reply_vault_branch', cfg.ai_reply_vault_branch || 'main');
+        setEl('ai_reply_vault_token', cfg.ai_reply_vault_token || '');
+        setChk('ai_reply_playbook_first_enabled', cfg.ai_reply_playbook_first_enabled !== false);
+        setChk('ai_reply_prob_auto_enabled', cfg.ai_reply_prob_auto_enabled !== false);
+        setEl('ai_reply_prob_auto_min_samples', cfg.ai_reply_prob_auto_min_samples ?? 5);
+        setEl('ai_reply_prob_option_min_picks', cfg.ai_reply_prob_option_min_picks ?? 1);
+        setEl('ai_reply_prob_auto_min_score', (typeof cfg.ai_reply_prob_auto_min_score === 'number' && cfg.ai_reply_prob_auto_min_score > 0) ? cfg.ai_reply_prob_auto_min_score : 0.72);
         setEl('ai_reply_hard_redlines', cfg.ai_reply_hard_redlines || '');
         aiQuickQAs = Array.isArray(cfg.ai_reply_quick_qas) ? cfg.ai_reply_quick_qas.map(x => ({
           id: String(x.id || ''),
@@ -6059,7 +6270,8 @@ function doPost(e) {
         'start_account_index', 'avatarFolderInput', 'avatarFileInput',
         'diningFolderInput', 'diningFileInput', 'accountTxtInput', 'syncImportInput',
         'aiMemoryFileInput', 'aiMemoryEditorText', 'aiMemTestQuery', 'aiMemTestContact',
-        'aiQuickQAQuestion', 'aiQuickQAAnswer', 'aiVisionTestFile', 'aiVisionTestQuery'
+        'aiQuickQAQuestion', 'aiQuickQAAnswer', 'aiVisionTestFile', 'aiVisionTestQuery',
+        'aiVaultSearchQuery', 'aiCompactPreviewText'
       ]);
       const handler = (e) => {
         if (isApplyingConfig) return;
@@ -6962,17 +7174,23 @@ function doPost(e) {
     }
 
     function setAIReplyMode(mode, silent = false) {
-      currentAIReplyMode = mode === 'auto' ? 'auto' : 'draft';
+      if (mode === 'auto') currentAIReplyMode = 'auto';
+      else if (mode === 'draft') currentAIReplyMode = 'draft';
+      else currentAIReplyMode = 'graduated_auto';
+      const gBtn = document.getElementById('aiModeGraduated');
       const dBtn = document.getElementById('aiModeDraft');
       const aBtn = document.getElementById('aiModeAuto');
+      if (gBtn) gBtn.classList.toggle('active', currentAIReplyMode === 'graduated_auto');
       if (dBtn) dBtn.classList.toggle('active', currentAIReplyMode === 'draft');
       if (aBtn) aBtn.classList.toggle('active', currentAIReplyMode === 'auto');
       updateRightNodeSummaries();
       if (!silent && !isApplyingConfig) {
-        if (currentAIReplyMode === 'auto') {
-          showToast('已切换为「全自动分段回复」（命中图片或敏感词仍强制转人工审核）');
+        if (currentAIReplyMode === 'graduated_auto') {
+          showToast('已切换为「① 毕业准入(推荐)」：仅满毕业门槛且经人工选过的话术按概率自发，其余全部出选项/草稿给人工点发');
+        } else if (currentAIReplyMode === 'draft') {
+          showToast('已切换为「② 全人工选发」：所有命中全部出选项/草稿给人工点发并累计概率，绝不自动发送');
         } else {
-          showToast('已切换为「草稿审核模式」（生成草稿后需人工点击确认才发）');
+          showToast('已切换为「③ 旧版全自动」（命中图片、敏感词或无答案仍强制转人工审核）');
         }
         scheduleAutoSave(true);
       }
@@ -7028,18 +7246,39 @@ function doPost(e) {
       if (!st) return;
       aiStatusSnapshot = st;
       aiWatcherRunning = !!st.running;
+      aiSilentLearnRunning = !!(st.running && st.silent_learn_only);
 
       const btn = document.getElementById('btnToggleAIWatcher');
       if (btn) {
-        btn.classList.toggle('running', aiWatcherRunning);
-        btn.textContent = aiWatcherRunning ? '⏹ 停止 AI 红点监听' : '▶ 启动 AI 红点监听';
+        const normalRunning = aiWatcherRunning && !aiSilentLearnRunning;
+        btn.classList.toggle('running', normalRunning);
+        btn.textContent = normalRunning ? '⏹ 停止 AI 红点监听' : '▶ 启动 AI 红点监听';
       }
+      const sBtn = document.getElementById('btnToggleSilentLearn');
+      if (sBtn) {
+        if (aiSilentLearnRunning) {
+          sBtn.textContent = '⏹ 停止静默学习(绝对禁发)';
+          sBtn.style.background = '#059669';
+          sBtn.style.color = '#ffffff';
+          sBtn.style.borderColor = '#047857';
+        } else {
+          sBtn.textContent = '📚 启动静默学习(绝对禁发)';
+          sBtn.style.background = '';
+          sBtn.style.color = '';
+          sBtn.style.borderColor = 'rgba(14,116,144,0.38)';
+        }
+      }
+      const lockBanner = document.getElementById('aiSilentLockBanner');
+      if (lockBanner) {
+        lockBanner.classList.toggle('hidden', !aiSilentLearnRunning);
+      }
+
       const stText = document.getElementById('aiWatcherStateText');
       if (stText) {
         const prefix = st.last_scan_at ? ('[' + st.last_scan_at + '] ') : '';
-        stText.textContent = prefix + (st.state_text || (aiWatcherRunning ? '监听中' : '未启动'));
+        stText.textContent = prefix + (st.state_text || (aiSilentLearnRunning ? '静默学习中(绝对禁发)' : (aiWatcherRunning ? '监听中' : '未启动')));
         stText.title = st.last_error ? ('最近错误：' + st.last_error) : stText.textContent;
-        stText.style.color = st.last_error ? '#be123c' : '';
+        stText.style.color = st.last_error ? '#be123c' : (aiSilentLearnRunning ? '#065f46' : '');
       }
       const verifyBox = document.getElementById('aiVerifyAlert');
       if (verifyBox) {
@@ -7048,7 +7287,9 @@ function doPost(e) {
       const statsEl = document.getElementById('aiWatcherStats');
       if (statsEl) {
         const pendingTotal = (st.pending_review || 0) + (st.needs_human_count || 0);
-        statsEl.innerHTML = '待审 <b>' + pendingTotal + '</b> · 已发 <b>' + (st.sent_count || 0) + '</b>';
+        const silentCnt = st.silent_scanned_chats || 0;
+        const silentPart = silentCnt > 0 ? (' · 静默学 <b>' + silentCnt + '</b>') : '';
+        statsEl.innerHTML = '待审 <b>' + pendingTotal + '</b> · 已发 <b>' + (st.sent_count || 0) + '</b>' + silentPart;
       }
       updateAIOnlineAccountPill();
 
@@ -7153,13 +7394,19 @@ function doPost(e) {
 
       const statusMetaMap = {
         unread_pending: { text: '未读待读取(保红点)', cls: 'rose' },
-        needs_review: { text: '草稿待审', cls: 'rose' },
+        needs_review: { text: '待人工选发', cls: 'rose' },
         needs_human: { text: '需人工手写', cls: 'amber' },
         sending: { text: '分段发送中...', cls: 'violet' },
         sent: { text: '已发送', cls: 'emerald' },
         manual_replied: { text: '已人工回复·待学', cls: 'emerald' },
         dismissed: { text: '已忽略', cls: '' },
         error: { text: '发送/生成失败', cls: 'amber' }
+      };
+      const tierBadgeMap = {
+        vault_graduated: { text: '🏛️ 1阶·已毕业概率自发', cls: 'emerald' },
+        vault_review: { text: '🏛️ 1阶·仓库命中待选', cls: 'cyan' },
+        doc_grounded: { text: '📚 2阶·文档有据待核', cls: 'violet' },
+        no_answer_human: { text: '❓ 3阶·无答案请人工', cls: 'amber' }
       };
 
       const frag = document.createDocumentFragment();
@@ -7198,6 +7445,15 @@ function doPost(e) {
           sp.textContent = txt;
           tagsRow.appendChild(sp);
         };
+        if (item.lookup_tier && tierBadgeMap[item.lookup_tier]) {
+          addTag(tierBadgeMap[item.lookup_tier].text, tierBadgeMap[item.lookup_tier].cls);
+        }
+        if (item.matched_scene_title) {
+          const minS = item.scene_min_samples || 5;
+          const curS = item.scene_total_selections || 0;
+          const scoreTxt = item.matched_scene_score ? (' · ' + Math.round(item.matched_scene_score * 100) + '%') : '';
+          addTag('场景：' + item.matched_scene_title + ' (' + curS + '/' + minS + scoreTxt + ')', curS >= minS ? 'emerald' : 'cyan');
+        }
         if (item.is_followup) {
           const sd = typeof item.followup_silent_days === 'number' && item.followup_silent_days > 0
             ? (' · 静默 ' + item.followup_silent_days.toFixed(1) + ' 天')
@@ -7226,6 +7482,24 @@ function doPost(e) {
         if (item.updated_at) addTag(item.updated_at, '');
         card.appendChild(tagsRow);
 
+        // Graduated probability audit banner or Doc evidence banner
+        if (item.prob_audit_note) {
+          const pa = document.createElement('div');
+          pa.className = 'ai-draft-reason';
+          pa.style.cssText = item.prob_auto_rolled
+            ? 'padding:5px 8px;border-radius:7px;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.28);color:#065f46;font-weight:700;'
+            : 'padding:5px 8px;border-radius:7px;background:rgba(8,145,178,0.08);border:1px solid rgba(8,145,178,0.22);color:#0e7490;font-weight:600;';
+          pa.textContent = (item.prob_auto_rolled ? '🎲 概率毕业自动发送审计：' : '📊 话术库状态：') + item.prob_audit_note;
+          card.appendChild(pa);
+        }
+        if (item.doc_evidence) {
+          const de = document.createElement('div');
+          de.className = 'ai-draft-reason';
+          de.style.cssText = 'padding:4px 8px;border-radius:7px;background:rgba(124,58,237,0.07);border:1px solid rgba(124,58,237,0.22);color:#5b21b6;font-weight:600;';
+          de.textContent = '📚 文档出处依据：' + item.doc_evidence + '（2阶未毕业，发送后自动录入仓库 1/' + (item.scene_min_samples || 5) + '）';
+          card.appendChild(de);
+        }
+
         // Risk / media / unknown-escalation alerts
         if (item.media_alert && item.vision_analyzed) {
           const al = document.createElement('div');
@@ -7250,7 +7524,9 @@ function doPost(e) {
           hl.className = 'ai-draft-reason';
           hl.style.color = '#b45309';
           hl.style.fontWeight = '700';
-          hl.textContent = '🙋 涉及具体查账/加仓/特批或档案未覆盖事项，AI 已留空不盲回；请在下方手写发送（或去左屏回复），系统将自动学习并每小时整理成待审档案。';
+          hl.textContent = item.lookup_tier === 'no_answer_human'
+            ? '🙋 私有知识仓库与记忆文档库均未查到确切答案，已严格留空绝不编造；请你在下方手写发送（或去左屏回复），你的真实答复将自动收录入库并记为 1/' + (item.scene_min_samples || 5) + '。'
+            : '🙋 涉及具体查账/加仓/特批或档案未覆盖事项，AI 已留空不盲回；请在下方手写发送（或去左屏回复），系统将自动学习并记录入库。';
           card.appendChild(hl);
         }
         if (item.risk_alert) {
@@ -7289,6 +7565,85 @@ function doPost(e) {
           card.appendChild(errDiv);
         }
 
+        // Clickable Multi-Option Candidate Cards (Vault Playbook / Raw Chats / Doc Grounded)
+        if (Array.isArray(item.candidate_options) && item.candidate_options.length > 0 &&
+            (item.status === 'needs_review' || item.status === 'needs_human' || item.status === 'error')) {
+          const optBox = document.createElement('div');
+          optBox.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:9px;background:rgba(15,23,42,0.03);border:1px dashed rgba(14,116,144,0.28);';
+          const optHeader = document.createElement('div');
+          optHeader.style.cssText = 'font-size:11px;font-weight:800;color:#0e7490;display:flex;justify-content:space-between;align-items:center;';
+          optHeader.textContent = '🎯 候选回复选项（点「选这条并发送」立即分段发出并计入人工概率频率）：';
+          optBox.appendChild(optHeader);
+
+          const srcTagMap = {
+            vault_scene: '🏛️ 仓库话术',
+            vault_raw_chat: '💬 历史实聊',
+            doc_grounded: '📚 文档有据',
+            ai_contextual: '🤖 AI 参考'
+          };
+          for (const opt of item.candidate_options) {
+            const optText = Array.isArray(opt.segments) ? opt.segments.join('\n').trim() : '';
+            if (!optText) continue;
+            const pct = typeof opt.probability === 'number' && opt.probability > 0 ? Math.round(opt.probability * 100) : 0;
+            const row = document.createElement('div');
+            row.style.cssText = 'padding:6px 7px;border-radius:8px;background:var(--surface);border:1px solid var(--border);display:flex;flex-direction:column;gap:4px;';
+            const top = document.createElement('div');
+            top.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;';
+            const lbl = document.createElement('span');
+            lbl.style.cssText = 'font-size:11px;font-weight:700;color:var(--text);';
+            const srcBadge = srcTagMap[opt.source] || opt.label || '候选';
+            const pickMeta = (opt.pick_count > 0)
+              ? (' · 人工选过 ' + opt.pick_count + (opt.total_picks > 0 ? ('/' + opt.total_picks) : '') + ' 次 (' + pct + '%)')
+              : ' · 人工未选过 (0次 · 仅参考)';
+            lbl.textContent = srcBadge + pickMeta;
+            top.appendChild(lbl);
+
+            const btns = document.createElement('div');
+            btns.style.cssText = 'display:flex;gap:4px;flex-shrink:0;';
+            const fillBtn = document.createElement('button');
+            fillBtn.type = 'button';
+            fillBtn.className = 'btn btn-outline btn-xs';
+            fillBtn.style.cssText = 'padding:1px 6px;font-size:11px;';
+            fillBtn.textContent = '填入微调';
+            fillBtn.onclick = () => {
+              aiDraftEditBuffers.set(item.id, optText);
+              const taEl = document.querySelector('textarea[data-draft-edit-id="' + item.id + '"]');
+              if (taEl) {
+                taEl.value = optText;
+                taEl.dataset.selectedOptionId = opt.option_id || '';
+                taEl.focus();
+              }
+              showToast('已填入下方输入框，可微调后点确认发送');
+            };
+            const pickSendBtn = document.createElement('button');
+            pickSendBtn.type = 'button';
+            pickSendBtn.className = 'btn btn-primary btn-xs';
+            pickSendBtn.style.cssText = 'padding:1px 7px;font-size:11px;';
+            pickSendBtn.textContent = '⚡ 选这条并发送';
+            pickSendBtn.onclick = () => sendAIDraft(item.id, pickSendBtn, opt.option_id || '', optText);
+            btns.appendChild(fillBtn);
+            btns.appendChild(pickSendBtn);
+            top.appendChild(btns);
+            row.appendChild(top);
+
+            if (pct > 0) {
+              const barWrap = document.createElement('div');
+              barWrap.style.cssText = 'height:4px;border-radius:999px;background:rgba(14,116,144,0.12);overflow:hidden;';
+              const barFill = document.createElement('div');
+              barFill.style.cssText = 'height:100%;border-radius:999px;background:linear-gradient(90deg,#0891b2,#10b981);width:' + Math.max(4, Math.min(100, pct)) + '%;';
+              barWrap.appendChild(barFill);
+              row.appendChild(barWrap);
+            }
+
+            const body = document.createElement('div');
+            body.style.cssText = 'font-size:12px;color:var(--text);line-height:1.45;white-space:pre-wrap;word-break:break-word;';
+            body.textContent = optText;
+            row.appendChild(body);
+            optBox.appendChild(row);
+          }
+          card.appendChild(optBox);
+        }
+
         // Collapsible context messages
         if (Array.isArray(item.context_messages) && item.context_messages.length > 0) {
           const det = document.createElement('details');
@@ -7314,7 +7669,7 @@ function doPost(e) {
           const ta = document.createElement('textarea');
           ta.className = 'ai-draft-edit';
           ta.dataset.draftEditId = item.id;
-          ta.placeholder = '每行一条短消息，按真人节奏分段发送（可直接修改）';
+          ta.placeholder = '每行一条短消息，按真人节奏分段发送（可直接修改或手写新答案入库）';
           const serverText = Array.isArray(item.segments) ? item.segments.join('\n') : '';
           ta.value = aiDraftEditBuffers.has(item.id) ? aiDraftEditBuffers.get(item.id) : serverText;
           ta.disabled = item.status === 'sent' || item.status === 'sending';
@@ -7373,6 +7728,8 @@ function doPost(e) {
         aiPresetsCache = snap.presets;
         updateAIPresetMetaDisplay('primary', (document.getElementById('ai_reply_primary_preset') || {}).value || 'gemini_free');
       }
+      if (snap.vault) renderAIVaultState(snap.vault);
+      if (snap.playbook) renderAIPlaybookState(snap.playbook);
       if (snap.learning) renderAILearningState(snap.learning);
       if (snap.followup) renderAIFollowUpState(snap.followup);
       if (snap.memory) renderAIMemoryMeta(snap.memory);
@@ -7414,14 +7771,15 @@ function doPost(e) {
           const empty = document.createElement('div');
           empty.className = 'dining-gallery-empty';
           empty.style.padding = '10px 8px';
-          empty.textContent = '暂无待审核的学习提案。人工修改草稿、手写标黄卡片或在左屏直接回复后，系统将每小时自动整理出一份待审增量，经你点「同意」后才写入上传档案。';
+          empty.textContent = '暂无待审核的进化学习提案。开启「📚 静默学习」或日常审稿/左屏回复后，系统自动收录并提炼客户进展、新 Q&A、话术与自我优化准则，经你点「同意」后四轨同步入库。';
           listEl.appendChild(empty);
         } else {
           const stMap = {
-            pending_approval: { text: '待人工同意上传', cls: 'amber' },
-            approved_local: { text: '已本地生效(未传云)', cls: 'violet' },
-            uploaded_cloud: { text: '已同意并上传云端', cls: 'emerald' },
-            rejected: { text: '已驳回', cls: '' }
+            pending_approval: { text: '待人工同意入库', cls: 'amber' },
+            approved_local: { text: '已本地生效(可回滚)', cls: 'violet' },
+            uploaded_cloud: { text: '已同意并多轨同步', cls: 'emerald' },
+            rejected: { text: '已驳回', cls: '' },
+            reverted: { text: '已撤销回滚', cls: '' }
           };
           const frag = document.createDocumentFragment();
           for (const p of props) {
@@ -7457,9 +7815,20 @@ function doPost(e) {
             if (Array.isArray(p.sample_contacts) && p.sample_contacts.length) {
               addT('涉及：' + p.sample_contacts.slice(0, 3).join(' / '), 'violet');
             }
+            if (p.vault_synced) addT('🏛️ 已入私有库', 'emerald');
+            if (p.cloud_synced) addT('☁️ 已同步云端', 'cyan');
             if (p.used_model) addT(p.used_model, '');
             if (p.created_at) addT(p.created_at, '');
             card.appendChild(tagsRow);
+
+            // Redline conflict warnings banner (v2.0.0)
+            if (Array.isArray(p.conflict_warnings) && p.conflict_warnings.length > 0) {
+              const cw = document.createElement('div');
+              cw.className = 'ai-draft-reason';
+              cw.style.cssText = 'padding:6px 8px;border-radius:7px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);color:#92400e;font-weight:700;white-space:pre-wrap;';
+              cw.textContent = '⚠️ 红线/规则冲突警示（一键同意将自动跳过，请人工核对修改后再点同意）：\n• ' + p.conflict_warnings.join('\n• ');
+              card.appendChild(cw);
+            }
 
             if (p.summary) {
               const sumDiv = document.createElement('div');
@@ -7471,7 +7840,7 @@ function doPost(e) {
               const errDiv = document.createElement('div');
               errDiv.className = 'ai-draft-reason';
               errDiv.style.color = '#b91c1c';
-              errDiv.textContent = '云端回写提示：' + p.upload_error;
+              errDiv.textContent = '回写提示：' + p.upload_error;
               card.appendChild(errDiv);
             }
 
@@ -7495,11 +7864,15 @@ function doPost(e) {
               acts.appendChild(b);
             };
             if (p.status === 'pending_approval') {
-              mkBtn('同意并上传档案', 'btn-primary', (b) => approveAILearningProposal(p.id, b));
+              mkBtn('✅ 同意并四轨入库', 'btn-primary', (b) => approveAILearningProposal(p.id, b));
               mkBtn('复制内容', 'btn-outline', () => copyProposalMarkdown(p.id));
               mkBtn('驳回忽略', 'btn-outline', () => rejectAILearningProposal(p.id));
             } else if (p.status === 'approved_local') {
-              mkBtn('重传到 Google 文档', 'btn-soft-primary', (b) => retryUploadAILearningProposal(p.id, b));
+              mkBtn('重传 Google 文档', 'btn-soft-primary', (b) => retryUploadAILearningProposal(p.id, b));
+              mkBtn('↩️ 撤销回滚', 'btn-outline', (b) => revertAILearningProposal(p.id, b));
+              mkBtn('复制内容', 'btn-outline', () => copyProposalMarkdown(p.id));
+            } else if (p.status === 'uploaded_cloud') {
+              mkBtn('↩️ 撤销回滚', 'btn-outline', (b) => revertAILearningProposal(p.id, b));
               mkBtn('复制内容', 'btn-outline', () => copyProposalMarkdown(p.id));
             } else {
               mkBtn('复制内容', 'btn-outline', () => copyProposalMarkdown(p.id));
@@ -7640,10 +8013,605 @@ function doPost(e) {
       navigator.clipboard.writeText(el.textContent || '').then(() => showToast('已复制 24 行双向 Apps Script 代码')).catch(() => showToast('复制失败，请手动选中复制'));
     }
 
+    // ---- v2.0.0 Private GitHub Knowledge Vault, Probabilistic Playbook & Silent-Scan Learning UI ----
+    function renderAIVaultState(vault) {
+      if (!vault) return;
+      aiVaultCache = vault;
+      const banner = document.getElementById('aiVaultStatusBanner');
+      if (banner) {
+        const stats = '本机镜像：私聊 ' + (vault.archived_private_chats || 0) + ' 个 · 群聊 ' + (vault.archived_group_chats || 0) + ' 个 · 消息 ' + (vault.archived_messages || 0) + ' 条';
+        const pend = vault.pending_uploads > 0 ? (' · 待上传队列 ' + vault.pending_uploads + ' 个文件') : ' · 已全部同步';
+        if (vault.configured && vault.verified_private) {
+          banner.className = 'ai-mem-banner';
+          let txt = '🔒 已校验私有仓库：' + (vault.repo || '-') + '（分支 ' + (vault.branch || 'main') + ' · private: true · ' + (vault.auto_upload ? '全自动上传已开启' : '仅手动同步') + '）\n' + stats + pend;
+          if (vault.last_upload_at) txt += ' · 最近上传 ' + vault.last_upload_at;
+          if (vault.last_error) txt += '\n最近异常：' + vault.last_error;
+          banner.textContent = txt;
+        } else if (vault.configured) {
+          banner.className = 'ai-mem-banner empty';
+          let txt = '已填写私有仓库 ' + (vault.repo || '-') + '（等待首次私有校验/上传）\n' + stats + pend;
+          if (vault.last_error) txt += '\n提示：' + vault.last_error;
+          banner.textContent = txt;
+        } else {
+          banner.className = 'ai-mem-banner empty';
+          let txt = '未配置 GitHub Token（完整聊天仍自动存入本机私有镜像 data/vault_cache/；填写私有库与 Token 后默认全自动后台上传，严禁上传公开仓库）。\n' + stats;
+          if (vault.last_error) txt += '\n提示：' + vault.last_error;
+          banner.textContent = txt;
+        }
+      }
+      updateRightNodeSummaries();
+    }
+
+    function renderAIPlaybookState(pb) {
+      if (!pb) return;
+      aiPlaybookCache = pb;
+      const sumPill = document.getElementById('aiPlaybookSummaryPill');
+      if (sumPill) {
+        sumPill.textContent = '共 ' + (pb.total_scenes || 0) + ' 场景 · 已毕业 ' + (pb.graduated_scenes || 0) + ' · 累计人工 ' + (pb.total_human_picks || 0) + ' 次';
+      }
+      const listEl = document.getElementById('aiPlaybookSceneList');
+      if (listEl) {
+        const scenes = Array.isArray(pb.scenes) ? pb.scenes : [];
+        listEl.innerHTML = '';
+        if (scenes.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'dining-gallery-empty';
+          empty.style.padding = '10px 8px';
+          empty.textContent = '暂无已训练的话术场景。点击顶部「📚 启动静默学习(绝对禁发)」或审稿点选回复，系统将自动统计人工回复频次与经验概率，满 5 次后自动毕业。';
+          listEl.appendChild(empty);
+        } else {
+          const frag = document.createDocumentFragment();
+          for (const sc of scenes) {
+            const card = document.createElement('div');
+            card.className = 'ai-draft-card' + (sc.graduated ? ' is-sent' : '');
+            card.style.gap = '5px';
+
+            const head = document.createElement('div');
+            head.className = 'ai-draft-head';
+            const title = document.createElement('div');
+            title.className = 'ai-draft-name';
+            title.textContent = sc.title || sc.id || '未命名场景';
+            head.appendChild(title);
+
+            const stTag = document.createElement('span');
+            const minS = sc.effective_min_samples || pb.min_samples_global || 5;
+            stTag.className = 'ai-tag ' + (sc.graduated ? 'emerald' : 'cyan');
+            stTag.textContent = sc.graduated
+              ? ('🎓 已毕业 · ' + (sc.total_selections || 0) + '/' + minS + ' 次' + (sc.auto_enabled ? '' : '(已暂停自发)'))
+              : ('📚 训练中 · ' + (sc.total_selections || 0) + '/' + minS + ' 次');
+            head.appendChild(stTag);
+            card.appendChild(head);
+
+            if (Array.isArray(sc.keywords) && sc.keywords.length > 0) {
+              const kwRow = document.createElement('div');
+              kwRow.className = 'ai-draft-tags';
+              for (const kw of sc.keywords.slice(0, 8)) {
+                const sp = document.createElement('span');
+                sp.className = 'ai-tag';
+                sp.textContent = kw;
+                kwRow.appendChild(sp);
+              }
+              card.appendChild(kwRow);
+            }
+
+            const opts = Array.isArray(sc.options) ? sc.options : [];
+            for (const opt of opts) {
+              const pct = Math.round((opt.probability || 0) * 100);
+              const optRow = document.createElement('div');
+              optRow.style.cssText = 'padding:5px 7px;border-radius:7px;background:rgba(15,23,42,0.03);border:1px solid var(--border);display:flex;flex-direction:column;gap:3px;' + (opt.disabled ? 'opacity:0.55;' : '');
+              const oTop = document.createElement('div');
+              oTop.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+              const oStat = document.createElement('span');
+              oStat.style.cssText = 'font-size:11px;font-weight:700;color:' + (opt.disabled ? 'var(--muted)' : '#065f46') + ';';
+              oStat.textContent = (opt.disabled ? '[已禁用] ' : '') + '选中 ' + (opt.pick_count || 0) + ' 次 · 概率 ' + pct + '%';
+              oTop.appendChild(oStat);
+
+              const tBtn = document.createElement('button');
+              tBtn.type = 'button';
+              tBtn.className = 'btn btn-outline btn-xs';
+              tBtn.style.cssText = 'padding:0 6px;font-size:10.5px;';
+              tBtn.textContent = opt.disabled ? '恢复启用' : '停用此句';
+              tBtn.onclick = () => togglePlaybookOptionDisabled(sc.id, opt.id, !opt.disabled);
+              oTop.appendChild(tBtn);
+              optRow.appendChild(oTop);
+
+              const barWrap = document.createElement('div');
+              barWrap.style.cssText = 'height:4px;border-radius:999px;background:rgba(14,116,144,0.12);overflow:hidden;';
+              const barFill = document.createElement('div');
+              barFill.style.cssText = 'height:100%;border-radius:999px;background:' + (opt.disabled ? '#94a3b8' : 'linear-gradient(90deg,#0891b2,#10b981)') + ';width:' + Math.max(pct > 0 ? 4 : 0, Math.min(100, pct)) + '%;';
+              barWrap.appendChild(barFill);
+              optRow.appendChild(barWrap);
+
+              const oBody = document.createElement('div');
+              oBody.style.cssText = 'font-size:11.5px;color:var(--text);line-height:1.4;white-space:pre-wrap;word-break:break-word;';
+              oBody.textContent = Array.isArray(opt.segments) ? opt.segments.join(' / ') : '';
+              optRow.appendChild(oBody);
+              card.appendChild(optRow);
+            }
+
+            const acts = document.createElement('div');
+            acts.className = 'ai-draft-actions';
+            const autoBtn = document.createElement('button');
+            autoBtn.type = 'button';
+            autoBtn.className = 'btn ' + (sc.auto_enabled ? 'btn-outline' : 'btn-soft-primary') + ' btn-xs';
+            autoBtn.textContent = sc.auto_enabled ? '⏸ 暂停此场景自发' : '▶ 允许此场景毕业自发';
+            autoBtn.onclick = () => togglePlaybookSceneAuto(sc.id, !sc.auto_enabled);
+            acts.appendChild(autoBtn);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn btn-outline btn-xs';
+            delBtn.style.color = '#be123c';
+            delBtn.textContent = '删除场景';
+            delBtn.onclick = () => deletePlaybookScene(sc.id, sc.title || sc.id);
+            acts.appendChild(delBtn);
+            card.appendChild(acts);
+            frag.appendChild(card);
+          }
+          listEl.appendChild(frag);
+        }
+      }
+      updateRightNodeSummaries();
+    }
+
+    async function toggleAISilentLearning() {
+      const btn = document.getElementById('btnToggleSilentLearn');
+      if (btn) btn.disabled = true;
+      try {
+        if (aiSilentLearnRunning) {
+          const res = await fetch('/api/ai/silent-learn/stop', { method: 'POST' });
+          if (res.status === 401) { location.replace('/login'); return; }
+          const data = await res.json();
+          if (data.ai_reply) renderAIReplyState(data.ai_reply);
+          showToast('已停止静默扫描学习模式');
+        } else {
+          if (aiWatcherRunning) {
+            showToast('请先点击「停止 AI 红点监听」后再切换为静默学习模式');
+            return;
+          }
+          clearTimeout(autoSaveTimer);
+          const cfg = collectConfig();
+          const res = await fetch('/api/ai/silent-learn/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Client-ID': MY_CLIENT_ID },
+            body: JSON.stringify(cfg)
+          });
+          if (res.status === 401) { location.replace('/login'); return; }
+          const data = await res.json();
+          if (!data.ok) {
+            showToast(data.error || '启动静默学习失败');
+          } else {
+            if (data.ai_reply) renderAIReplyState(data.ai_reply);
+            showToast('🔒 已启动「静默扫描学习模式」：物理锁死 0 自动回复，全自动归档聊天并统计人工概率！');
+          }
+        }
+      } catch (e) {
+        showToast('操作异常：' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function testAIVaultConnection() {
+      const btn = document.getElementById('btnAIVaultTest');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '校验中...'; }
+      try {
+        await saveConfig(true);
+        const cfg = collectConfig();
+        const res = await fetch('/api/ai/vault/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            repo: cfg.ai_reply_vault_repo,
+            branch: cfg.ai_reply_vault_branch,
+            token: cfg.ai_reply_vault_token
+          })
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.vault) renderAIVaultState(data.vault);
+        if (data.ok) {
+          showToast('🔒 校验通过！' + (data.repo || cfg.ai_reply_vault_repo) + ' 确认为私有仓库（private: true），可安全自动上传！');
+        } else {
+          showToast('校验拦截：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('校验异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function syncAIVaultNow() {
+      const btn = document.getElementById('btnAIVaultSync');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '同步中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/vault/sync', { method: 'POST' });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) {
+          showToast('☁️ 私有仓库双向同步完成：推送 ' + (data.pushed || 0) + ' 个文件 · 拉取合并 ' + (data.pulled || 0) + ' 个文件');
+        } else {
+          showToast('同步提示：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('同步异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function testAIVaultSearch() {
+      const qEl = document.getElementById('aiVaultSearchQuery');
+      const box = document.getElementById('aiVaultSearchResult');
+      const q = qEl ? qEl.value.trim() : '';
+      if (!q) { showToast('请输入模拟客户提问'); return; }
+      try {
+        const res = await fetch('/api/ai/vault/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: q })
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (!box) return;
+        box.classList.remove('hidden');
+        box.innerHTML = '';
+        if (!data.ok) {
+          box.textContent = '检索失败：' + (data.error || '未知错误');
+          return;
+        }
+        const head = document.createElement('div');
+        head.style.cssText = 'font-size:11.5px;font-weight:800;margin-bottom:4px;color:' + (data.can_auto ? '#065f46' : (data.tier === 'no_answer_human' ? '#b45309' : '#0e7490')) + ';';
+        head.textContent = data.audit || data.tier;
+        box.appendChild(head);
+        if (data.scene && Array.isArray(data.scene.options)) {
+          for (const opt of data.scene.options.slice(0, 4)) {
+            const line = document.createElement('div');
+            line.style.cssText = 'font-size:11px;color:var(--text);padding:3px 6px;border-radius:6px;background:var(--surface);border:1px solid var(--border);margin-top:3px;';
+            line.textContent = '[' + Math.round((opt.probability || 0) * 100) + '% · ' + (opt.pick_count || 0) + '次] ' + (Array.isArray(opt.segments) ? opt.segments.join(' / ') : '');
+            box.appendChild(line);
+          }
+        }
+        if (Array.isArray(data.raw_hits) && data.raw_hits.length > 0) {
+          for (const rh of data.raw_hits.slice(0, 2)) {
+            const line = document.createElement('div');
+            line.style.cssText = 'font-size:11px;color:#0e7490;padding:3px 6px;border-radius:6px;background:rgba(8,145,178,0.06);margin-top:3px;';
+            line.textContent = '💬 实聊命中：问「' + (rh.question || '').slice(0, 36) + '」 → 答「' + (rh.human_reply || '').slice(0, 50) + '」';
+            box.appendChild(line);
+          }
+        }
+        if (Array.isArray(data.doc_labels) && data.doc_labels.length > 0) {
+          const dl = document.createElement('div');
+          dl.style.cssText = 'font-size:11px;color:#5b21b6;margin-top:3px;';
+          dl.textContent = '📚 2阶记忆文档命中：' + data.doc_labels.join(' ｜ ');
+          box.appendChild(dl);
+        }
+      } catch (e) {
+        showToast('检索异常：' + e.message);
+      }
+    }
+
+    async function togglePlaybookSceneAuto(sceneId, autoEnabled) {
+      try {
+        const res = await fetch('/api/ai/playbook/scenes/toggle-auto', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scene_id: sceneId, auto_enabled: !!autoEnabled })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) showToast(autoEnabled ? '已恢复该场景毕业自动发送' : '已暂停该场景自动发送（保留为人工选发）');
+        else showToast('操作失败：' + (data.error || '未知错误'));
+      } catch (e) {
+        showToast('操作异常：' + e.message);
+      }
+    }
+
+    async function togglePlaybookOptionDisabled(sceneId, optionId, disabled) {
+      try {
+        const res = await fetch('/api/ai/playbook/scenes/toggle-option', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scene_id: sceneId, option_id: optionId, disabled: !!disabled })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) showToast(disabled ? '已停用该话术选项（已自动重算其余概率）' : '已重新启用该话术选项');
+        else showToast('操作失败：' + (data.error || '未知错误'));
+      } catch (e) {
+        showToast('操作异常：' + e.message);
+      }
+    }
+
+    async function deletePlaybookScene(sceneId, title) {
+      if (!confirm('确认删除话术场景「' + title + '」吗？（不影响已上传的原始聊天记录）')) return;
+      try {
+        const res = await fetch('/api/ai/playbook/scenes/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scene_id: sceneId })
+        });
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) showToast('已删除该话术场景');
+        else showToast('删除失败：' + (data.error || '未知错误'));
+      } catch (e) {
+        showToast('删除异常：' + e.message);
+      }
+    }
+
+    async function scanSilentReadCandidatesUI(jumpToMemory) {
+      if (jumpToMemory) jumpToMindNode('node-ai-memory');
+      const btn = document.getElementById('btnAIScanSilent');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '扫描中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/learning/scan-silent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ days: 7 })
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (!data.ok) {
+          showToast('扫描失败：' + (data.error || '未知错误'));
+          return;
+        }
+        aiSilentCandidatesCache = Array.isArray(data.candidates) ? data.candidates : [];
+        aiSilentCandidatesSelected.clear();
+        for (const c of aiSilentCandidatesCache) {
+          if (!c.already_learned) aiSilentCandidatesSelected.add(c.chat_id);
+        }
+        const drawer = document.getElementById('aiSilentScanDrawer');
+        if (drawer) drawer.classList.remove('hidden');
+        renderSilentCandidateList();
+        showToast('扫描完成：发现 ' + aiSilentCandidatesCache.length + ' 个近 7 天已读私聊 / 免打扰群');
+      } catch (e) {
+        showToast('扫描异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    function renderSilentCandidateList() {
+      const listEl = document.getElementById('aiSilentCandidateList');
+      const titleEl = document.getElementById('aiSilentScanTitle');
+      if (titleEl) {
+        titleEl.textContent = '最近 7 天可补学清单（共 ' + aiSilentCandidatesCache.length + ' 个 · 已选 ' + aiSilentCandidatesSelected.size + ' 个）';
+      }
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      if (aiSilentCandidatesCache.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:11.5px;color:var(--muted);padding:6px 2px;';
+        empty.textContent = '未发现近 7 天内已读无红点私聊或免打扰群（请确认左屏已登录客服号并配置监控/群关键词）。';
+        listEl.appendChild(empty);
+        return;
+      }
+      for (const c of aiSilentCandidatesCache) {
+        const lbl = document.createElement('label');
+        lbl.style.cssText = 'display:flex;align-items:flex-start;gap:6px;padding:5px 7px;border-radius:7px;background:var(--surface);border:1px solid var(--border);cursor:pointer;font-size:11.5px;';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = aiSilentCandidatesSelected.has(c.chat_id);
+        cb.style.marginTop = '2px';
+        cb.onchange = () => {
+          if (cb.checked) aiSilentCandidatesSelected.add(c.chat_id);
+          else aiSilentCandidatesSelected.delete(c.chat_id);
+          if (titleEl) titleEl.textContent = '最近 7 天可补学清单（共 ' + aiSilentCandidatesCache.length + ' 个 · 已选 ' + aiSilentCandidatesSelected.size + ' 个）';
+        };
+        const info = document.createElement('div');
+        info.style.cssText = 'flex:1;min-width:0;';
+        const typeTag = c.chat_mode === 2 ? (c.is_muted_group ? '🔕免打扰群' : '👥已读群') : '💬已读私聊';
+        const learnTag = c.already_learned ? ' · 已学过' : ' · 待补学';
+        const line1 = document.createElement('div');
+        line1.style.cssText = 'font-weight:700;color:var(--text);';
+        line1.textContent = typeTag + ' ' + (c.chat_name || c.chat_id) + learnTag + (c.send_time ? (' · ' + c.send_time) : '');
+        const line2 = document.createElement('div');
+        line2.style.cssText = 'font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        line2.textContent = c.msg_resume || '(无预览文本)';
+        info.appendChild(line1);
+        info.appendChild(line2);
+        lbl.appendChild(cb);
+        lbl.appendChild(info);
+        listEl.appendChild(lbl);
+      }
+    }
+
+    function toggleAllSilentCandidates() {
+      const unlearned = aiSilentCandidatesCache.filter(c => !c.already_learned);
+      const target = unlearned.length > 0 ? unlearned : aiSilentCandidatesCache;
+      const allSelected = target.every(c => aiSilentCandidatesSelected.has(c.chat_id));
+      aiSilentCandidatesSelected.clear();
+      if (!allSelected) {
+        for (const c of target) aiSilentCandidatesSelected.add(c.chat_id);
+      }
+      renderSilentCandidateList();
+    }
+
+    async function harvestSelectedSilentChats(triggerDigest) {
+      const ids = Array.from(aiSilentCandidatesSelected);
+      if (ids.length === 0) {
+        showToast('请先勾选至少一个会话');
+        return;
+      }
+      const btn = document.getElementById('btnAIHarvestSilent');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '静默采集中...'; }
+      try {
+        const res = await fetch('/api/ai/learning/harvest-silent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_ids: ids, trigger_digest: !!triggerDigest })
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) {
+          showToast('📥 已完成静默补采 ' + (data.harvested || 0) + ' 个会话，已自动入队上传私有仓库并统计人工概率！');
+          for (const c of aiSilentCandidatesCache) {
+            if (aiSilentCandidatesSelected.has(c.chat_id)) c.already_learned = true;
+          }
+          aiSilentCandidatesSelected.clear();
+          renderSilentCandidateList();
+        } else {
+          showToast('补采提示：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('补采异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function approveAllSafeAILearningProposals() {
+      const btn = document.getElementById('btnAIApproveAll');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '批量入库中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/learning/approve-all', { method: 'POST' });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) {
+          const skipPart = data.skipped_conflicted > 0 ? ('（跳过 ' + data.skipped_conflicted + ' 份含红线冲突警示的提案待人工核对）') : '';
+          showToast('✅ 已批量同意 ' + (data.approved || 0) + ' 份无冲突进化提案' + skipPart);
+        } else {
+          showToast('批量同意失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('操作异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function revertAILearningProposal(proposalId, btn) {
+      if (!confirm('确认撤销回滚这份已入库的进化记忆吗？本机、私有仓库与云端将同步移除该段内容。')) return;
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '回滚中...'; }
+      try {
+        const res = await fetch('/api/ai/learning/revert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ proposal_id: proposalId })
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) showToast('↩️ 已撤销回滚该条进化记忆');
+        else showToast('回滚失败：' + (data.error || '未知错误'));
+      } catch (e) {
+        showToast('回滚异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function previewAILearnedCompaction() {
+      const btn = document.getElementById('btnAICompactPreview');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'AI 整合预览中...'; }
+      try {
+        await saveConfig(true);
+        const res = await fetch('/api/ai/learning/compact-preview', { method: 'POST' });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (!data.ok || !data.preview) {
+          showToast(data.error || '当前进化记忆较短，暂无需瘦身整合');
+          return;
+        }
+        const p = data.preview;
+        const box = document.getElementById('aiCompactPreviewBox');
+        const meta = document.getElementById('aiCompactMeta');
+        const ta = document.getElementById('aiCompactPreviewText');
+        if (meta) meta.textContent = '瘦身预览：' + (p.original_chars || 0) + ' 字 → ' + (p.compacted_chars || 0) + ' 字（精简 ' + (p.saved_chars || 0) + ' 字）' + (p.summary ? (' · ' + p.summary) : '');
+        if (ta) ta.value = p.markdown || '';
+        if (box) box.classList.remove('hidden');
+        showToast('已生成记忆瘦身预览，请审阅无误后点「确认替换」');
+      } catch (e) {
+        showToast('瘦身预览异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function applyAILearnedCompaction() {
+      const ta = document.getElementById('aiCompactPreviewText');
+      const md = ta ? ta.value.trim() : '';
+      if (!md) { showToast('整合内容为空'); return; }
+      const btn = document.getElementById('btnAICompactApply');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '替换保存中...'; }
+      try {
+        const res = await fetch('/api/ai/learning/compact-apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ markdown: md })
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.ok) {
+          const box = document.getElementById('aiCompactPreviewBox');
+          if (box) box.classList.add('hidden');
+          showToast('✨ 进化记忆已完成去重瘦身并自动保留 .bak 备份！');
+        } else {
+          showToast('替换失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('替换异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    function exportFullMergedMemoryDoc() {
+      const a = document.createElement('a');
+      a.href = '/api/ai/memory/export-merged';
+      a.download = 'autochat_memory_merged.md';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast('📥 正在下载合并版完整记忆档案 (.md)');
+    }
+
+    async function testGoogleDocsWriteback() {
+      const cfg = collectConfig();
+      const uploadUrl = (cfg.ai_reply_memory_upload_url || cfg.ai_reply_memory_sync_url || '').trim();
+      if (!uploadUrl) {
+        showToast('请先填写 Google Apps Script 双向回写地址');
+        return;
+      }
+      try {
+        const res = await fetch('/api/ai/memory/test-upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ upload_url: uploadUrl })
+        });
+        const data = await res.json();
+        if (data.ok) showToast('✅ ' + (data.message || 'Google 文档双向回写连通成功！'));
+        else showToast('回写失败：' + (data.error || '请检查 Apps Script 部署权限与口令'));
+      } catch (e) {
+        showToast('回写异常：' + e.message);
+      }
+    }
+
     async function toggleAIWatcher() {
       const btn = document.getElementById('btnToggleAIWatcher');
       if (btn) btn.disabled = true;
       try {
+        if (aiSilentLearnRunning) {
+          showToast('🔒 当前处于「静默学习(绝对禁发)」锁定状态，请先点击绿色「停止静默学习」按钮后再启动红点监听');
+          return;
+        }
         if (aiWatcherRunning) {
           const res = await fetch('/api/ai/stop', { method: 'POST' });
           if (res.status === 401) { location.replace('/login'); return; }
@@ -7665,7 +8633,8 @@ function doPost(e) {
           } else {
             if (data.ai_reply) renderAIReplyState(data.ai_reply);
             const acc = (cfg.ai_reply_account || '').trim();
-            showToast('AI 红点客服已启动（' + (acc ? ('正在核验/自动登录 ' + acc + ' · ') : '') + (currentAIReplyMode === 'auto' ? '全自动模式' : '草稿审核模式') + '）');
+            const modeTxt = currentAIReplyMode === 'auto' ? '旧版全自动' : (currentAIReplyMode === 'draft' ? '全人工选发' : '毕业准入(推荐)');
+            showToast('AI 红点客服已启动（' + (acc ? ('正在核验/自动登录 ' + acc + ' · ') : '') + modeTxt + '）');
           }
         }
       } catch (e) {
@@ -8621,9 +9590,10 @@ function doPost(e) {
       }
     }
 
-    async function sendAIDraft(draftId, btn) {
+    async function sendAIDraft(draftId, btn, optionId = '', overrideText = '') {
       const ta = document.querySelector('textarea[data-draft-edit-id="' + draftId + '"]');
-      const editedText = ta ? ta.value.trim() : (aiDraftEditBuffers.get(draftId) || '').trim();
+      const resolvedOptId = String(optionId || (ta && ta.dataset && ta.dataset.selectedOptionId) || '').trim();
+      const editedText = String(overrideText || (ta ? ta.value : (aiDraftEditBuffers.get(draftId) || ''))).trim();
       if (!editedText) {
         showToast('草稿内容为空，请输入回复内容后再发送');
         return;
@@ -8634,12 +9604,12 @@ function doPost(e) {
         const res = await fetch('/api/ai/draft/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ draft_id: draftId, edited_text: editedText })
+          body: JSON.stringify({ draft_id: draftId, edited_text: editedText, option_id: resolvedOptId })
         });
         const data = await res.json();
         if (data.ok) {
           aiDraftEditBuffers.delete(draftId);
-          showToast('草稿已按真人分段节奏发送完成');
+          showToast(resolvedOptId ? '✅ 已发送并计入人工历史概率统计！' : '✅ 草稿已分段发出并自动收录入话术概率库！');
         } else {
           showToast('发送失败：' + (data.error || '未知错误'));
         }
@@ -8904,6 +9874,8 @@ function doPost(e) {
           else if (msg.type === 'ai_followup') renderAIFollowUpState(msg.data);
           else if (msg.type === 'ai_memory_update') renderAIMemoryMeta(msg.data);
           else if (msg.type === 'ai_learning_update') renderAILearningState(msg.data);
+          else if (msg.type === 'ai_vault') renderAIVaultState(msg.data);
+          else if (msg.type === 'ai_playbook') renderAIPlaybookState(msg.data);
           else if (msg.type === 'cursors_update' && msg.data) {
             if (typeof msg.data.nick_cursor === 'number') currentNickCursor = msg.data.nick_cursor;
             if (typeof msg.data.newbie_nick_cursor === 'number') currentNewbieNickCursor = msg.data.newbie_nick_cursor;

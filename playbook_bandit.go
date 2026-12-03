@@ -1,0 +1,1231 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const (
+	playbookScenesRelPath = "playbook_bank/scenes.json"
+	maxPlaybookScenes     = 300
+	maxOptionsPerScene    = 12
+	maxSampleQuestions    = 12
+)
+
+// PlaybookOption is one concrete reply phrasing within a keyword scene, tracked with real human pick statistics.
+type PlaybookOption struct {
+	ID           string   `json:"id"`
+	Segments     []string `json:"segments"`
+	Source       string   `json:"source"` // "silent_human" | "card_picked" | "card_edited" | "doc_promoted" | "manual_new"
+	PickCount    int      `json:"pick_count"`
+	Probability  float64  `json:"probability"`
+	Disabled     bool     `json:"disabled,omitempty"`
+	CreatedAt    string   `json:"created_at,omitempty"`
+	LastPickedAt string   `json:"last_picked_at,omitempty"`
+}
+
+// PlaybookScene groups one customer question intent indexed by keywords, tracking human option frequencies & graduation.
+type PlaybookScene struct {
+	ID                 string           `json:"id"`
+	Title              string           `json:"title"`
+	Keywords           []string         `json:"keywords"`
+	SampleQuestions    []string         `json:"sample_questions,omitempty"`
+	TotalSelections    int              `json:"total_selections"`
+	AutoEnabled        bool             `json:"auto_enabled"`
+	MinSamplesOverride int              `json:"min_samples_override,omitempty"`
+	Options            []PlaybookOption `json:"options"`
+	UpdatedAt          string           `json:"updated_at,omitempty"`
+}
+
+// PlaybookBank is the root JSON persisted at data/vault_cache/playbook_bank/scenes.json and synced to the private GitHub vault.
+type PlaybookBank struct {
+	Version          int              `json:"version"`
+	UpdatedAt        string           `json:"updated_at"`
+	ObservedTurnKeys map[string]int64 `json:"observed_turn_keys,omitempty"` // chatID:mid -> unix ts (prevents double counting)
+	Scenes           []PlaybookScene  `json:"scenes"`
+}
+
+// ReplyCandidateOption represents one clickable reply option surfaced on a Draft Review Card.
+type ReplyCandidateOption struct {
+	OptionID    string   `json:"option_id"`
+	SceneID     string   `json:"scene_id,omitempty"`
+	Source      string   `json:"source"` // "vault_scene" | "vault_raw_chat" | "doc_grounded" | "ai_contextual"
+	Label       string   `json:"label"`
+	Segments    []string `json:"segments"`
+	PickCount   int      `json:"pick_count"`
+	TotalPicks  int      `json:"total_picks"`
+	Probability float64  `json:"probability"`
+	MatchScore  float64  `json:"match_score,omitempty"`
+	Graduated   bool     `json:"graduated,omitempty"`
+}
+
+// PlaybookSceneView enriches PlaybookScene with computed graduation status for UI rendering.
+type PlaybookSceneView struct {
+	PlaybookScene
+	EffectiveMinSamples int  `json:"effective_min_samples"`
+	Graduated           bool `json:"graduated"`
+	RemainingToGraduate int  `json:"remaining_to_graduate"`
+}
+
+// PlaybookBankSnapshot is exposed in /api/ai/state and /api/ai/playbook/scenes.
+type PlaybookBankSnapshot struct {
+	TotalScenes      int                 `json:"total_scenes"`
+	GraduatedScenes  int                 `json:"graduated_scenes"`
+	TotalHumanPicks  int                 `json:"total_human_picks"`
+	MinSamplesGlobal int                 `json:"min_samples_global"`
+	UpdatedAt        string              `json:"updated_at,omitempty"`
+	Scenes           []PlaybookSceneView `json:"scenes"`
+}
+
+// PlaybookBanditStore manages keyword-first scene lookup, human selection frequency tracking,
+// and strict graduation-only weighted probability auto-sending.
+type PlaybookBanditStore struct {
+	appDir string
+	vault  *VaultService
+	bot    *Bot
+
+	mu   sync.Mutex
+	bank PlaybookBank
+}
+
+func NewPlaybookBanditStore(bot *Bot, appDir string, vault *VaultService) *PlaybookBanditStore {
+	st := &PlaybookBanditStore{
+		appDir: appDir,
+		vault:  vault,
+		bot:    bot,
+		bank: PlaybookBank{
+			Version:          1,
+			ObservedTurnKeys: make(map[string]int64),
+			Scenes:           []PlaybookScene{},
+		},
+	}
+	st.loadPersisted()
+	return st
+}
+
+func (p *PlaybookBanditStore) filePath() string {
+	if p.vault != nil {
+		return p.vault.LocalPath(playbookScenesRelPath)
+	}
+	return filepath.Join(p.appDir, vaultCacheDirName, filepath.FromSlash(playbookScenesRelPath))
+}
+
+func (p *PlaybookBanditStore) loadPersisted() {
+	raw, err := os.ReadFile(p.filePath())
+	if err != nil {
+		return
+	}
+	var loaded PlaybookBank
+	if json.Unmarshal(raw, &loaded) != nil {
+		return
+	}
+	if loaded.Version <= 0 {
+		loaded.Version = 1
+	}
+	if loaded.ObservedTurnKeys == nil {
+		loaded.ObservedTurnKeys = make(map[string]int64)
+	}
+	if loaded.Scenes == nil {
+		loaded.Scenes = []PlaybookScene{}
+	}
+	for i := range loaded.Scenes {
+		recomputeSceneProbabilities(&loaded.Scenes[i])
+	}
+	p.mu.Lock()
+	p.bank = loaded
+	p.mu.Unlock()
+}
+
+func (p *PlaybookBanditStore) persistLocked(queueUpload bool, commitMsg string) {
+	p.bank.Version = 1
+	p.bank.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+	if len(p.bank.ObservedTurnKeys) > 3000 {
+		// Prune oldest half to bound file size
+		type kv struct {
+			k string
+			v int64
+		}
+		all := make([]kv, 0, len(p.bank.ObservedTurnKeys))
+		for k, v := range p.bank.ObservedTurnKeys {
+			all = append(all, kv{k, v})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].v > all[j].v })
+		pruned := make(map[string]int64, 1500)
+		for i := 0; i < len(all) && i < 1500; i++ {
+			pruned[all[i].k] = all[i].v
+		}
+		p.bank.ObservedTurnKeys = pruned
+	}
+	if len(p.bank.Scenes) > maxPlaybookScenes {
+		sort.SliceStable(p.bank.Scenes, func(i, j int) bool {
+			if p.bank.Scenes[i].TotalSelections != p.bank.Scenes[j].TotalSelections {
+				return p.bank.Scenes[i].TotalSelections > p.bank.Scenes[j].TotalSelections
+			}
+			return p.bank.Scenes[i].UpdatedAt > p.bank.Scenes[j].UpdatedAt
+		})
+		p.bank.Scenes = p.bank.Scenes[:maxPlaybookScenes]
+	}
+	raw, err := json.MarshalIndent(p.bank, "", "  ")
+	if err != nil {
+		return
+	}
+	if p.vault != nil && queueUpload {
+		if strings.TrimSpace(commitMsg) == "" {
+			commitMsg = "playbook: update human choice frequencies & probabilities"
+		}
+		_ = p.vault.WriteLocalAndQueue(playbookScenesRelPath, raw, commitMsg)
+		return
+	}
+	full := p.filePath()
+	_ = os.MkdirAll(filepath.Dir(full), 0700)
+	_ = atomicWritePrivateFile(full, raw)
+}
+
+func (p *PlaybookBanditStore) MarshalJSON() ([]byte, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return json.MarshalIndent(p.bank, "", "  ")
+}
+
+func (p *PlaybookBanditStore) Snapshot(cfg Config) PlaybookBankSnapshot {
+	cfg.Normalize()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	views := make([]PlaybookSceneView, 0, len(p.bank.Scenes))
+	gradCnt := 0
+	totalPicks := 0
+	for _, sc := range p.bank.Scenes {
+		scCopy := clonePlaybookScene(sc)
+		recomputeSceneProbabilities(&scCopy)
+		minS := effectiveSceneMinSamples(scCopy, cfg)
+		grad := scCopy.TotalSelections >= minS && hasEligibleGraduatedOption(scCopy, cfg)
+		if grad {
+			gradCnt++
+		}
+		totalPicks += scCopy.TotalSelections
+		rem := minS - scCopy.TotalSelections
+		if rem < 0 {
+			rem = 0
+		}
+		views = append(views, PlaybookSceneView{
+			PlaybookScene:       scCopy,
+			EffectiveMinSamples: minS,
+			Graduated:           grad,
+			RemainingToGraduate: rem,
+		})
+	}
+	sort.SliceStable(views, func(i, j int) bool {
+		if views[i].TotalSelections != views[j].TotalSelections {
+			return views[i].TotalSelections > views[j].TotalSelections
+		}
+		return views[i].UpdatedAt > views[j].UpdatedAt
+	})
+	return PlaybookBankSnapshot{
+		TotalScenes:      len(views),
+		GraduatedScenes:  gradCnt,
+		TotalHumanPicks:  totalPicks,
+		MinSamplesGlobal: cfg.AIReplyProbAutoMinSamples,
+		UpdatedAt:        p.bank.UpdatedAt,
+		Scenes:           views,
+	}
+}
+
+func clonePlaybookScene(sc PlaybookScene) PlaybookScene {
+	out := sc
+	out.Keywords = append([]string(nil), sc.Keywords...)
+	out.SampleQuestions = append([]string(nil), sc.SampleQuestions...)
+	out.Options = make([]PlaybookOption, len(sc.Options))
+	for i, o := range sc.Options {
+		o.Segments = append([]string(nil), o.Segments...)
+		out.Options[i] = o
+	}
+	return out
+}
+
+func effectiveSceneMinSamples(sc PlaybookScene, cfg Config) int {
+	if sc.MinSamplesOverride >= 3 && sc.MinSamplesOverride <= 20 {
+		return sc.MinSamplesOverride
+	}
+	if cfg.AIReplyProbAutoMinSamples >= 3 {
+		return cfg.AIReplyProbAutoMinSamples
+	}
+	return 5
+}
+
+func recomputeSceneProbabilities(sc *PlaybookScene) {
+	total := 0
+	activeTotal := 0
+	for i := range sc.Options {
+		if sc.Options[i].PickCount < 0 {
+			sc.Options[i].PickCount = 0
+		}
+		total += sc.Options[i].PickCount
+		if !sc.Options[i].Disabled && sc.Options[i].PickCount > 0 {
+			activeTotal += sc.Options[i].PickCount
+		}
+	}
+	sc.TotalSelections = total
+	for i := range sc.Options {
+		if sc.Options[i].Disabled || activeTotal == 0 || sc.Options[i].PickCount <= 0 {
+			sc.Options[i].Probability = 0
+		} else {
+			sc.Options[i].Probability = math.Round(float64(sc.Options[i].PickCount)/float64(activeTotal)*10000) / 10000
+		}
+	}
+	sort.SliceStable(sc.Options, func(i, j int) bool {
+		if sc.Options[i].Disabled != sc.Options[j].Disabled {
+			return !sc.Options[i].Disabled
+		}
+		if sc.Options[i].PickCount != sc.Options[j].PickCount {
+			return sc.Options[i].PickCount > sc.Options[j].PickCount
+		}
+		return sc.Options[i].LastPickedAt > sc.Options[j].LastPickedAt
+	})
+}
+
+func hasEligibleGraduatedOption(sc PlaybookScene, cfg Config) bool {
+	minPicks := cfg.AIReplyProbOptionMinPicks
+	if minPicks < 1 {
+		minPicks = 1
+	}
+	for _, o := range sc.Options {
+		if !o.Disabled && o.PickCount >= minPicks && len(o.Segments) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// --- Chinese-friendly Normalization, Keyword Extraction & Hybrid Similarity Scoring ---
+
+var (
+	pbStopWords = map[string]struct{}{
+		"请问": {}, "你好": {}, "您好": {}, "一下": {}, "一下子": {}, "这个": {}, "那个": {},
+		"怎么": {}, "怎样": {}, "什么": {}, "啥意思": {}, "为啥": {}, "为什么": {}, "能不能": {},
+		"可以": {}, "是不是": {}, "有没有": {}, "我想": {}, "我要": {}, "帮我": {}, "看看": {},
+		"就是": {}, "然后": {}, "所以": {}, "但是": {}, "因为": {}, "现在": {}, "今天": {},
+		"大家": {}, "我们": {}, "你们": {}, "他们": {}, "这里": {}, "那里": {}, "有点": {},
+		"啊": {}, "呢": {}, "吧": {}, "嘛": {}, "呀": {}, "哈": {}, "哈哈": {}, "嗯": {}, "哦": {},
+	}
+	pbSynonymReplacer = strings.NewReplacer(
+		"提不出来", "提现不足",
+		"取不出来", "提现不足",
+		"提不了现", "提现不足",
+		"提不了", "提现不足",
+		"余额不够", "余额不足",
+		"资金不足", "余额不足",
+		"钱提不出", "提现不足",
+		"改密码", "修改密码",
+		"换密码", "修改密码",
+		"忘记密码", "修改密码",
+		"进不了群", "进群",
+		"拉我进群", "进群",
+		"不开除", "开除",
+		"被踢", "开除",
+		"扣多少", "手续费",
+		"扣费", "手续费",
+		"几天到账", "提现到账",
+		"多久到账", "提现到账",
+		"礼拜六", "周末",
+		"礼拜天", "周末",
+		"星期六", "周末",
+		"星期天", "周末",
+		"周六日", "周末",
+		"双休", "周末",
+	)
+	pbTrivialAckRe = regexp.MustCompile(`^(?:好|好的|好哒|好嘞|行|行吧|嗯|嗯嗯|哦|哦哦|收到|明白|知道了|懂了|谢了|谢谢|感谢|多谢|辛苦了|哈哈+|呵呵+|ok|OK|1|666|\[GIF表情包\]|\[图片\]|\[表情\])[\s!！。,.，~～]*$`)
+)
+
+func isTrivialChatText(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return true
+	}
+	if pbTrivialAckRe.MatchString(t) {
+		return true
+	}
+	meaningful := 0
+	for _, r := range t {
+		if unicode.Is(unicode.Han, r) || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			meaningful++
+		}
+	}
+	return meaningful < 3
+}
+
+func normalizeForSearch(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = pbSynonymReplacer.Replace(s)
+	var sb strings.Builder
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			sb.WriteRune(r)
+		} else {
+			sb.WriteRune(' ')
+		}
+	}
+	return strings.Join(strings.Fields(sb.String()), " ")
+}
+
+func normalizeReplyFingerprint(raw string) string {
+	var sb strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if unicode.Is(unicode.Han, r) || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+func extractSearchTokens(raw string) []string {
+	norm := normalizeForSearch(raw)
+	if norm == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 16)
+	add := func(tok string) {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return
+		}
+		if _, stop := pbStopWords[tok]; stop {
+			return
+		}
+		if _, dup := seen[tok]; dup {
+			return
+		}
+		seen[tok] = struct{}{}
+		out = append(out, tok)
+	}
+	for _, part := range strings.Fields(norm) {
+		runes := []rune(part)
+		isASCII := true
+		for _, r := range runes {
+			if r > 127 {
+				isASCII = false
+				break
+			}
+		}
+		if isASCII {
+			if len(runes) >= 2 {
+				add(part)
+			}
+			continue
+		}
+		if len(runes) <= 4 {
+			add(part)
+		}
+		// Add CJK bigrams and trigrams for robust Chinese partial matching
+		for i := 0; i+2 <= len(runes); i++ {
+			add(string(runes[i : i+2]))
+		}
+		for i := 0; i+3 <= len(runes); i++ {
+			add(string(runes[i : i+3]))
+		}
+	}
+	return out
+}
+
+func extractSceneKeywords(query string) []string {
+	norm := normalizeForSearch(query)
+	if norm == "" {
+		return nil
+	}
+	// Prefer meaningful 2~4 char domain anchor phrases first, then bigrams
+	domainAnchors := []string{
+		"提现", "余额不足", "提现不足", "提现到账", "增值单", "跟单", "结算", "锁仓", "底仓",
+		"修改密码", "登录密码", "支付密码", "进群", "充值", "退本", "退款", "退出",
+		"手续费", "运营费", "周末", "休市", "理财", "报销", "聚餐", "团建", "路费", "差旅",
+		"工作室", "扶持", "推荐奖励", "外省", "生日", "福利", "降层", "4层仓", "四层仓", "开除",
+		"上线", "学习", "代操作", "私下转发", "投资理念", "团队为主", "交易为辅",
+		"亏损", "兜底", "登记", "冻结", "清退", "复利", "加仓", "升仓", "官网", "下载",
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 8)
+	add := func(k string) {
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	for _, a := range domainAnchors {
+		if strings.Contains(norm, a) {
+			add(a)
+			if len(out) >= 6 {
+				return out
+			}
+		}
+	}
+	for _, tok := range extractSearchTokens(norm) {
+		if len([]rune(tok)) >= 2 {
+			add(tok)
+			if len(out) >= 6 {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func diceBigramSimilarity(a, b string) float64 {
+	fa := normalizeReplyFingerprint(a)
+	fb := normalizeReplyFingerprint(b)
+	if fa == "" || fb == "" {
+		return 0
+	}
+	if fa == fb {
+		return 1.0
+	}
+	ra, rb := []rune(fa), []rune(fb)
+	if len(ra) < 2 || len(rb) < 2 {
+		if strings.Contains(fa, fb) || strings.Contains(fb, fa) {
+			return 0.8
+		}
+		return 0
+	}
+	gramsA := make(map[string]int, len(ra)-1)
+	for i := 0; i+2 <= len(ra); i++ {
+		gramsA[string(ra[i:i+2])]++
+	}
+	inter := 0
+	gramsBCount := len(rb) - 1
+	for i := 0; i+2 <= len(rb); i++ {
+		g := string(rb[i : i+2])
+		if gramsA[g] > 0 {
+			gramsA[g]--
+			inter++
+		}
+	}
+	return (2.0 * float64(inter)) / float64((len(ra)-1)+gramsBCount)
+}
+
+func scoreTokenOverlap(rawQuery string, qTokens []string, candidateText string) (float64, []string) {
+	candNorm := normalizeForSearch(candidateText)
+	if candNorm == "" || len(qTokens) == 0 {
+		return 0, nil
+	}
+	hits := 0
+	matched := make([]string, 0, 6)
+	for _, tok := range qTokens {
+		if strings.Contains(candNorm, tok) {
+			hits++
+			if len(matched) < 6 {
+				matched = append(matched, tok)
+			}
+		}
+	}
+	tokRatio := float64(hits) / float64(len(qTokens))
+	dice := diceBigramSimilarity(rawQuery, candidateText)
+	score := math.Max(dice, 0.55*tokRatio+0.45*dice)
+	if score > 1.0 {
+		score = 1.0
+	}
+	return math.Round(score*1000) / 1000, matched
+}
+
+// MatchScene performs sub-millisecond keyword + synonym + SampleQuestions retrieval against playbook_bank/scenes.json.
+func (p *PlaybookBanditStore) MatchScene(query string) (*PlaybookScene, float64, []string) {
+	qNorm := normalizeForSearch(query)
+	if qNorm == "" {
+		return nil, 0, nil
+	}
+	qTokens := extractSearchTokens(qNorm)
+	if len(qTokens) == 0 {
+		return nil, 0, nil
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var bestIdx = -1
+	bestScore := 0.0
+	var bestMatched []string
+
+	for i := range p.bank.Scenes {
+		sc := &p.bank.Scenes[i]
+		kwHits := 0
+		matched := make([]string, 0, 6)
+		for _, kw := range sc.Keywords {
+			kNorm := normalizeForSearch(kw)
+			if kNorm == "" {
+				continue
+			}
+			if strings.Contains(qNorm, kNorm) {
+				kwHits++
+				matched = append(matched, kw)
+			}
+		}
+		kwScore := 0.0
+		if len(sc.Keywords) > 0 && kwHits > 0 {
+			// High precision boost when >=2 distinct scene keywords hit simultaneously
+			cov := float64(kwHits) / float64(len(sc.Keywords))
+			if kwHits >= 2 {
+				kwScore = math.Min(1.0, 0.72+0.28*cov)
+			} else if len([]rune(matched[0])) >= 4 {
+				kwScore = math.Min(0.90, 0.74+0.16*cov)
+			} else {
+				kwScore = math.Min(0.70, 0.45+0.25*cov)
+			}
+		}
+
+		// Best similarity against recorded real sample questions in this scene
+		bestSampleSim := 0.0
+		for _, sq := range sc.SampleQuestions {
+			sim, mTerms := scoreTokenOverlap(qNorm, qTokens, sq)
+			if sim > bestSampleSim {
+				bestSampleSim = sim
+				if len(matched) == 0 {
+					matched = mTerms
+				}
+			}
+		}
+		titleSim, _ := scoreTokenOverlap(qNorm, qTokens, sc.Title)
+		if titleSim > bestSampleSim {
+			bestSampleSim = titleSim
+		}
+
+		score := math.Max(kwScore, bestSampleSim)
+		if kwScore >= 0.45 && bestSampleSim >= 0.40 {
+			score = math.Min(1.0, math.Max(score, 0.55*kwScore+0.45*bestSampleSim+0.12))
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+			bestMatched = matched
+		}
+	}
+
+	if bestIdx < 0 || bestScore < 0.42 {
+		return nil, bestScore, nil
+	}
+	scCopy := clonePlaybookScene(p.bank.Scenes[bestIdx])
+	recomputeSceneProbabilities(&scCopy)
+	return &scCopy, math.Round(bestScore*1000) / 1000, bestMatched
+}
+
+func (p *PlaybookBanditStore) findOrCreateSceneLocked(sceneID, customerQuery, intentTitle string) *PlaybookScene {
+	if strings.TrimSpace(sceneID) != "" {
+		for i := range p.bank.Scenes {
+			if p.bank.Scenes[i].ID == sceneID {
+				return &p.bank.Scenes[i]
+			}
+		}
+	}
+	// Match existing scene by customerQuery
+	qNorm := normalizeForSearch(customerQuery)
+	qTokens := extractSearchTokens(qNorm)
+	bestIdx := -1
+	bestScore := 0.0
+	for i := range p.bank.Scenes {
+		sc := &p.bank.Scenes[i]
+		kwHits := 0
+		for _, kw := range sc.Keywords {
+			if kNorm := normalizeForSearch(kw); kNorm != "" && strings.Contains(qNorm, kNorm) {
+				kwHits++
+			}
+		}
+		scScore := 0.0
+		if len(sc.Keywords) > 0 && kwHits >= 2 {
+			scScore = 0.74 + 0.26*(float64(kwHits)/float64(len(sc.Keywords)))
+		}
+		for _, sq := range sc.SampleQuestions {
+			sim, _ := scoreTokenOverlap(qNorm, qTokens, sq)
+			if sim > scScore {
+				scScore = sim
+			}
+		}
+		if scScore > bestScore {
+			bestScore = scScore
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 && bestScore >= 0.56 {
+		return &p.bank.Scenes[bestIdx]
+	}
+
+	kws := extractSceneKeywords(customerQuery)
+	if len(kws) == 0 {
+		kws = extractSceneKeywords(intentTitle)
+	}
+	title := strings.TrimSpace(intentTitle)
+	if title == "" {
+		if len(kws) >= 2 {
+			title = strings.Join(kws[:2], " / ")
+		} else {
+			title = truncateRunes(strings.TrimSpace(customerQuery), 22)
+		}
+	}
+	if title == "" {
+		title = "常见客户问答"
+	}
+	newScene := PlaybookScene{
+		ID:              fmt.Sprintf("sc_%s", shortSHA256([]byte(strings.Join(kws, "|")+"|"+title))[:10]),
+		Title:           truncateRunes(title, 36),
+		Keywords:        kws,
+		SampleQuestions: []string{},
+		AutoEnabled:     true,
+		Options:         []PlaybookOption{},
+		UpdatedAt:       time.Now().Format("2006-01-02 15:04:05"),
+	}
+	// Avoid rare hash collision
+	for _, ex := range p.bank.Scenes {
+		if ex.ID == newScene.ID {
+			newScene.ID = fmt.Sprintf("sc_%d_%s", time.Now().UnixMilli()%100000, newScene.ID[3:9])
+			break
+		}
+	}
+	p.bank.Scenes = append(p.bank.Scenes, newScene)
+	return &p.bank.Scenes[len(p.bank.Scenes)-1]
+}
+
+func appendUniqueSampleQuestion(sc *PlaybookScene, q string) {
+	q = strings.TrimSpace(truncateRunes(strings.ReplaceAll(q, "\n", " "), 100))
+	if len([]rune(q)) < 3 {
+		return
+	}
+	fp := normalizeReplyFingerprint(q)
+	for _, ex := range sc.SampleQuestions {
+		if normalizeReplyFingerprint(ex) == fp {
+			return
+		}
+	}
+	sc.SampleQuestions = append(sc.SampleQuestions, q)
+	if len(sc.SampleQuestions) > maxSampleQuestions {
+		sc.SampleQuestions = sc.SampleQuestions[len(sc.SampleQuestions)-maxSampleQuestions:]
+	}
+}
+
+func recordOptionPickLocked(sc *PlaybookScene, optionID string, finalSegments []string, source string) PlaybookOption {
+	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	cleanSegs := make([]string, 0, len(finalSegments))
+	for _, s := range finalSegments {
+		if t := strings.TrimSpace(s); t != "" {
+			cleanSegs = append(cleanSegs, t)
+		}
+	}
+	joined := strings.Join(cleanSegs, "\n")
+	fp := normalizeReplyFingerprint(joined)
+
+	// 1. Exact optionID hit (if text wasn't substantially altered)
+	if strings.TrimSpace(optionID) != "" {
+		for i := range sc.Options {
+			if sc.Options[i].ID == optionID {
+				existingJoined := strings.Join(sc.Options[i].Segments, "\n")
+				if diceBigramSimilarity(existingJoined, joined) >= 0.85 {
+					sc.Options[i].PickCount++
+					sc.Options[i].Disabled = false
+					sc.Options[i].LastPickedAt = nowStr
+					sc.UpdatedAt = nowStr
+					recomputeSceneProbabilities(sc)
+					return sc.Options[i]
+				}
+			}
+		}
+	}
+
+	// 2. High-similarity merge with any existing option (prevents near-duplicate phrasing fragmentation)
+	bestIdx := -1
+	bestSim := 0.0
+	for i := range sc.Options {
+		existingJoined := strings.Join(sc.Options[i].Segments, "\n")
+		if normalizeReplyFingerprint(existingJoined) == fp {
+			bestIdx = i
+			bestSim = 1.0
+			break
+		}
+		if sim := diceBigramSimilarity(existingJoined, joined); sim >= 0.85 && sim > bestSim {
+			bestSim = sim
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		sc.Options[bestIdx].PickCount++
+		sc.Options[bestIdx].Disabled = false
+		sc.Options[bestIdx].LastPickedAt = nowStr
+		sc.UpdatedAt = nowStr
+		recomputeSceneProbabilities(sc)
+		return sc.Options[bestIdx]
+	}
+
+	// 3. Register brand-new human-validated reply phrasing as a new option!
+	newOpt := PlaybookOption{
+		ID:           fmt.Sprintf("opt_%s", shortSHA256([]byte(sc.ID+"|"+fp))[:8]),
+		Segments:     cleanSegs,
+		Source:       source,
+		PickCount:    1,
+		CreatedAt:    nowStr,
+		LastPickedAt: nowStr,
+	}
+	sc.Options = append(sc.Options, newOpt)
+	if len(sc.Options) > maxOptionsPerScene {
+		recomputeSceneProbabilities(sc)
+		sc.Options = sc.Options[:maxOptionsPerScene]
+	}
+	sc.UpdatedAt = nowStr
+	recomputeSceneProbabilities(sc)
+	for _, o := range sc.Options {
+		if o.ID == newOpt.ID {
+			return o
+		}
+	}
+	return newOpt
+}
+
+// RecordObservedHumanTurn records a real (Customer Question -> Human Reply) turn observed during
+// zero-red-dot silent scanning. Strictly deduplicated by turnKey (chatID:lastSelfMid) so each human reply
+// is counted exactly once, and automatically queues private GitHub vault upload.
+func (p *PlaybookBanditStore) RecordObservedHumanTurn(customerQuery string, humanSegments []string, turnKey string) (PlaybookScene, bool) {
+	q := strings.TrimSpace(customerQuery)
+	joined := strings.TrimSpace(strings.Join(humanSegments, "\n"))
+	if isTrivialChatText(q) || isTrivialChatText(joined) {
+		return PlaybookScene{}, false
+	}
+	key := strings.TrimSpace(turnKey)
+	if key == "" {
+		key = "fp:" + shortSHA256([]byte(normalizeReplyFingerprint(q)+"|"+normalizeReplyFingerprint(joined)))[:16]
+	}
+
+	p.mu.Lock()
+	if _, seen := p.bank.ObservedTurnKeys[key]; seen {
+		p.mu.Unlock()
+		return PlaybookScene{}, false
+	}
+	p.bank.ObservedTurnKeys[key] = time.Now().Unix()
+
+	sc := p.findOrCreateSceneLocked("", q, "")
+	appendUniqueSampleQuestion(sc, q)
+	// Enrich scene keywords gently from observed query
+	for _, k := range extractSceneKeywords(q) {
+		has := false
+		for _, ex := range sc.Keywords {
+			if ex == k {
+				has = true
+				break
+			}
+		}
+		if !has && len(sc.Keywords) < 10 {
+			sc.Keywords = append(sc.Keywords, k)
+		}
+	}
+	recordOptionPickLocked(sc, "", humanSegments, "silent_human")
+	scCopy := clonePlaybookScene(*sc)
+	p.persistLocked(true, fmt.Sprintf("playbook(silent): record human reply in scene %s (%d picks)", scCopy.ID, scCopy.TotalSelections))
+	p.mu.Unlock()
+	return scCopy, true
+}
+
+// RecordCardSelection records an explicit human click/edit/manual-reply action on a Draft Review Card,
+// updating frequencies, empirical probabilities, and syncing asynchronously to the private GitHub vault.
+func (p *PlaybookBanditStore) RecordCardSelection(sceneID, optionID, customerQuery, intentTitle string, finalSegments []string, source string) (PlaybookScene, PlaybookOption, bool) {
+	q := strings.TrimSpace(customerQuery)
+	joined := strings.TrimSpace(strings.Join(finalSegments, "\n"))
+	if isTrivialChatText(q) || isTrivialChatText(joined) {
+		return PlaybookScene{}, PlaybookOption{}, false
+	}
+	if strings.TrimSpace(source) == "" {
+		source = "card_picked"
+	}
+
+	p.mu.Lock()
+	sc := p.findOrCreateSceneLocked(sceneID, q, intentTitle)
+	appendUniqueSampleQuestion(sc, q)
+	opt := recordOptionPickLocked(sc, optionID, finalSegments, source)
+	scCopy := clonePlaybookScene(*sc)
+	p.persistLocked(true, fmt.Sprintf("playbook(review): human picked %s in scene %s (%d picks)", opt.ID, scCopy.ID, scCopy.TotalSelections))
+	p.mu.Unlock()
+	return scCopy, opt, true
+}
+
+// GraduationSampleResult holds the outcome of strict graduation checking + weighted empirical probability sampling.
+type GraduationSampleResult struct {
+	Allowed         bool
+	Scene           PlaybookScene
+	SelectedOption  PlaybookOption
+	MatchScore      float64
+	AuditNote       string
+	BlockReason     string
+	ProbBreakdown   string
+}
+
+// EvaluateGraduationAndSample strictly enforces the graduation-only auto-reply iron law:
+// ONLY when a scene has >= MinSamples (default 5) real human selections, matchScore >= MinScore (default 0.72),
+// AutoEnabled == true, at least one human-validated sentence option (PickCount >= OptionMinPicks >= 1, !Disabled),
+// AND the probabilistically drawn sentence passes live redline & outbound firewall checks, may it auto-send!
+func (p *PlaybookBanditStore) EvaluateGraduationAndSample(
+	cfg Config,
+	scene *PlaybookScene,
+	matchScore float64,
+	redlineCheckFn func(segments []string) (violation string, blocked bool),
+	rng *rand.Rand,
+) GraduationSampleResult {
+	res := GraduationSampleResult{MatchScore: matchScore}
+	if scene == nil {
+		res.BlockReason = "未命中仓库场景"
+		return res
+	}
+	sc := clonePlaybookScene(*scene)
+	recomputeSceneProbabilities(&sc)
+	res.Scene = sc
+
+	if !cfg.AIReplyProbAutoEnabled {
+		res.BlockReason = "未开启成熟场景按概率自动发送"
+		return res
+	}
+	if !sc.AutoEnabled {
+		res.BlockReason = fmt.Sprintf("场景「%s」已手动锁定仅人工审核", sc.Title)
+		return res
+	}
+	minSamples := effectiveSceneMinSamples(sc, cfg)
+	if sc.TotalSelections < minSamples {
+		res.BlockReason = fmt.Sprintf("场景「%s」尚未毕业（已累计人工选择 %d/%d 次，需满 %d 次才解锁概率自发）", sc.Title, sc.TotalSelections, minSamples, minSamples)
+		return res
+	}
+	if matchScore < cfg.AIReplyProbAutoMinScore {
+		res.BlockReason = fmt.Sprintf("场景「%s」匹配置信度 %.0f%% 低于毕业门禁 %.0f%%", sc.Title, matchScore*100, cfg.AIReplyProbAutoMinScore*100)
+		return res
+	}
+
+	minOptPicks := cfg.AIReplyProbOptionMinPicks
+	if minOptPicks < 1 {
+		minOptPicks = 1
+	}
+	// Collect ONLY human-validated sentence options (PickCount >= minOptPicks >= 1, never 0-pick unverified AI sentences!)
+	rawEligible := make([]PlaybookOption, 0, len(sc.Options))
+	rawWeightSum := 0
+	for _, opt := range sc.Options {
+		if opt.Disabled || opt.PickCount < minOptPicks || len(opt.Segments) == 0 {
+			continue
+		}
+		rawEligible = append(rawEligible, opt)
+		rawWeightSum += opt.PickCount
+	}
+	if len(rawEligible) == 0 || rawWeightSum <= 0 {
+		res.BlockReason = fmt.Sprintf("场景「%s」无满足最低选中次数（≥%d）的合格毕业句", sc.Title, minOptPicks)
+		return res
+	}
+
+	// Noise floor filter: if at least one option >= 5%, exclude < 5% outlier noise
+	hasMainstream := false
+	for _, opt := range rawEligible {
+		if float64(opt.PickCount)/float64(rawWeightSum) >= 0.05 {
+			hasMainstream = true
+			break
+		}
+	}
+	eligible := make([]PlaybookOption, 0, len(rawEligible))
+	weightSum := 0
+	for _, opt := range rawEligible {
+		if hasMainstream && float64(opt.PickCount)/float64(rawWeightSum) < 0.05 {
+			continue
+		}
+		eligible = append(eligible, opt)
+		weightSum += opt.PickCount
+	}
+	if len(eligible) == 0 || weightSum <= 0 {
+		eligible = rawEligible
+		weightSum = rawWeightSum
+	}
+
+	if rng == nil {
+		rng = rand.New(rand.NewSource(time.Now().UnixNano()))
+	}
+	roll := rng.Intn(weightSum)
+	acc := 0
+	pickedIdx := 0
+	for i, opt := range eligible {
+		acc += opt.PickCount
+		if roll < acc {
+			pickedIdx = i
+			break
+		}
+	}
+	chosen := eligible[pickedIdx]
+
+	// Live redline + outbound firewall check on the drawn sentence
+	if err := validateOutboundChatSegments(chosen.Segments); err != nil {
+		res.BlockReason = "抽中毕业句未通过物理出站防火墙: " + err.Error()
+		return res
+	}
+	if redlineCheckFn != nil {
+		if viol, blocked := redlineCheckFn(chosen.Segments); blocked {
+			res.BlockReason = fmt.Sprintf("抽中毕业句与最新硬红线冲突（%s），已自动拦截降级人工审核", viol)
+			return res
+		}
+	}
+
+	parts := make([]string, 0, len(eligible))
+	for i, opt := range eligible {
+		pct := math.Round(float64(opt.PickCount) / float64(weightSum) * 100)
+		parts = append(parts, fmt.Sprintf("选项#%d %.0f%%(%d次)", i+1, pct, opt.PickCount))
+	}
+	chosenPct := math.Round(float64(chosen.PickCount) / float64(weightSum) * 100)
+	res.Allowed = true
+	res.SelectedOption = chosen
+	res.ProbBreakdown = strings.Join(parts, " / ")
+	res.AuditNote = fmt.Sprintf("🎲 命中毕业场景「%s」（人工累计 %d 次 ≥ %d · 匹配 %.0f%%），按分布 [%s] 抽中选项#%d（%.0f%%）",
+		sc.Title, sc.TotalSelections, minSamples, matchScore*100, res.ProbBreakdown, pickedIdx+1, chosenPct)
+	return res
+}
+
+// ToggleSceneAuto toggles whether a scene is allowed to auto-send once graduated.
+func (p *PlaybookBanditStore) ToggleSceneAuto(sceneID string, autoEnabled bool) (PlaybookScene, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.bank.Scenes {
+		if p.bank.Scenes[i].ID == sceneID {
+			p.bank.Scenes[i].AutoEnabled = autoEnabled
+			p.bank.Scenes[i].UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+			scCopy := clonePlaybookScene(p.bank.Scenes[i])
+			p.persistLocked(true, fmt.Sprintf("playbook: toggle auto=%v on scene %s", autoEnabled, sceneID))
+			return scCopy, nil
+		}
+	}
+	return PlaybookScene{}, errors.New("未找到对应的话术场景")
+}
+
+// ToggleOptionDisabled enables or disables one reply option inside a scene.
+func (p *PlaybookBanditStore) ToggleOptionDisabled(sceneID, optionID string, disabled bool) (PlaybookScene, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.bank.Scenes {
+		if p.bank.Scenes[i].ID == sceneID {
+			for j := range p.bank.Scenes[i].Options {
+				if p.bank.Scenes[i].Options[j].ID == optionID {
+					p.bank.Scenes[i].Options[j].Disabled = disabled
+					recomputeSceneProbabilities(&p.bank.Scenes[i])
+					p.bank.Scenes[i].UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+					scCopy := clonePlaybookScene(p.bank.Scenes[i])
+					p.persistLocked(true, fmt.Sprintf("playbook: toggle option %s disabled=%v", optionID, disabled))
+					return scCopy, nil
+				}
+			}
+			return PlaybookScene{}, errors.New("未找到对应的话术选项")
+		}
+	}
+	return PlaybookScene{}, errors.New("未找到对应的话术场景")
+}
+
+// DeleteScene removes a scene cleanly from the local bank and syncs to the private vault.
+func (p *PlaybookBanditStore) DeleteScene(sceneID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	kept := make([]PlaybookScene, 0, len(p.bank.Scenes))
+	found := false
+	for _, sc := range p.bank.Scenes {
+		if sc.ID == sceneID {
+			found = true
+			continue
+		}
+		kept = append(kept, sc)
+	}
+	if !found {
+		return errors.New("未找到对应的话术场景")
+	}
+	p.bank.Scenes = kept
+	p.persistLocked(true, "playbook: delete scene "+sceneID)
+	return nil
+}
+
+// MergePlaybookBankJSON merges remote and local playbook_bank/scenes.json conflict-free by taking max pick counts
+// per option and unioning scenes & observed turn keys, so concurrent desktop/cloud pushes never lose human training data.
+func MergePlaybookBankJSON(remoteRaw, localRaw []byte) []byte {
+	var rem, loc PlaybookBank
+	_ = json.Unmarshal(remoteRaw, &rem)
+	_ = json.Unmarshal(localRaw, &loc)
+	merged := mergePlaybookBanks(rem, loc)
+	out, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return localRaw
+	}
+	return out
+}
+
+func mergePlaybookBanks(rem, loc PlaybookBank) PlaybookBank {
+	out := PlaybookBank{
+		Version:          1,
+		UpdatedAt:        time.Now().Format("2006-01-02 15:04:05"),
+		ObservedTurnKeys: make(map[string]int64),
+		Scenes:           []PlaybookScene{},
+	}
+	for k, v := range rem.ObservedTurnKeys {
+		out.ObservedTurnKeys[k] = v
+	}
+	for k, v := range loc.ObservedTurnKeys {
+		if cur, ok := out.ObservedTurnKeys[k]; !ok || v > cur {
+			out.ObservedTurnKeys[k] = v
+		}
+	}
+	byID := make(map[string]*PlaybookScene)
+	order := make([]string, 0)
+	addScene := func(sc PlaybookScene, preferLocalMeta bool) {
+		ex, ok := byID[sc.ID]
+		if !ok {
+			cp := clonePlaybookScene(sc)
+			byID[sc.ID] = &cp
+			order = append(order, sc.ID)
+			return
+		}
+		if preferLocalMeta && sc.UpdatedAt >= ex.UpdatedAt {
+			ex.AutoEnabled = sc.AutoEnabled
+			if sc.Title != "" {
+				ex.Title = sc.Title
+			}
+			if sc.MinSamplesOverride > 0 {
+				ex.MinSamplesOverride = sc.MinSamplesOverride
+			}
+		}
+		kwSet := make(map[string]struct{}, len(ex.Keywords))
+		for _, k := range ex.Keywords {
+			kwSet[k] = struct{}{}
+		}
+		for _, k := range sc.Keywords {
+			if _, ok := kwSet[k]; !ok {
+				kwSet[k] = struct{}{}
+				ex.Keywords = append(ex.Keywords, k)
+			}
+		}
+		for _, sq := range sc.SampleQuestions {
+			appendUniqueSampleQuestion(ex, sq)
+		}
+		optByID := make(map[string]int, len(ex.Options))
+		for i, o := range ex.Options {
+			optByID[o.ID] = i
+		}
+		for _, o := range sc.Options {
+			if idx, ok := optByID[o.ID]; ok {
+				if o.PickCount > ex.Options[idx].PickCount {
+					ex.Options[idx].PickCount = o.PickCount
+				}
+				if o.LastPickedAt > ex.Options[idx].LastPickedAt {
+					ex.Options[idx].LastPickedAt = o.LastPickedAt
+				}
+				if preferLocalMeta && sc.UpdatedAt >= ex.UpdatedAt {
+					ex.Options[idx].Disabled = o.Disabled
+				}
+			} else {
+				oCopy := o
+				oCopy.Segments = append([]string(nil), o.Segments...)
+				ex.Options = append(ex.Options, oCopy)
+			}
+		}
+		if sc.UpdatedAt > ex.UpdatedAt {
+			ex.UpdatedAt = sc.UpdatedAt
+		}
+	}
+	for _, sc := range rem.Scenes {
+		addScene(sc, false)
+	}
+	for _, sc := range loc.Scenes {
+		addScene(sc, true)
+	}
+	for _, id := range order {
+		sc := byID[id]
+		recomputeSceneProbabilities(sc)
+		out.Scenes = append(out.Scenes, *sc)
+	}
+	return out
+}
+
+// MergeFromRemoteJSON merges a remote playbook bank JSON into memory and persists locally without re-queuing upload.
+func (p *PlaybookBanditStore) MergeFromRemoteJSON(remoteRaw []byte) bool {
+	var rem PlaybookBank
+	if json.Unmarshal(remoteRaw, &rem) != nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prevJSON, _ := json.Marshal(p.bank)
+	p.bank = mergePlaybookBanks(rem, p.bank)
+	nextJSON, _ := json.Marshal(p.bank)
+	if string(prevJSON) == string(nextJSON) {
+		return false
+	}
+	p.persistLocked(false, "")
+	return true
+}
+
+// ExtractHumanQATurns extracts every chronological (Customer Question Burst -> Human Reply Burst) pair from
+// scraped private chat messages so silent learning can record real human reply frequencies & probabilities.
+type ObservedQATurn struct {
+	CustomerText   string
+	HumanSegments  []string
+	LastSelfMid    string
+	ContextSnippet string
+}
+
+func ExtractHumanQATurns(messages []ChatMessageContext) []ObservedQATurn {
+	var turns []ObservedQATurn
+	type burst struct {
+		role    string
+		texts   []string
+		lastMid string
+	}
+	var bursts []burst
+	for _, m := range messages {
+		if m.Role == "system" {
+			continue
+		}
+		t := strings.TrimSpace(m.Text)
+		if t == "" {
+			continue
+		}
+		if len(bursts) > 0 && bursts[len(bursts)-1].role == m.Role {
+			bursts[len(bursts)-1].texts = append(bursts[len(bursts)-1].texts, t)
+			if strings.TrimSpace(m.Mid) != "" {
+				bursts[len(bursts)-1].lastMid = strings.TrimSpace(m.Mid)
+			}
+		} else {
+			bursts = append(bursts, burst{
+				role:    m.Role,
+				texts:   []string{t},
+				lastMid: strings.TrimSpace(m.Mid),
+			})
+		}
+	}
+	for i := 0; i+1 < len(bursts); i++ {
+		if bursts[i].role != "customer" || bursts[i+1].role != "self" {
+			continue
+		}
+		custText := strings.TrimSpace(strings.Join(bursts[i].texts, "\n"))
+		humanSegs := bursts[i+1].texts
+		if isTrivialChatText(custText) || isTrivialChatText(strings.Join(humanSegs, "\n")) {
+			continue
+		}
+		var ctxLines []string
+		start := i - 1
+		if start < 0 {
+			start = 0
+		}
+		for j := start; j <= i+1 && j < len(bursts); j++ {
+			who := "客户"
+			if bursts[j].role == "self" {
+				who = "人工(我方)"
+			}
+			ctxLines = append(ctxLines, who+": "+strings.Join(bursts[j].texts, " / "))
+		}
+		turns = append(turns, ObservedQATurn{
+			CustomerText:   custText,
+			HumanSegments:  append([]string(nil), humanSegs...),
+			LastSelfMid:    bursts[i+1].lastMid,
+			ContextSnippet: strings.Join(ctxLines, "\n"),
+		})
+	}
+	return turns
+}

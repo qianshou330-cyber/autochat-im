@@ -19,13 +19,14 @@ const (
 	maxLearningProposals      = 60
 )
 
-// ManualReplySample records one authentic human reply to a customer so AI can learn from it.
+// ManualReplySample records one authentic human reply or silent-read private/group conversation so AI can learn from it.
 type ManualReplySample struct {
 	ID             string `json:"id"`
 	ChatID         string `json:"chat_id"`
 	ContactName    string `json:"contact_name"`
 	MatchedKeyword string `json:"matched_keyword,omitempty"`
-	Source         string `json:"source"` // "draft_edited" | "manual_card" | "manual_left_im"
+	Source         string `json:"source"` // "draft_edited" | "manual_card" | "manual_left_im" | "silent_read_private" | "silent_read_group"
+	IsCustomerTurn bool   `json:"is_customer_turn,omitempty"`
 	CustomerText   string `json:"customer_text"`
 	AIOriginalText string `json:"ai_original_text,omitempty"`
 	HumanReplyText string `json:"human_reply_text"`
@@ -44,26 +45,39 @@ func (m ManualReplySample) SourceLabel() string {
 		return "人工在标黄卡片手写回复"
 	case "manual_left_im":
 		return "人工在左屏直接回复"
+	case "silent_read_private":
+		return "无红点已读私聊"
+	case "silent_read_group":
+		return "免打扰/已读群聊"
 	default:
 		return "人工回复"
 	}
 }
 
-// LearningProposal holds one hourly AI-distilled Markdown archive addendum awaiting human approval.
+// LearningProposal holds one AI-distilled self-evolution addendum awaiting human approval.
 type LearningProposal struct {
-	ID             string   `json:"id"`
-	Status         string   `json:"status"` // "pending_approval" | "approved_local" | "uploaded_cloud" | "rejected"
-	SampleCount    int      `json:"sample_count"`
-	SampleContacts []string `json:"sample_contacts,omitempty"`
-	Heading        string   `json:"heading"`
-	Summary        string   `json:"summary"`
-	Markdown       string   `json:"markdown"`
-	UsedChannel    string   `json:"used_channel,omitempty"`
-	UsedModel      string   `json:"used_model,omitempty"`
-	LatencyMs      int64    `json:"latency_ms,omitempty"`
-	CreatedAt      string   `json:"created_at"`
-	ApprovedAt     string   `json:"approved_at,omitempty"`
-	UploadError    string   `json:"upload_error,omitempty"`
+	ID                 string                     `json:"id"`
+	Status             string                     `json:"status"` // "pending_approval" | "approved_local" | "uploaded_cloud" | "rejected" | "reverted"
+	SampleCount        int                        `json:"sample_count"`
+	SampleContacts     []string                   `json:"sample_contacts,omitempty"`
+	SampleSources      []string                   `json:"sample_sources,omitempty"`
+	Heading            string                     `json:"heading"`
+	Summary            string                     `json:"summary"`
+	Markdown           string                     `json:"markdown"`
+	ConflictWarnings   []string                   `json:"conflict_warnings,omitempty"`
+	ProfileUpdates     []LearnedProfileUpdate     `json:"profile_updates,omitempty"`
+	StyleOptimizations []string                   `json:"style_optimizations,omitempty"`
+	BriefingCandidates []LearnedBriefingCandidate `json:"briefing_candidates,omitempty"`
+	UsedChannel        string                     `json:"used_channel,omitempty"`
+	UsedModel          string                     `json:"used_model,omitempty"`
+	LatencyMs          int64                      `json:"latency_ms,omitempty"`
+	CreatedAt          string                     `json:"created_at"`
+	ApprovedAt         string                     `json:"approved_at,omitempty"`
+	CloudSynced        bool                       `json:"cloud_synced,omitempty"`
+	CloudSyncError     string                     `json:"cloud_sync_error,omitempty"`
+	VaultSynced        bool                       `json:"vault_synced,omitempty"`
+	Reverted           bool                       `json:"reverted,omitempty"`
+	UploadError        string                     `json:"upload_error,omitempty"`
 }
 
 // LearningSnapshot is exposed in /api/state, /api/ai/state, and SSE "ai_learning_update".
@@ -73,16 +87,18 @@ type LearningSnapshot struct {
 	PendingSamples  int                `json:"pending_samples"`
 	PendingApproval int                `json:"pending_approval"`
 	TotalSamples    int                `json:"total_samples"`
+	LearnedChars    int                `json:"learned_chars"`
 	LastDigestAt    string             `json:"last_digest_at,omitempty"`
 	NextDigestAt    string             `json:"next_digest_at,omitempty"`
 	LastError       string             `json:"last_error,omitempty"`
 	Proposals       []LearningProposal `json:"proposals"`
 }
 
-// LearningService captures manual replies, runs hourly AI distillation, and gates archive uploads on human approval.
+// LearningService captures manual/silent conversations, runs AI distillation, and gates archive commits on human approval.
 type LearningService struct {
 	bot    *Bot
 	appDir string
+	vault  *VaultService
 
 	mu           sync.Mutex
 	digestMu     sync.Mutex
@@ -106,6 +122,12 @@ func NewLearningService(bot *Bot, appDir string) *LearningService {
 	}
 	ls.loadPersisted()
 	return ls
+}
+
+func (l *LearningService) SetVault(v *VaultService) {
+	l.mu.Lock()
+	l.vault = v
+	l.mu.Unlock()
 }
 
 func (l *LearningService) poolPath() string {
@@ -157,6 +179,7 @@ func (l *LearningService) broadcastUpdate() {
 
 // Snapshot returns a concurrency-safe copy of the learning status & proposals list.
 func (l *LearningService) Snapshot() LearningSnapshot {
+	learnedChars := len([]rune(LoadLearnedMemory(l.appDir)))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -184,6 +207,7 @@ func (l *LearningService) Snapshot() LearningSnapshot {
 		PendingSamples:  pendingSamples,
 		PendingApproval: pendingApproval,
 		TotalSamples:    len(l.samples),
+		LearnedChars:    learnedChars,
 		LastError:       l.lastError,
 		Proposals:       props,
 	}
@@ -196,15 +220,16 @@ func (l *LearningService) Snapshot() LearningSnapshot {
 	return snap
 }
 
-// RecordManualSample deduplicates and appends one human reply sample to the learning pool.
+// RecordManualSample deduplicates and appends one human reply or silent conversation sample to the learning pool.
 func (l *LearningService) RecordManualSample(sp ManualReplySample) bool {
 	sp.HumanReplyText = strings.TrimSpace(sp.HumanReplyText)
-	if sp.HumanReplyText == "" {
+	sp.CustomerText = strings.TrimSpace(sp.CustomerText)
+	sp.ContextSnippet = strings.TrimSpace(sp.ContextSnippet)
+	if sp.HumanReplyText == "" && (!sp.IsCustomerTurn || (sp.CustomerText == "" && sp.ContextSnippet == "")) {
 		return false
 	}
 	sp.ContactName = strings.TrimSpace(sp.ContactName)
 	sp.ChatID = strings.TrimSpace(sp.ChatID)
-	sp.CustomerText = strings.TrimSpace(sp.CustomerText)
 	sp.AIOriginalText = strings.TrimSpace(sp.AIOriginalText)
 	sp.LastSelfMid = strings.TrimSpace(sp.LastSelfMid)
 	if sp.CapturedAt == "" {
@@ -214,7 +239,7 @@ func (l *LearningService) RecordManualSample(sp ManualReplySample) bool {
 		if sp.ChatID != "" && sp.LastSelfMid != "" {
 			sp.DedupKey = "mid:" + sp.ChatID + ":" + sp.LastSelfMid
 		} else {
-			fp := shortSHA256([]byte(sp.ChatID + "|" + sp.CustomerText + "|" + sp.HumanReplyText))[:16]
+			fp := shortSHA256([]byte(sp.ChatID + "|" + sp.Source + "|" + sp.CustomerText + "|" + sp.HumanReplyText))[:16]
 			sp.DedupKey = "fp:" + fp
 		}
 	}
@@ -240,13 +265,13 @@ func (l *LearningService) RecordManualSample(sp ManualReplySample) bool {
 	l.mu.Unlock()
 
 	if l.bot != nil {
-		l.bot.Log("info", "🧠 已捕获 1 条人工真实回复（%s · 客户「%s」），待整理学习样本共 %d 条", sp.SourceLabel(), sp.ContactName, pendingCnt)
+		l.bot.Log("info", "🧠 已捕获 1 条实战学习样本（%s · 对象「%s」），待整理样本共 %d 条", sp.SourceLabel(), sp.ContactName, pendingCnt)
 	}
 	l.broadcastUpdate()
 	return true
 }
 
-// HasDedupKey checks whether a given left-IM manual reply mid was already captured.
+// HasDedupKey checks whether a given reply/turn dedup key was already captured.
 func (l *LearningService) HasDedupKey(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -258,12 +283,12 @@ func (l *LearningService) HasDedupKey(key string) bool {
 	return false
 }
 
-// DigestPendingSamplesNow distills all un-digested manual replies into a single LearningProposal
-// requiring explicit human approval before writing to any memory archive.
+// DigestPendingSamplesNow distills all un-digested samples into a single structured LearningProposal
+// with deduplication and redline conflict warnings, requiring explicit human approval before commit.
 func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Config) (LearningProposal, error) {
 	cfg.Normalize()
 	if strings.TrimSpace(cfg.AIReplyPrimaryKey) == "" && (!cfg.AIReplyFallbackEnabled || strings.TrimSpace(cfg.AIReplyFallbackKey) == "") {
-		return LearningProposal{}, errors.New("请先在「④ AI 大模型通道」填写 API Key 才能整理人工回复学习记录")
+		return LearningProposal{}, errors.New("请先在「④ AI 大模型通道」填写 API Key 才能整理学习记录")
 	}
 
 	l.digestMu.Lock()
@@ -284,13 +309,14 @@ func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Confi
 		l.lastError = ""
 		l.mu.Unlock()
 		l.broadcastUpdate()
-		return LearningProposal{}, errors.New("当前没有新增的人工回复样本需要整理（人工修改草稿或直接在左屏回复后会自动收录）")
+		return LearningProposal{}, errors.New("当前没有新增的实战/静默学习样本需要整理")
 	}
 
 	baseMem, _ := LoadCombinedMemoryArchive(l.appDir)
 	outline := ExtractMemoryOutline(baseMem)
+	existingLearned := LoadLearnedMemory(l.appDir)
 
-	digestRes, err := GenerateLearningDigest(ctx, cfg, pending, outline)
+	digestRes, err := GenerateLearningDigestV2(ctx, cfg, pending, outline, cfg.AIReplyHardRedlines, existingLearned)
 	if err != nil {
 		l.mu.Lock()
 		l.lastError = err.Error()
@@ -300,32 +326,44 @@ func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Confi
 	}
 
 	contactSeen := make(map[string]struct{})
+	sourceSeen := make(map[string]struct{})
 	contacts := make([]string, 0, len(pending))
+	sources := make([]string, 0, 4)
 	sampleIDs := make(map[string]struct{}, len(pending))
 	for _, s := range pending {
 		sampleIDs[s.ID] = struct{}{}
-		name := strings.TrimSpace(s.ContactName)
-		if name != "" {
+		if name := strings.TrimSpace(s.ContactName); name != "" {
 			if _, ok := contactSeen[name]; !ok {
 				contactSeen[name] = struct{}{}
 				contacts = append(contacts, name)
+			}
+		}
+		if lbl := s.SourceLabel(); lbl != "" {
+			if _, ok := sourceSeen[lbl]; !ok {
+				sourceSeen[lbl] = struct{}{}
+				sources = append(sources, lbl)
 			}
 		}
 	}
 
 	now := time.Now()
 	prop := LearningProposal{
-		ID:             fmt.Sprintf("lp_%d_%s", now.UnixMilli(), shortSHA256([]byte(digestRes.Markdown))[:6]),
-		Status:         "pending_approval",
-		SampleCount:    len(pending),
-		SampleContacts: contacts,
-		Heading:        digestRes.Heading,
-		Summary:        digestRes.Summary,
-		Markdown:       digestRes.Markdown,
-		UsedChannel:    digestRes.UsedChannel,
-		UsedModel:      digestRes.UsedModel,
-		LatencyMs:      digestRes.LatencyMs,
-		CreatedAt:      now.Format("2006-01-02 15:04:05"),
+		ID:                 fmt.Sprintf("lp_%d_%s", now.UnixMilli(), shortSHA256([]byte(digestRes.Markdown))[:6]),
+		Status:             "pending_approval",
+		SampleCount:        len(pending),
+		SampleContacts:     contacts,
+		SampleSources:      sources,
+		Heading:            digestRes.Heading,
+		Summary:            digestRes.Summary,
+		Markdown:           digestRes.Markdown,
+		ConflictWarnings:   digestRes.ConflictWarnings,
+		ProfileUpdates:     digestRes.ProfileUpdates,
+		StyleOptimizations: digestRes.StyleOptimizations,
+		BriefingCandidates: digestRes.BriefingCandidates,
+		UsedChannel:        digestRes.UsedChannel,
+		UsedModel:          digestRes.UsedModel,
+		LatencyMs:          digestRes.LatencyMs,
+		CreatedAt:          now.Format("2006-01-02 15:04:05"),
 	}
 
 	l.mu.Lock()
@@ -342,14 +380,66 @@ func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Confi
 	l.mu.Unlock()
 
 	if l.bot != nil {
-		l.bot.Log("ok", "🧠 已整理 %d 条人工回复生成档案学习提案（%s），请审核同意后再写入上传！", prop.SampleCount, prop.Summary)
+		if len(prop.ConflictWarnings) > 0 {
+			l.bot.Log("warn", "🧠⚠️ 已整理 %d 条样本生成进化提案（发现 %d 条硬红线冲突提醒，请人工仔细核对后再同意！）", prop.SampleCount, len(prop.ConflictWarnings))
+		} else {
+			l.bot.Log("ok", "🧠 已整理 %d 条样本生成自我进化提案（%s），请审核同意后同步入库！", prop.SampleCount, prop.Summary)
+		}
 	}
 	l.broadcastUpdate()
 	return prop, nil
 }
 
-// ApproveProposal commits an approved (optionally human-edited) proposal to memory_learned.md
-// immediately and uploads it to the remote Google Docs Apps Script URL if configured.
+func (l *LearningService) syncLearnedToVaultAndCloud(ctx context.Context, cfg Config, prop *LearningProposal) {
+	learnedAll := LoadLearnedMemory(l.appDir)
+	// Track 2: Private GitHub Knowledge Vault mirror + async auto-upload
+	l.mu.Lock()
+	vault := l.vault
+	l.mu.Unlock()
+	if vault != nil {
+		if learnedAll != "" {
+			if err := vault.WriteLocalAndQueue("knowledge/learned_memory.md", []byte(learnedAll+"\n"), "knowledge: update approved learned_memory.md"); err == nil && prop != nil {
+				prop.VaultSynced = true
+			}
+		}
+		if prop != nil && len(prop.StyleOptimizations) > 0 {
+			var sb strings.Builder
+			sb.WriteString("# AutoChat AI 自我进化优化准则\n\n")
+			sb.WriteString(fmt.Sprintf("> 更新时间：%s\n\n", time.Now().Format("2006-01-02 15:04:05")))
+			for _, r := range prop.StyleOptimizations {
+				sb.WriteString("- " + strings.TrimSpace(r) + "\n")
+			}
+			_ = vault.WriteLocalAndQueue("knowledge/style_rules.md", []byte(sb.String()), "knowledge: update style_rules.md")
+		}
+		if prop != nil {
+			for _, pu := range prop.ProfileUpdates {
+				if strings.TrimSpace(pu.ContactName) == "" {
+					continue
+				}
+				h8 := shortSHA256([]byte("profile:" + strings.TrimSpace(pu.ContactName)))[:8]
+				body := fmt.Sprintf("# 客户进展档案：%s\n> 更新时间：%s\n\n- 最新状态：%s\n- 应对要点：%s\n",
+					strings.TrimSpace(pu.ContactName), time.Now().Format("2006-01-02 15:04:05"), strings.TrimSpace(pu.Progress), strings.TrimSpace(pu.NextStrategy))
+				_ = vault.WriteLocalAndQueue("knowledge/customer_profiles/profile_"+h8+".md", []byte(body), "knowledge: update customer profile "+h8)
+			}
+		}
+	}
+
+	// Track 3: AutoChat Cloud Server bidirectional learned memory sync
+	if strings.TrimSpace(cfg.SyncServerURL) != "" {
+		if err := PushLearnedMemoryToRemoteServer(ctx, cfg.SyncServerURL, cfg.SyncToken, learnedAll); err != nil {
+			if prop != nil {
+				prop.CloudSynced = false
+				prop.CloudSyncError = err.Error()
+			}
+		} else if prop != nil {
+			prop.CloudSynced = true
+			prop.CloudSyncError = ""
+		}
+	}
+}
+
+// ApproveProposal commits an approved (optionally human-edited) proposal via 4-track persistence:
+// Local memory_learned.md (+ ContactNotes) -> Private GitHub Vault -> AutoChat Cloud Server -> Optional Google Docs Apps Script.
 func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, proposalID, editedMarkdown string) (LearningProposal, MemoryMeta, error) {
 	cfg.Normalize()
 	l.mu.Lock()
@@ -376,34 +466,48 @@ func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, propo
 	}
 	prop.Markdown = md
 
-	// Step 1: Always commit to local memory_learned.md first so AI immediately learns & read-only sync never overwrites it.
-	meta, err := AppendLearnedMemory(l.appDir, prop.Heading, prop.Markdown)
+	// Track 1: Local memory_learned.md (with proposal anchor for 1-click revert) + ContactNotes
+	meta, err := AppendLearnedMemoryWithID(l.appDir, prop.ID, prop.Heading, prop.Markdown)
 	if err != nil {
 		return prop, meta, fmt.Errorf("写入本地增量记忆失败: %w", err)
+	}
+	for _, pu := range prop.ProfileUpdates {
+		if strings.TrimSpace(pu.ContactName) != "" && strings.TrimSpace(pu.Progress) != "" {
+			AppendContactNote(l.appDir, "learned:"+strings.TrimSpace(pu.ContactName), strings.TrimSpace(pu.ContactName), ContactNoteEntry{
+				CustomerMsg:   "【静默进化归档】",
+				IntentSummary: truncateRunes(pu.Progress, 80),
+				ReplySummary:  truncateRunes(pu.NextStrategy, 80),
+				MatchedTarget: pu.ContactName,
+			})
+		}
 	}
 
 	prop.ApprovedAt = time.Now().Format("2006-01-02 15:04:05")
 	prop.Status = "approved_local"
+	prop.Reverted = false
 	prop.UploadError = ""
 
-	// Step 2: If a bidirectional Google Apps Script upload URL is configured, upload directly to Google Docs V3!
+	// Track 2 & 3: Private GitHub Vault + AutoChat Cloud Server
+	l.syncLearnedToVaultAndCloud(ctx, cfg, &prop)
+
+	// Track 4: Optional Google Docs Apps Script writeback
 	uploadURL := EffectiveMemoryUploadURL(cfg)
 	if uploadURL != "" {
 		if uerr := UploadApprovedMemoryToRemote(ctx, uploadURL, prop.Heading, prop.Markdown); uerr != nil {
 			prop.UploadError = uerr.Error()
 			if l.bot != nil {
-				l.bot.Log("warn", "🧠 人工已同意学习提案并本地立即生效，但回写云端文档暂未成功（可稍后点重传）: %v", uerr)
+				l.bot.Log("warn", "🧠 人工已同意提案并本地立即生效，但回写 Google 文档暂未成功（可稍后点重传）: %v", uerr)
 			}
 		} else {
 			prop.Status = "uploaded_cloud"
 			prop.UploadError = ""
 			if l.bot != nil {
-				l.bot.Log("ok", "☁️ 人工同意审核：学习归档已同步上传写入 Google 文档并本地生效！")
+				l.bot.Log("ok", "☁️ 人工同意审核：学习归档已四轨同步（本地 + 私有仓库/云端 + Google 文档）立即生效！")
 			}
 		}
 	} else {
 		if l.bot != nil {
-			l.bot.Log("ok", "📘 人工同意审核：学习归档已写入私有记忆档案并立即生效（配置双向 Apps Script 地址后可自动直传 Google 文档）")
+			l.bot.Log("ok", "📘 人工同意审核：学习归档已写入本地进化记忆并自动同步仓库/云端立即生效！")
 		}
 	}
 
@@ -422,6 +526,97 @@ func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, propo
 	}
 	l.broadcastUpdate()
 	return prop, meta, nil
+}
+
+// ApproveAllPending batch-approves all pending proposals that have ZERO redline conflict warnings.
+// Proposals with ConflictWarnings are safely skipped for explicit human review.
+func (l *LearningService) ApproveAllPending(ctx context.Context, cfg Config) (approved int, skippedConflicted int, err error) {
+	l.mu.Lock()
+	var safeIDs []string
+	for _, p := range l.proposals {
+		if p.Status != "pending_approval" {
+			continue
+		}
+		if len(p.ConflictWarnings) > 0 {
+			skippedConflicted++
+			continue
+		}
+		safeIDs = append(safeIDs, p.ID)
+	}
+	l.mu.Unlock()
+
+	for _, id := range safeIDs {
+		if _, _, aerr := l.ApproveProposal(ctx, cfg, id, ""); aerr != nil {
+			err = aerr
+		} else {
+			approved++
+		}
+	}
+	return approved, skippedConflicted, err
+}
+
+// RevertProposal cleanly rolls back an already-approved proposal from memory_learned.md and syncs Vault/Cloud.
+func (l *LearningService) RevertProposal(ctx context.Context, cfg Config, proposalID string) (LearningProposal, MemoryMeta, error) {
+	cfg.Normalize()
+	meta, removed, err := RevertLearnedMemoryProposal(l.appDir, proposalID)
+	if err != nil {
+		return LearningProposal{}, meta, err
+	}
+
+	l.mu.Lock()
+	var prop LearningProposal
+	found := false
+	for i := range l.proposals {
+		if l.proposals[i].ID == proposalID {
+			l.proposals[i].Status = "reverted"
+			l.proposals[i].Reverted = true
+			prop = l.proposals[i]
+			found = true
+			break
+		}
+	}
+	if found {
+		l.persistProposalsLocked()
+	}
+	l.mu.Unlock()
+	if !found && !removed {
+		return LearningProposal{}, meta, errors.New("未找到可撤销的提案记录")
+	}
+
+	l.syncLearnedToVaultAndCloud(ctx, cfg, nil)
+	if l.bot != nil {
+		l.bot.Log("info", "↩️ 已精准撤销回滚学习提案 %s（本地与仓库/云端已同步恢复）", proposalID)
+		l.bot.broadcast("ai_memory_update", meta)
+	}
+	l.broadcastUpdate()
+	return prop, meta, nil
+}
+
+// PreviewCompaction generates an AI-compacted preview of memory_learned.md without modifying disk yet.
+func (l *LearningService) PreviewCompaction(ctx context.Context, cfg Config) (CompactionPreviewResult, error) {
+	cfg.Normalize()
+	learned := LoadLearnedMemory(l.appDir)
+	return CompactLearnedMemoryWithAI(ctx, cfg, learned, cfg.AIReplyHardRedlines)
+}
+
+// ApplyCompaction replaces memory_learned.md atomically (saving .bak) after human confirmation and syncs Vault/Cloud.
+func (l *LearningService) ApplyCompaction(ctx context.Context, cfg Config, compactedMarkdown string) (MemoryMeta, error) {
+	cfg.Normalize()
+	md := strings.TrimSpace(compactedMarkdown)
+	if md == "" {
+		return MemoryMeta{}, errors.New("整合后的记忆正文不能为空")
+	}
+	meta, err := SaveLearnedMemoryRaw(l.appDir, md)
+	if err != nil {
+		return meta, err
+	}
+	l.syncLearnedToVaultAndCloud(ctx, cfg, nil)
+	if l.bot != nil {
+		l.bot.Log("ok", "✨ 已应用进化记忆瘦身整合（保留 .bak 备份，当前增量 %d 字并已同步仓库/云端）", len([]rune(md)))
+		l.bot.broadcast("ai_memory_update", meta)
+	}
+	l.broadcastUpdate()
+	return meta, nil
 }
 
 // RetryUploadProposal retries pushing an already-approved local proposal to the configured remote archive URL.

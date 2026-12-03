@@ -39,13 +39,16 @@ type SyncManifest struct {
 
 // SyncImportStats summarizes an import / pull / push sync operation.
 type SyncImportStats struct {
-	ConfigRestored bool `json:"config_restored"`
-	AvatarsAdded   int  `json:"avatars_added"`
-	AvatarsSkipped int  `json:"avatars_skipped"`
-	DiningAdded    int  `json:"dining_added"`
-	DiningSkipped  int  `json:"dining_skipped"`
-	MemorySynced   bool `json:"memory_synced,omitempty"`
-	MemoryChars    int  `json:"memory_chars,omitempty"`
+	ConfigRestored       bool `json:"config_restored"`
+	AvatarsAdded         int  `json:"avatars_added"`
+	AvatarsSkipped       int  `json:"avatars_skipped"`
+	DiningAdded          int  `json:"dining_added"`
+	DiningSkipped        int  `json:"dining_skipped"`
+	MemorySynced         bool `json:"memory_synced,omitempty"`
+	MemoryChars          int  `json:"memory_chars,omitempty"`
+	LearnedSynced        bool `json:"learned_synced,omitempty"`
+	LearnedChars         int  `json:"learned_chars,omitempty"`
+	PlaybookScenesSynced int  `json:"playbook_scenes_synced,omitempty"`
 }
 
 // sanitizeImportedBrowserPath clears a cross-OS browser path (e.g. Windows "C:\..." imported onto Linux
@@ -71,12 +74,13 @@ func ExportSyncZip(w io.Writer, appDir string, cfg Config) error {
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 
-	// Strip sync_token, AI API keys, and AI customer-service password from portable zip backups so secrets aren't inadvertently archived.
+	// Strip sync_token, AI API keys, GitHub Vault PAT, and AI customer-service password from portable zip backups so secrets aren't inadvertently archived.
 	exportCfg := cfg
 	exportCfg.SyncToken = ""
 	exportCfg.AIReplyPrimaryKey = ""
 	exportCfg.AIReplyFallbackKey = ""
 	exportCfg.AIReplyPassword = ""
+	exportCfg.AIReplyVaultToken = ""
 	exportCfg.Normalize()
 
 	cfgBytes, err := json.MarshalIndent(exportCfg, "", "  ")
@@ -91,13 +95,19 @@ func ExportSyncZip(w io.Writer, appDir string, cfg Config) error {
 		return err
 	}
 
-	// Include local memory archive, approved learned memory, proposals, rolling contact notes, and follow-up ledger if present
-	for _, extraName := range []string{memoryArchiveFileName, memoryLearnedFileName, contactNotesFileName, learningProposalsFileName, followUpStateFileName} {
+	// Include local memory archive, approved learned memory, proposals, rolling contact notes, follow-up ledger, silent watermarks, and playbook bank if present
+	for _, extraName := range []string{memoryArchiveFileName, memoryLearnedFileName, contactNotesFileName, learningProposalsFileName, followUpStateFileName, autoReplySilentWatermarksFileName} {
 		raw, rerr := os.ReadFile(filepath.Join(appDir, extraName))
 		if rerr != nil || len(raw) == 0 {
 			continue
 		}
 		if ef, cerr := zw.Create(extraName); cerr == nil {
+			_, _ = ef.Write(raw)
+		}
+	}
+	pbPath := filepath.Join(appDir, vaultCacheDirName, filepath.FromSlash(playbookScenesRelPath))
+	if raw, rerr := os.ReadFile(pbPath); rerr == nil && len(raw) > 0 {
+		if ef, cerr := zw.Create("vault_cache/" + playbookScenesRelPath); cerr == nil {
 			_, _ = ef.Write(raw)
 		}
 	}
@@ -166,6 +176,9 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		if strings.TrimSpace(target.AIReplyPassword) == "" && currentCfg.AIReplyPassword != "" {
 			target.AIReplyPassword = currentCfg.AIReplyPassword
 		}
+		if strings.TrimSpace(target.AIReplyVaultToken) == "" && currentCfg.AIReplyVaultToken != "" {
+			target.AIReplyVaultToken = currentCfg.AIReplyVaultToken
+		}
 	}
 
 	trimmed := bytes.TrimSpace(raw)
@@ -218,7 +231,7 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		}
 		// Strip optional single top-level wrapper folder if user zipped a directory manually
 		parts := strings.Split(clean, "/")
-		if len(parts) >= 2 && parts[0] != "avatars" && parts[0] != "dining_photos" && (parts[1] == "config.json" || parts[1] == memoryArchiveFileName || parts[1] == memoryLearnedFileName || parts[1] == contactNotesFileName || parts[1] == learningProposalsFileName || parts[1] == followUpStateFileName || parts[1] == "avatars" || parts[1] == "dining_photos") {
+		if len(parts) >= 2 && parts[0] != "avatars" && parts[0] != "dining_photos" && parts[0] != "vault_cache" && (parts[1] == "config.json" || parts[1] == memoryArchiveFileName || parts[1] == memoryLearnedFileName || parts[1] == contactNotesFileName || parts[1] == learningProposalsFileName || parts[1] == followUpStateFileName || parts[1] == autoReplySilentWatermarksFileName || parts[1] == "vault_cache" || parts[1] == "avatars" || parts[1] == "dining_photos") {
 			clean = strings.Join(parts[1:], "/")
 		}
 
@@ -279,6 +292,23 @@ func ImportSyncData(appDir string, raw []byte, currentCfg Config) (Config, SyncI
 		if clean == followUpStateFileName {
 			if err := atomicWritePrivateFile(FollowUpStatePath(appDir), data); err == nil {
 				restoredExtra = true
+			}
+			continue
+		}
+
+		if clean == autoReplySilentWatermarksFileName {
+			if err := atomicWritePrivateFile(filepath.Join(appDir, autoReplySilentWatermarksFileName), data); err == nil {
+				restoredExtra = true
+			}
+			continue
+		}
+
+		if clean == "vault_cache/"+playbookScenesRelPath {
+			dst := filepath.Join(appDir, vaultCacheDirName, filepath.FromSlash(playbookScenesRelPath))
+			if err := os.MkdirAll(filepath.Dir(dst), 0700); err == nil {
+				if err := atomicWritePrivateFile(dst, data); err == nil {
+					restoredExtra = true
+				}
 			}
 			continue
 		}
@@ -531,10 +561,89 @@ func PushDataToRemoteServer(ctx context.Context, appDir, serverURL, token string
 		return stats, fmt.Errorf("服务器拒绝同步配置: %s", resEnv.Error)
 	}
 	stats.ConfigRestored = true
+
+	// Push local learned memory (/api/ai/memory/learned) if present
+	if learned := LoadLearnedMemory(appDir); learned != "" {
+		if lerr := pushLearnedMemoryWithClient(ctx, client, baseURL, token, learned); lerr == nil {
+			stats.LearnedSynced = true
+			stats.LearnedChars = len([]rune(learned))
+		}
+	}
+	// Push & merge local playbook_bank/scenes.json (/api/ai/playbook/scenes/sync) if present
+	pbPath := filepath.Join(appDir, vaultCacheDirName, filepath.FromSlash(playbookScenesRelPath))
+	if rawPB, rerr := os.ReadFile(pbPath); rerr == nil && len(bytes.TrimSpace(rawPB)) > 0 {
+		if cnt, perr := syncPlaybookJSONWithServer(ctx, client, baseURL, token, rawPB, pbPath); perr == nil {
+			stats.PlaybookScenesSynced = cnt
+		}
+	}
+
 	if logFn != nil {
-		logFn("ok", "已增量推送本地数据到服务器（配置已同步，新增头像 %d 张 / 新增聚餐图 %d 张）", stats.AvatarsAdded, stats.DiningAdded)
+		logFn("ok", "已增量推送本地数据到服务器（配置已同步，进化记忆 %d 字，概率场景 %d 个，新增头像 %d 张 / 新增聚餐图 %d 张）",
+			stats.LearnedChars, stats.PlaybookScenesSynced, stats.AvatarsAdded, stats.DiningAdded)
 	}
 	return stats, nil
+}
+
+// PushLearnedMemoryToRemoteServer pushes the latest memory_learned.md directly to the configured cloud server.
+func PushLearnedMemoryToRemoteServer(ctx context.Context, serverURL, token, content string) error {
+	baseURL, err := normalizeRemoteServerURL(serverURL)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	return pushLearnedMemoryWithClient(ctx, client, baseURL, token, content)
+}
+
+func pushLearnedMemoryWithClient(ctx context.Context, client *http.Client, baseURL, token, content string) error {
+	payload, _ := json.Marshal(map[string]string{"content": content})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/ai/memory/learned", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set(authTokenHeader, token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("远端 /api/ai/memory/learned 返回 HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func syncPlaybookJSONWithServer(ctx context.Context, client *http.Client, baseURL, token string, localRaw []byte, localPath string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/ai/playbook/scenes/sync", bytes.NewReader(localRaw))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set(authTokenHeader, token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var env struct {
+		OK   bool         `json:"ok"`
+		Bank PlaybookBank `json:"bank"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&env) != nil || !env.OK {
+		return 0, errors.New("invalid response")
+	}
+	if mergedBytes, merr := json.MarshalIndent(env.Bank, "", "  "); merr == nil && localPath != "" {
+		_ = os.MkdirAll(filepath.Dir(localPath), 0700)
+		_ = atomicWritePrivateFile(localPath, mergedBytes)
+	}
+	return len(env.Bank.Scenes), nil
 }
 
 // PullDataFromRemoteServer incrementally downloads missing avatars & dining photos and merges remote config locally.
@@ -632,18 +741,54 @@ func PullDataFromRemoteServer(ctx context.Context, appDir, serverURL, token stri
 		}
 	}
 
+	// Pull remote approved learned memory (/api/ai/memory/learned)
+	lrReq, lrErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/ai/memory/learned", nil)
+	if lrErr == nil {
+		if token != "" {
+			lrReq.Header.Set(authTokenHeader, token)
+		}
+		if lrResp, ldErr := client.Do(lrReq); ldErr == nil {
+			func() {
+				defer lrResp.Body.Close()
+				if lrResp.StatusCode != http.StatusOK {
+					return
+				}
+				var env struct {
+					OK      bool   `json:"ok"`
+					Content string `json:"content"`
+				}
+				if json.NewDecoder(io.LimitReader(lrResp.Body, maxMemorySyncBytes+64*1024)).Decode(&env) == nil && env.OK && strings.TrimSpace(env.Content) != "" {
+					if _, serr := SaveLearnedMemoryRaw(appDir, env.Content); serr == nil {
+						stats.LearnedSynced = true
+						stats.LearnedChars = len([]rune(strings.TrimSpace(env.Content)))
+					}
+				}
+			}()
+		}
+	}
+
+	// Pull & merge remote playbook probability bank (/api/ai/playbook/scenes/sync)
+	pbPath := filepath.Join(appDir, vaultCacheDirName, filepath.FromSlash(playbookScenesRelPath))
+	localPB, _ := os.ReadFile(pbPath)
+	if len(bytes.TrimSpace(localPB)) == 0 {
+		localPB = []byte(`{"version":1,"scenes":[]}`)
+	}
+	if cnt, perr := syncPlaybookJSONWithServer(ctx, client, baseURL, token, localPB, pbPath); perr == nil {
+		stats.PlaybookScenesSynced = cnt
+	}
+
 	merged := remoteManifest.Config
 	merged.BrowserPath = sanitizeImportedBrowserPath(merged.BrowserPath, currentCfg.BrowserPath)
 	merged.SyncServerURL = strings.TrimSpace(serverURL)
 	merged.SyncToken = strings.TrimSpace(token)
+	if strings.TrimSpace(merged.AIReplyVaultToken) == "" && currentCfg.AIReplyVaultToken != "" {
+		merged.AIReplyVaultToken = currentCfg.AIReplyVaultToken
+	}
 	merged.Normalize()
 	stats.ConfigRestored = true
 	if logFn != nil {
-		if stats.MemorySynced {
-			logFn("ok", "已从服务器增量拉取最新数据（配置与主记忆档案 %d 字已同步，新增头像 %d 张 / 新增聚餐图 %d 张）", stats.MemoryChars, stats.AvatarsAdded, stats.DiningAdded)
-		} else {
-			logFn("ok", "已从服务器增量拉取最新数据（配置已同步，新增头像 %d 张 / 新增聚餐图 %d 张）", stats.AvatarsAdded, stats.DiningAdded)
-		}
+		logFn("ok", "已从服务器增量拉取最新数据（配置、主记忆 %d 字、进化记忆 %d 字、概率场景 %d 个已同步，新增头像 %d 张 / 新增聚餐图 %d 张）",
+			stats.MemoryChars, stats.LearnedChars, stats.PlaybookScenesSynced, stats.AvatarsAdded, stats.DiningAdded)
 	}
 	return merged, stats, nil
 }

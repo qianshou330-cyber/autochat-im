@@ -11,11 +11,13 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -3556,6 +3558,689 @@ document.getElementById('app').__vue__ = {
 		t.Fatalf("expected visionBluffRe to catch 揭秘一下/里面到底藏了个啥 bluff reply")
 	}
 }
+
+func TestV200SilentLearnLockVaultThreeTierWaterfallAndGraduation(t *testing.T) {
+	// 1. Default Config & Repo Slug Normalization
+	def := DefaultConfig()
+	if def.AIReplyMode != "graduated_auto" || !def.AIReplySilentLearnEnabled || !def.AIReplySilentGroupEnabled ||
+		!def.AIReplyVaultAutoUpload || !def.AIReplyPlaybookFirstEnabled || !def.AIReplyProbAutoEnabled ||
+		def.AIReplyProbAutoMinSamples != 5 || def.AIReplyProbOptionMinPicks != 1 || def.AIReplyProbAutoMinScore < 0.70 {
+		t.Fatalf("unexpected v2.0.0 DefaultConfig values: %+v", def)
+	}
+	if slug := normalizeGitHubRepoSlug("https://github.com/demo-org/private-vault.git"); slug != "demo-org/private-vault" {
+		t.Fatalf("expected normalized repo slug demo-org/private-vault, got %q", slug)
+	}
+
+	// 2. Mock GitHub REST API for Private Repo Guard, 409 Conflict Merge Retry, and Full Auto-Upload
+	var ghMu sync.Mutex
+	ghFiles := map[string]struct {
+		SHA     string
+		Content []byte
+	}{}
+	var ghPutCount atomic.Int32
+	var force409Once atomic.Bool
+	force409Once.Store(true)
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-vault-pat-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"Bad credentials"}`))
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/demo-org/public-repo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name": "demo-org/public-repo",
+				"private":   false,
+			})
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/demo-org/private-vault":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name": "demo-org/private-vault",
+				"private":   true,
+			})
+			return
+		case strings.HasPrefix(r.URL.Path, "/repos/demo-org/private-vault/contents/"):
+			rel := strings.TrimPrefix(r.URL.Path, "/repos/demo-org/private-vault/contents/")
+			if r.Method == http.MethodGet {
+				ghMu.Lock()
+				f, ok := ghFiles[rel]
+				ghMu.Unlock()
+				if !ok {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha":      f.SHA,
+					"encoding": "base64",
+					"content":  base64.StdEncoding.EncodeToString(f.Content),
+				})
+				return
+			}
+			if r.Method == http.MethodPut {
+				ghPutCount.Add(1)
+				var req struct {
+					Message string `json:"message"`
+					Content string `json:"content"`
+					SHA     string `json:"sha"`
+					Branch  string `json:"branch"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				raw, _ := base64.StdEncoding.DecodeString(req.Content)
+				if strings.HasPrefix(rel, "raw_chats/private/conflict_test") && force409Once.CompareAndSwap(true, false) {
+					// Simulate concurrent remote push with another message!
+					ghMu.Lock()
+					ghFiles[rel] = struct {
+						SHA     string
+						Content []byte
+					}{
+						SHA:     "sha_remote_concurrent",
+						Content: []byte("# 私聊冲突合并测试\n\n- [09:00] 客户：远端已有的一条消息 <!-- mid:m_remote_0 -->\n"),
+					}
+					ghMu.Unlock()
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte(`{"message":"conflict sha mismatch"}`))
+					return
+				}
+				ghMu.Lock()
+				cur, exists := ghFiles[rel]
+				if exists && req.SHA != cur.SHA {
+					ghMu.Unlock()
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte(`{"message":"sha mismatch"}`))
+					return
+				}
+				newSHA := fmt.Sprintf("sha_%d", ghPutCount.Load())
+				ghFiles[rel] = struct {
+					SHA     string
+					Content []byte
+				}{SHA: newSHA, Content: raw}
+				ghMu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"content": map[string]any{"sha": newSHA}})
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer ghSrv.Close()
+
+	vaultDir := t.TempDir()
+	vs := NewVaultService(nil, vaultDir)
+	vs.apiBase = ghSrv.URL
+
+	// Public repo MUST be strictly rejected!
+	pubCfg := DefaultConfig()
+	pubCfg.AIReplyVaultRepo = "demo-org/public-repo"
+	pubCfg.AIReplyVaultToken = "test-vault-pat-123"
+	if okPriv, _, err := vs.VerifyPrivateRepo(context.Background(), pubCfg, true); err == nil || okPriv {
+		t.Fatalf("expected VerifyPrivateRepo to REJECT public repo, got okPriv=%v err=%v", okPriv, err)
+	}
+	if ghPutCount.Load() != 0 {
+		t.Fatalf("expected 0 PUT calls to public repo, got %d", ghPutCount.Load())
+	}
+
+	// Private repo MUST pass & resolve HTTP 409 via lossless MergeRawChatMarkdown!
+	privCfg := DefaultConfig()
+	privCfg.AIReplyVaultRepo = "demo-org/private-vault"
+	privCfg.AIReplyVaultToken = "test-vault-pat-123"
+	if okPriv, full, err := vs.VerifyPrivateRepo(context.Background(), privCfg, true); err != nil || !okPriv || full != "demo-org/private-vault" {
+		t.Fatalf("expected VerifyPrivateRepo to accept private repo, got okPriv=%v full=%q err=%v", okPriv, full, err)
+	}
+	localConflict := []byte("# 私聊冲突合并测试\n\n- [09:05] 人工(我方)：本地新增的一条消息 <!-- mid:m_local_1 -->\n")
+	if _, err := vs.UpsertVaultFile(context.Background(), privCfg, "raw_chats/private/conflict_test.md", localConflict, "test 409 merge", MergeRawChatMarkdown); err != nil {
+		t.Fatalf("expected HTTP 409 conflict auto-merge retry to succeed, got err=%v", err)
+	}
+	ghMu.Lock()
+	mergedRemote := string(ghFiles["raw_chats/private/conflict_test.md"].Content)
+	ghMu.Unlock()
+	if !strings.Contains(mergedRemote, "m_remote_0") || !strings.Contains(mergedRemote, "m_local_1") {
+		t.Fatalf("expected lossless 409 merge containing both remote and local mids, got:\n%s", mergedRemote)
+	}
+
+	// ExportSyncZip MUST strip AIReplyVaultToken AND include memory_learned.md + silent watermarks + playbook scenes.json!
+	zipSrcDir := t.TempDir()
+	_, _ = AppendLearnedMemoryWithID(zipSrcDir, "prop_zip_1", "测试学习增量", "- 保持短句口语")
+	_ = os.WriteFile(filepath.Join(zipSrcDir, autoReplySilentWatermarksFileName), []byte(`{"chat_x":{"chat_id":"chat_x","last_observed_mid":"m1"}}`), 0600)
+	pbSrc := NewPlaybookBanditStore(nil, zipSrcDir, NewVaultService(nil, zipSrcDir))
+	pbSrc.RecordObservedHumanTurn("提现提示余额不足怎么回事", []string{"有在途订单占用余额，结算后就能提"}, "chat_x:m1")
+	zipCfg := DefaultConfig()
+	zipCfg.AIReplyVaultRepo = "demo-org/private-vault"
+	zipCfg.AIReplyVaultToken = "SECRET_VAULT_PAT_MUST_STRIP"
+	var zipBuf bytes.Buffer
+	if err := ExportSyncZip(&zipBuf, zipSrcDir, zipCfg); err != nil {
+		t.Fatalf("ExportSyncZip failed: %v", err)
+	}
+	if bytes.Contains(zipBuf.Bytes(), []byte("SECRET_VAULT_PAT_MUST_STRIP")) {
+		t.Fatalf("ExportSyncZip leaked AIReplyVaultToken into zip!")
+	}
+	zipDstDir := t.TempDir()
+	dstCurCfg := DefaultConfig()
+	dstCurCfg.AIReplyVaultToken = "LOCAL_EXISTING_VAULT_PAT"
+	restoredCfg, _, err := ImportSyncData(zipDstDir, zipBuf.Bytes(), dstCurCfg)
+	if err != nil {
+		t.Fatalf("ImportSyncData failed: %v", err)
+	}
+	if restoredCfg.AIReplyVaultToken != "LOCAL_EXISTING_VAULT_PAT" {
+		t.Fatalf("expected ImportSyncData to preserve local AIReplyVaultToken, got %q", restoredCfg.AIReplyVaultToken)
+	}
+	if !strings.Contains(LoadLearnedMemory(zipDstDir), "保持短句口语") {
+		t.Fatalf("expected memory_learned.md restored from zip")
+	}
+	pbDst := NewPlaybookBanditStore(nil, zipDstDir, NewVaultService(nil, zipDstDir))
+	if pbDst.Snapshot(restoredCfg).TotalScenes == 0 {
+		t.Fatalf("expected playbook_bank/scenes.json restored from zip")
+	}
+
+	// 3. Live Chrome Silent-Scan Learning Mode + Physical Hard Send Lock + Auto-Upload + Strict 3-Tier Waterfall
+	if env := InspectBrowserEnv(t.TempDir(), ""); env.Ready {
+		const mockV200IMHTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Mock Tio-IM v2.0.0</title></head>
+<body>
+<div id="app">
+  <div class="navbar"></div>
+  <div id="tioim-chat-list"></div>
+  <div class="chat-header"><span id="activeTitle"></span></div>
+  <ul id="msgcontainer"></ul>
+  <div id="chat-editor" contenteditable="true" style="width:300px;height:60px;border:1px solid #ccc;"></div>
+  <div class="chat-send-bot"><button class="primarybtn" id="sendBtn" type="button">发送</button></div>
+</div>
+<script>
+window.__sentLog = [];
+window.__openedChats = [];
+const messagesByChat = {
+  "chat_unread_reddot": [
+    { mid: "mr_1", type: 2, ct: 1, uid: "u_red", nick: "VIP-未读红点测试", c: "请问现在能办理吗", t: "10:01" }
+  ],
+  "chat_read_private": [
+    { mid: "mp_1", type: 2, ct: 1, uid: "u_priv", nick: "VIP-已读私聊样本", c: "提现提示余额不足怎么回事呀", t: "09:10" },
+    { mid: "mp_2", type: 1, ct: 1, uid: "me_999", nick: "我", c: "有在途订单占用了余额，等这笔结算完就能正常提现", t: "09:11" }
+  ],
+  "chat_muted_group": [
+    { mid: "mg_1", type: 2, ct: 1, uid: "u_grp", nick: "群管理员", c: "今天晚上19点照常在官方群发布通知，请大家准时上线看群", t: "09:30" }
+  ],
+  "chat_tier3_unknown": [
+    { mid: "mt3_1", type: 2, ct: 1, uid: "u_t3", nick: "VIP-无答案测试", c: "火星基地明年门票多少钱一张", t: "10:10" }
+  ],
+  "chat_tier2_doc": [
+    { mid: "mt2_1", type: 2, ct: 1, uid: "u_t2", nick: "VIP-文档命中测试", c: "怎么修改登录密码呀", t: "10:12" }
+  ],
+  "chat_tier1_grad": [
+    { mid: "mt1_1", type: 2, ct: 1, uid: "u_t1", nick: "VIP-已毕业自发测试", c: "提现提示余额不足怎么回事", t: "10:15" }
+  ],
+  "chat_tier1_risk": [
+    { mid: "mrisk_1", type: 2, ct: 1, uid: "u_rk", nick: "VIP-高敏拦截测试", c: "提现提示余额不足我要申请退款", t: "10:18" }
+  ]
+};
+const chatList = [
+  { id: "chat_unread_reddot", name: "VIP-未读红点测试", chatmode: 1, notreadcount: 3, msgfreeflag: 2, lastmsgid: "mr_1", lastmsguid: "u_red", msgresume: "请问现在能办理吗", sendtime: "10:01" },
+  { id: "chat_read_private", name: "VIP-已读私聊样本", chatmode: 1, notreadcount: 0, msgfreeflag: 2, lastmsgid: "mp_2", lastmsguid: "me_999", msgresume: "有在途订单占用了余额", sendtime: "09:11" },
+  { id: "chat_muted_group", name: "官方通知群", chatmode: 2, notreadcount: 5, msgfreeflag: 1, lastmsgid: "mg_1", lastmsguid: "u_grp", msgresume: "今天晚上19点照常通知", sendtime: "09:30" },
+  { id: "chat_tier3_unknown", name: "VIP-无答案测试", chatmode: 1, notreadcount: 1, msgfreeflag: 2, lastmsgid: "mt3_1", lastmsguid: "u_t3", msgresume: "火星基地明年门票多少钱一张", sendtime: "10:10" },
+  { id: "chat_tier2_doc", name: "VIP-文档命中测试", chatmode: 1, notreadcount: 1, msgfreeflag: 2, lastmsgid: "mt2_1", lastmsguid: "u_t2", msgresume: "怎么修改登录密码呀", sendtime: "10:12" },
+  { id: "chat_tier1_grad", name: "VIP-已毕业自发测试", chatmode: 1, notreadcount: 1, msgfreeflag: 2, lastmsgid: "mt1_1", lastmsguid: "u_t1", msgresume: "提现提示余额不足怎么回事", sendtime: "10:15" },
+  { id: "chat_tier1_risk", name: "VIP-高敏拦截测试", chatmode: 1, notreadcount: 1, msgfreeflag: 2, lastmsgid: "mrisk_1", lastmsguid: "u_rk", msgresume: "提现提示余额不足我要申请退款", sendtime: "10:18" }
+];
+const store = {
+  state: {
+    User: { currUid: "me_999" },
+    Ws: { chatList: chatList, chatOn: "", MessageList: [] }
+  }
+};
+function renderMsgs() {
+  const ul = document.getElementById("msgcontainer");
+  ul.innerHTML = "";
+  for (const m of store.state.Ws.MessageList) {
+    const li = document.createElement("li");
+    li.className = "msg-col " + (m.type === 1 ? "msg-right-col" : "msg-left-col");
+    li.setAttribute("mid", m.mid || "");
+    li.textContent = m.c || "";
+    ul.appendChild(li);
+  }
+}
+const chatListComp = {
+  chatList: chatList,
+  chatColClick: function(item) {
+    window.__openedChats.push(item.id);
+    store.state.Ws.chatOn = item.id;
+    item.notreadcount = 0;
+    store.state.Ws.MessageList = (messagesByChat[item.id] || []).slice();
+    document.getElementById("activeTitle").textContent = item.name;
+    renderMsgs();
+  }
+};
+document.getElementById("app").__vue__ = { $store: store, $children: [chatListComp] };
+document.getElementById("sendBtn").addEventListener("click", () => {
+  const ed = document.getElementById("chat-editor");
+  const txt = (ed.innerText || "").trim();
+  if (!txt) return;
+  window.__sentLog.push({ chat_id: store.state.Ws.chatOn, text: txt });
+  ed.innerText = "";
+});
+</script>
+</body></html>`
+
+		imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(mockV200IMHTML))
+		}))
+		defer imSrv.Close()
+
+		llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			rawReq, _ := json.Marshal(body)
+			reqStr := string(rawReq)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(reqStr, "火星基地") {
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"thought\":\"文档中没有火星基地门票相关信息\",\"answer_found_in_docs\":false,\"should_reply\":false,\"needs_human\":true,\"segments\":[],\"reason\":\"文档无此答案\"}"}}]}`))
+				return
+			}
+			if strings.Contains(reqStr, "修改登录密码") {
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"thought\":\"命中快捷Q&A修改密码条目\",\"answer_found_in_docs\":true,\"doc_evidence\":\"快捷Q&A：修改登录密码\",\"should_reply\":true,\"needs_human\":false,\"intent_summary\":\"询问修改登录密码步骤\",\"segments\":[\"点右下角我的，进设置里的账号安全就能改登录密码\"],\"reason\":\"文档有明确依据\"}"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"thought\":\"参考回复\",\"answer_found_in_docs\":true,\"doc_evidence\":\"测试档案\",\"should_reply\":true,\"needs_human\":false,\"intent_summary\":\"常规咨询\",\"segments\":[\"稍等我帮你看下\"],\"reason\":\"常规\"}"}}]}`))
+		}))
+		defer llmSrv.Close()
+
+		appDir := t.TempDir()
+		bot := NewBot(appDir, false)
+		defer bot.CloseBrowser()
+		svc := bot.AutoReply
+		svc.Vault.apiBase = ghSrv.URL
+
+		cfg := DefaultConfig()
+		cfg.URL = imSrv.URL
+		cfg.AIReplyMode = "graduated_auto"
+		cfg.AIReplyKeywords = "VIP"
+		cfg.AIReplySilentLearnEnabled = true
+		cfg.AIReplySilentLearnIntervalMin = 2
+		cfg.AIReplySilentGroupEnabled = true
+		cfg.AIReplySilentGroupKeywords = "官方通知群"
+		cfg.AIReplyVaultAutoUpload = true
+		cfg.AIReplyVaultRepo = "demo-org/private-vault"
+		cfg.AIReplyVaultToken = "test-vault-pat-123"
+		cfg.AIReplyExitChatAfterReply = false
+		cfg.AIReplyThinkDelayMin = 0
+		cfg.AIReplyThinkDelayMax = 0
+		cfg.AIReplyPrimaryProto = "openai"
+		cfg.AIReplyPrimaryURL = llmSrv.URL
+		cfg.AIReplyPrimaryModel = "mock-llm"
+		cfg.AIReplyPrimaryKey = "dummy-key"
+		cfg.AIReplyQuickQAs = []QuickQAItem{{
+			ID:       "qa_pwd",
+			Question: "怎么修改登录密码",
+			Answer:   "点右下角我的，进设置里的账号安全就能改登录密码",
+		}}
+		cfg.Normalize()
+
+		browserCtx, _, err := bot.ensureBrowser(cfg, false)
+		if err != nil {
+			t.Fatalf("ensureBrowser failed: %v", err)
+		}
+		navCtx, navCancel := context.WithTimeout(browserCtx, 10*time.Second)
+		_, navErr := chromedp.Run(navCtx, chromedp.Navigate(imSrv.URL))
+		navCancel()
+		if navErr != nil {
+			t.Fatalf("navigate failed: %v", navErr)
+		}
+
+		// Engage Silent-Scan Learning Mode (HARD SEND LOCK!)
+		svc.mu.Lock()
+		svc.running = true
+		svc.silentLearnOnly = true
+		svc.status.Running = true
+		svc.status.SilentLearnOnly = true
+		svc.status.Mode = "silent_learn"
+		svc.mu.Unlock()
+
+		// Direct forced send attempt MUST be physically blocked!
+		svc.opMu.Lock()
+		lockErr := svc.sendSegmentsToChatLocked(context.Background(), browserCtx, "chat_unread_reddot", "VIP-未读红点测试", []string{"绝不能发送"})
+		svc.opMu.Unlock()
+		if lockErr == nil || !strings.Contains(lockErr.Error(), "静默") {
+			t.Fatalf("expected physical send lock to block outbound message in silent learning mode, got err=%v", lockErr)
+		}
+
+		// Run silent-only scan cycle twice (1st harvests, 2nd verifies idempotent zero double-counting)
+		svc.runScanCycle(context.Background(), cfg, true)
+		svc.mu.Lock()
+		svc.lastSilentScanAt = time.Time{} // allow immediate 2nd silent pass
+		svc.mu.Unlock()
+		svc.runScanCycle(context.Background(), cfg, true)
+
+		opened, _ := chromedp.Run(browserCtx, chromedp.Evaluate[[]string](`window.__openedChats`))
+		sentLog, _ := chromedp.Run(browserCtx, chromedp.Evaluate[[]map[string]string](`window.__sentLog`))
+		if len(sentLog) != 0 {
+			t.Fatalf("SILENT LEARN VIOLATION: expected 0 outbound messages, got %+v", sentLog)
+		}
+		for _, cid := range opened {
+			if cid == "chat_unread_reddot" {
+				t.Fatalf("SILENT LEARN VIOLATION: unread red-dot private chat was opened!")
+			}
+		}
+
+		// Flush auto-queued vault uploads to Mock Private GitHub Vault!
+		uploadedCnt, flushErr := svc.Vault.FlushPendingNow(context.Background(), cfg, svc.Playbook)
+		if flushErr != nil || uploadedCnt == 0 {
+			t.Fatalf("expected vault auto-upload to push harvested chats & playbook, uploaded=%d err=%v", uploadedCnt, flushErr)
+		}
+		ghMu.Lock()
+		var hasPrivUpload, hasGrpUpload, hasPlaybookUpload bool
+		for k, v := range ghFiles {
+			if strings.HasPrefix(k, "raw_chats/private/") && strings.Contains(string(v.Content), "mp_2") {
+				hasPrivUpload = true
+				if strings.Count(string(v.Content), "<!-- mid:mp_2 -->") != 1 {
+					ghMu.Unlock()
+					t.Fatalf("expected mp_2 deduplicated to exactly 1 occurrence in vault transcript:\n%s", string(v.Content))
+				}
+			}
+			if strings.HasPrefix(k, "raw_chats/groups/") && strings.Contains(string(v.Content), "mg_1") {
+				hasGrpUpload = true
+			}
+			if k == playbookScenesRelPath {
+				hasPlaybookUpload = true
+			}
+		}
+		ghMu.Unlock()
+		if !hasPrivUpload || !hasGrpUpload || !hasPlaybookUpload {
+			t.Fatalf("expected private chat, muted group chat, and playbook uploaded to private vault: priv=%v grp=%v pb=%v", hasPrivUpload, hasGrpUpload, hasPlaybookUpload)
+		}
+
+		// Verify silent human Q&A turn counted EXACTLY ONCE (not doubled on re-scan!)
+		scWithdraw, scoreW, _ := svc.Playbook.MatchScene("提现提示余额不足怎么回事")
+		if scWithdraw == nil || scoreW < 0.72 || scWithdraw.TotalSelections != 1 {
+			t.Fatalf("expected silent human Q&A turn recorded exactly once (1/5), got scene=%+v score=%.2f", scWithdraw, scoreW)
+		}
+
+		// Disengage Silent-Scan Learning Mode -> test strict 3-Tier Lookup Waterfall in graduated_auto mode!
+		svc.mu.Lock()
+		svc.silentLearnOnly = false
+		svc.running = false
+		svc.status.SilentLearnOnly = false
+		svc.status.Running = false
+		svc.status.Mode = "graduated_auto"
+		svc.mu.Unlock()
+
+		// TIER 3: Vault miss + Docs miss -> needs_human blank alert (NEVER fabricates!)
+		svc.opMu.Lock()
+		dTier3 := svc.processMatchedChatLocked(context.Background(), browserCtx, cfg, UnreadChatItem{
+			ID: "chat_tier3_unknown", Name: "VIP-无答案测试", ChatMode: 1, NotReadCount: 1, LastMsgID: "mt3_1",
+		}, "VIP", false, "")
+		svc.opMu.Unlock()
+		if dTier3.LookupTier != "no_answer_human" || dTier3.Status != "needs_human" || len(dTier3.Segments) != 0 {
+			t.Fatalf("Tier 3 MUST escalate to blank needs_human, got tier=%q status=%q segs=%v", dTier3.LookupTier, dTier3.Status, dTier3.Segments)
+		}
+
+		// TIER 2: Vault miss + Docs hit -> doc_grounded needs_review (NEVER auto-sends in graduated_auto!)
+		svc.opMu.Lock()
+		dTier2 := svc.processMatchedChatLocked(context.Background(), browserCtx, cfg, UnreadChatItem{
+			ID: "chat_tier2_doc", Name: "VIP-文档命中测试", ChatMode: 1, NotReadCount: 1, LastMsgID: "mt2_1",
+		}, "VIP", false, "")
+		svc.opMu.Unlock()
+		if dTier2.LookupTier != "doc_grounded" || dTier2.Status != "needs_review" || len(dTier2.CandidateOptions) == 0 {
+			t.Fatalf("Tier 2 MUST surface needs_review doc_grounded option (NEVER auto-send), got tier=%q status=%q opts=%d", dTier2.LookupTier, dTier2.Status, len(dTier2.CandidateOptions))
+		}
+		// Human confirms sending Tier 2 draft -> records 1/5 into Playbook!
+		if _, err := svc.ConfirmSendDraftWithOption(context.Background(), cfg, dTier2.ID, dTier2.Segments[0], dTier2.CandidateOptions[0].OptionID); err != nil {
+			t.Fatalf("ConfirmSendDraftWithOption on Tier 2 failed: %v", err)
+		}
+		if scPwd, _, _ := svc.Playbook.MatchScene("怎么修改登录密码"); scPwd == nil || scPwd.TotalSelections != 1 {
+			t.Fatalf("expected human confirmation of Tier 2 draft to record 1/5 in Playbook, got %+v", scPwd)
+		}
+
+		// TIER 1 UNGRADUATED (1/5 < 5): MUST stay needs_review with clickable options, NEVER auto-send!
+		svc.opMu.Lock()
+		dTier1Pre := svc.processMatchedChatLocked(context.Background(), browserCtx, cfg, UnreadChatItem{
+			ID: "chat_tier1_grad", Name: "VIP-已毕业自发测试", ChatMode: 1, NotReadCount: 1, LastMsgID: "mt1_pre",
+		}, "VIP", false, "")
+		svc.opMu.Unlock()
+		if dTier1Pre.LookupTier != "vault_review" || dTier1Pre.Status != "needs_review" || len(dTier1Pre.CandidateOptions) == 0 {
+			t.Fatalf("Tier 1 ungraduated (1/5) MUST surface vault_review options, got tier=%q status=%q", dTier1Pre.LookupTier, dTier1Pre.Status)
+		}
+
+		// Train scene up to 5 selections: Option A = 4 picks (80%), Option B = 1 pick (20%), plus unpicked AI Option C (0 picks)
+		for i := 0; i < 3; i++ {
+			svc.Playbook.RecordCardSelection(scWithdraw.ID, scWithdraw.Options[0].ID, "提现提示余额不足怎么回事", scWithdraw.Title, scWithdraw.Options[0].Segments, "card_picked")
+		}
+		svc.Playbook.RecordCardSelection(scWithdraw.ID, "", "提现提示余额不足怎么回事", scWithdraw.Title, []string{"正在跟单期间余额会被临时占用，结算出来就能提"}, "card_edited")
+		// Inject a 0-pick unverified AI option C to prove 0-pick sentences are NEVER sampled!
+		svc.Playbook.mu.Lock()
+		for i := range svc.Playbook.bank.Scenes {
+			if svc.Playbook.bank.Scenes[i].ID == scWithdraw.ID {
+				svc.Playbook.bank.Scenes[i].Options = append(svc.Playbook.bank.Scenes[i].Options, PlaybookOption{
+					ID:        "opt_unpicked_zero",
+					Segments:  []string{"未经过人工点选的0次句绝不该自动发"},
+					Source:    "ai_contextual",
+					PickCount: 0,
+				})
+				recomputeSceneProbabilities(&svc.Playbook.bank.Scenes[i])
+			}
+		}
+		svc.Playbook.mu.Unlock()
+
+		// 1,000-Trial Monte Carlo Empirical Probability Verification (80% ± 4% / 20% ± 4% / 0% strictly!)
+		scGrad, scoreGrad, _ := svc.Playbook.MatchScene("提现提示余额不足怎么回事")
+		if scGrad == nil || scGrad.TotalSelections != 5 {
+			t.Fatalf("expected graduated scene with 5 picks, got %+v", scGrad)
+		}
+		rng := rand.New(rand.NewSource(42))
+		var hitsA, hitsB, hitsZero int
+		for i := 0; i < 1000; i++ {
+			res := svc.Playbook.EvaluateGraduationAndSample(cfg, scGrad, scoreGrad, nil, rng)
+			if !res.Allowed {
+				t.Fatalf("expected graduated scene allowed on trial %d, blocked=%q", i, res.BlockReason)
+			}
+			switch res.SelectedOption.ID {
+			case scGrad.Options[0].ID:
+				hitsA++
+			case "opt_unpicked_zero":
+				hitsZero++
+			default:
+				hitsB++
+			}
+		}
+		if hitsZero != 0 {
+			t.Fatalf("0-pick unverified option MUST NEVER be sampled, got %d hits", hitsZero)
+		}
+		rateA := float64(hitsA) / 1000.0
+		rateB := float64(hitsB) / 1000.0
+		if rateA < 0.76 || rateA > 0.84 || rateB < 0.16 || rateB > 0.24 {
+			t.Fatalf("Monte Carlo empirical probability out of bounds: A=%.3f (want 0.80±0.04) B=%.3f (want 0.20±0.04)", rateA, rateB)
+		}
+
+		// Live Redline Override on Graduated Scene: if a new HardRedlines rule forbids the graduated phrasing, MUST block!
+		cfgRedline := cfg
+		cfgRedline.AIReplyHardRedlines = `严禁说“有在途订单”和“正在跟单期间”`
+		redlineCheck := func(segs []string) (string, bool) {
+			if issues, violated := CheckTextAgainstHardRedlines(cfgRedline, segs); violated && len(issues) > 0 {
+				return issues[0], true
+			}
+			return "", false
+		}
+		if blocked := svc.Playbook.EvaluateGraduationAndSample(cfgRedline, scGrad, scoreGrad, redlineCheck, rand.New(rand.NewSource(7))); blocked.Allowed {
+			t.Fatalf("expected live HardRedlines override to block outdated graduated phrasing!")
+		}
+
+		// Sensitive keyword ("退款") MUST block graduated auto-send in live processMatchedChatLocked!
+		svc.opMu.Lock()
+		dRisk := svc.processMatchedChatLocked(context.Background(), browserCtx, cfg, UnreadChatItem{
+			ID: "chat_tier1_risk", Name: "VIP-高敏拦截测试", ChatMode: 1, NotReadCount: 1, LastMsgID: "mrisk_1",
+		}, "VIP", false, "")
+		svc.opMu.Unlock()
+		if !dRisk.RiskAlert || dRisk.Status != "needs_review" || dRisk.ProbAutoRolled {
+			t.Fatalf("sensitive keyword MUST block graduated auto-send, got risk=%v status=%q rolled=%v", dRisk.RiskAlert, dRisk.Status, dRisk.ProbAutoRolled)
+		}
+
+		// Graduated Scene Live Auto-Send in graduated_auto mode!
+		svc.opMu.Lock()
+		dGradAuto := svc.processMatchedChatLocked(context.Background(), browserCtx, cfg, UnreadChatItem{
+			ID: "chat_tier1_grad", Name: "VIP-已毕业自发测试", ChatMode: 1, NotReadCount: 1, LastMsgID: "mt1_1",
+		}, "VIP", false, "")
+		svc.opMu.Unlock()
+		if dGradAuto.LookupTier != "vault_graduated" || dGradAuto.Status != "sent" || !dGradAuto.ProbAutoRolled {
+			t.Fatalf("expected graduated scene to auto-send probabilistically, got tier=%q status=%q rolled=%v err=%q",
+				dGradAuto.LookupTier, dGradAuto.Status, dGradAuto.ProbAutoRolled, dGradAuto.ErrorMsg)
+		}
+	}
+
+	// 4. Single-Customer Learned Progress Zero-Leak + Conflict-Safe ApproveAll + Revert + Compaction .bak + Bidirectional Cloud Sync
+	evoDir := t.TempDir()
+	_, err = AppendLearnedMemoryWithID(evoDir, "prop_clean_1", "进化增量测试1",
+		"### 客户进展更新\n- **客户甲进展**：测试甲独自私人进度仅归甲\n\n### AI 自我进化优化准则\n- 回答简洁直奔主题，不绕弯子")
+	if err != nil {
+		t.Fatalf("AppendLearnedMemoryWithID failed: %v", err)
+	}
+	learnedDoc := LoadLearnedMemory(evoDir)
+	chunks := SplitMemoryArchiveChunks(learnedDoc)
+	foundProfileChunk := false
+	for _, ch := range chunks {
+		if strings.Contains(ch.Content, "测试甲独自私人进度") {
+			if ch.Kind != "profile" {
+				t.Fatalf("single-customer learned progress MUST be classified as kind=\"profile\" to prevent cross-customer leak, got kind=%q title=%q", ch.Kind, ch.Title)
+			}
+			foundProfileChunk = true
+		}
+	}
+	if !foundProfileChunk {
+		t.Fatalf("expected single-customer learned progress chunk in SplitMemoryArchiveChunks")
+	}
+	focusedOther, _, _, _, _ := BuildFocusedMemoryPromptDetailed(learnedDoc, "客户乙", 4000)
+	if strings.Contains(focusedOther, "测试甲独自私人进度") {
+		t.Fatalf("LEAK: 客户甲's learned progress leaked into 客户乙's focused prompt!\n%s", focusedOther)
+	}
+	if !strings.Contains(focusedOther, "回答简洁直奔主题") {
+		t.Fatalf("expected global AI self-evolution style rule preserved in focused prompt:\n%s", focusedOther)
+	}
+
+	// ApproveAllPending skips conflicted proposals + RevertProposal cleanly strips anchor block!
+	lsDir := t.TempDir()
+	ls := NewLearningService(nil, lsDir)
+	ls.mu.Lock()
+	ls.proposals = []LearningProposal{
+		{
+			ID:        "prop_ok_1",
+			Status:    "pending_approval",
+			Heading:   "无冲突安全提案",
+			Markdown:  "### 新增常见问题解答\n- **测试问**：安全无冲突答复内容XYZ",
+			CreatedAt: "2026-12-03 10:00:00",
+		},
+		{
+			ID:               "prop_bad_2",
+			Status:           "pending_approval",
+			Heading:          "带红线冲突警示提案",
+			Markdown:         "### 话术参考\n- 不合规草稿内容",
+			ConflictWarnings: []string{"触犯硬性业务红线"},
+			CreatedAt:        "2026-12-03 10:01:00",
+		},
+	}
+	ls.mu.Unlock()
+	approvedCnt, skippedCnt, err := ls.ApproveAllPending(context.Background(), DefaultConfig())
+	if err != nil || approvedCnt != 1 || skippedCnt != 1 {
+		t.Fatalf("expected ApproveAllPending(approved=1, skipped=1), got approved=%d skipped=%d err=%v", approvedCnt, skippedCnt, err)
+	}
+	if !strings.Contains(LoadLearnedMemory(lsDir), "安全无冲突答复内容XYZ") {
+		t.Fatalf("expected clean proposal written into memory_learned.md")
+	}
+	if _, _, err := ls.RevertProposal(context.Background(), DefaultConfig(), "prop_ok_1"); err != nil {
+		t.Fatalf("RevertProposal failed: %v", err)
+	}
+	if strings.Contains(LoadLearnedMemory(lsDir), "安全无冲突答复内容XYZ") {
+		t.Fatalf("expected RevertProposal to cleanly remove prop_ok_1 block from memory_learned.md")
+	}
+
+	// SaveLearnedMemoryRaw compaction creates .bak backup
+	_, _ = AppendLearnedMemoryWithID(lsDir, "prop_compact_a", "旧内容", "- 旧内容1")
+	if _, err := SaveLearnedMemoryRaw(lsDir, "## 瘦身整合后\n- 精简新规则"); err != nil {
+		t.Fatalf("SaveLearnedMemoryRaw failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(lsDir, memoryLearnedFileName+".bak")); err != nil {
+		t.Fatalf("expected memory_learned.md.bak created on compaction save: %v", err)
+	}
+
+	// Bidirectional Cloud Sync of /api/ai/memory/learned and /api/ai/playbook/scenes/sync
+	var cloudMu sync.Mutex
+	cloudLearned := "## 云端已有进化记忆\n- 云端规则A"
+	cloudPB := PlaybookBank{
+		Version: 1,
+		Scenes: []PlaybookScene{{
+			ID:              "sc_cloud_only",
+			Title:           "云端独有场景",
+			Keywords:        []string{"云端", "测试"},
+			TotalSelections: 2,
+			AutoEnabled:     true,
+			Options: []PlaybookOption{{
+				ID:          "opt_c1",
+				Segments:    []string{"云端独有话术"},
+				PickCount:   2,
+				Probability: 1.0,
+			}},
+		}},
+	}
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/sync/import":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "stats": SyncImportStats{ConfigRestored: true}})
+		case "/api/sync/manifest":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "manifest": SyncManifest{Version: "2.0.0", Config: DefaultConfig()}})
+		case "/api/ai/memory":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "content": "# 云端主档案\n- 规则1"})
+		case "/api/ai/memory/learned":
+			cloudMu.Lock()
+			defer cloudMu.Unlock()
+			if r.Method == http.MethodPost {
+				var req struct {
+					Content string `json:"content"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				cloudLearned = req.Content
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "content": cloudLearned})
+		case "/api/ai/playbook/scenes/sync":
+			cloudMu.Lock()
+			defer cloudMu.Unlock()
+			var incoming PlaybookBank
+			_ = json.NewDecoder(r.Body).Decode(&incoming)
+			cloudPB = mergePlaybookBanks(cloudPB, incoming)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "bank": cloudPB})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	syncLocalDir := t.TempDir()
+	_, _ = SaveLearnedMemoryRaw(syncLocalDir, "## 本机进化记忆\n- 本机规则B")
+	localPB := NewPlaybookBanditStore(nil, syncLocalDir, NewVaultService(nil, syncLocalDir))
+	localPB.RecordObservedHumanTurn("本地独有问题怎么处理", []string{"本地独有回复"}, "loc:m1")
+	if _, err := PushDataToRemoteServer(context.Background(), syncLocalDir, cloudSrv.URL, "tok", DefaultConfig(), nil); err != nil {
+		t.Fatalf("PushDataToRemoteServer failed: %v", err)
+	}
+	cloudMu.Lock()
+	pushedLearned := cloudLearned
+	pushedScenes := len(cloudPB.Scenes)
+	cloudMu.Unlock()
+	if !strings.Contains(pushedLearned, "本机规则B") || pushedScenes < 2 {
+		t.Fatalf("expected bidirectional push of learned memory + merged playbook scenes (got %d scenes, learned=%q)", pushedScenes, pushedLearned)
+	}
+
+	pullDstDir := t.TempDir()
+	_, pullStats, err := PullDataFromRemoteServer(context.Background(), pullDstDir, cloudSrv.URL, "tok", DefaultConfig(), nil)
+	if err != nil {
+		t.Fatalf("PullDataFromRemoteServer failed: %v", err)
+	}
+	if !pullStats.LearnedSynced || pullStats.PlaybookScenesSynced < 2 {
+		t.Fatalf("expected PullDataFromRemoteServer to sync learned memory and playbook, got stats=%+v", pullStats)
+	}
+	pulledPB := NewPlaybookBanditStore(nil, pullDstDir, NewVaultService(nil, pullDstDir))
+	if pulledPB.Snapshot(DefaultConfig()).TotalScenes < 2 {
+		t.Fatalf("expected pulled playbook to contain merged cloud+local scenes, got %d", pulledPB.Snapshot(DefaultConfig()).TotalScenes)
+	}
+}
+
 
 
 

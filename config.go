@@ -169,6 +169,23 @@ type Config struct {
 	AIReplyFollowUpIntervalMin    int    `json:"ai_reply_followup_interval_min"`    // min random spacing in minutes (1~60, default 3)
 	AIReplyFollowUpIntervalMax    int    `json:"ai_reply_followup_interval_max"`    // max random spacing in minutes (1~120, default 8)
 	AIReplyFollowUpHook           string `json:"ai_reply_followup_hook"`            // optional natural topic hook woven into follow-up drafts
+
+	// Zero-Red-Dot Silent Observer + Private GitHub Knowledge Vault + Graduated Probabilistic Auto-Reply (v2.0.0+)
+	AIReplySilentLearnEnabled     bool    `json:"ai_reply_silent_learn_enabled"`      // scan already-read zero-red-dot private chats in background (default true)
+	AIReplySilentLearnIntervalMin int     `json:"ai_reply_silent_learn_interval_min"` // silent scan cadence in minutes (2~60, default 5)
+	AIReplySilentLearnKeywords    string  `json:"ai_reply_silent_learn_keywords"`     // optional extra private-contact keywords to learn silently without replying
+	AIReplySilentGroupEnabled     bool    `json:"ai_reply_silent_group_enabled"`      // scan muted/read group chats & official announcement groups (default true)
+	AIReplySilentGroupKeywords    string  `json:"ai_reply_silent_group_keywords"`     // keywords matching muted/read group chats to archive & learn
+	AIReplySilentGroupCooldownMin int     `json:"ai_reply_silent_group_cooldown_min"` // per-group anti-flood cooldown in minutes (5~240, default 20)
+	AIReplyVaultAutoUpload        bool    `json:"ai_reply_vault_auto_upload"`         // auto-upload full scanned chat logs, playbook stats & approved knowledge to private GitHub repo (default true)
+	AIReplyVaultRepo              string  `json:"ai_reply_vault_repo"`                // private GitHub repository in owner/repo format
+	AIReplyVaultBranch            string  `json:"ai_reply_vault_branch"`              // target git branch (default "main")
+	AIReplyVaultToken             string  `json:"ai_reply_vault_token,omitempty"`     // GitHub PAT scoped to the private vault repo (local 0600 only, stripped from zip exports)
+	AIReplyPlaybookFirstEnabled   bool    `json:"ai_reply_playbook_first_enabled"`    // search private vault keywords BEFORE falling back to docs & human review (default true)
+	AIReplyProbAutoEnabled        bool    `json:"ai_reply_prob_auto_enabled"`         // allow graduated scenes (>= MinSamples human selections) to auto-send by empirical probability (default true)
+	AIReplyProbAutoMinSamples     int     `json:"ai_reply_prob_auto_min_samples"`     // human selections required before a scene graduates to probabilistic auto-send (3~20, default 5)
+	AIReplyProbOptionMinPicks     int     `json:"ai_reply_prob_option_min_picks"`     // minimum real human picks per individual sentence option to enter auto-send pool (1~5, default 1)
+	AIReplyProbAutoMinScore       float64 `json:"ai_reply_prob_auto_min_score"`       // minimum keyword/semantic match confidence score for probabilistic auto-send (0.55~0.95, default 0.72)
 }
 
 const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
@@ -236,7 +253,7 @@ func DefaultConfig() Config {
 		AIReplyAccount:           "",
 		AIReplyPassword:          "",
 		AIReplyAutoRelogin:       true,
-		AIReplyMode:              "draft",
+		AIReplyMode:              "graduated_auto",
 		AIReplyKeywords:          "",
 		AIReplyIgnoreKeywords:    "",
 		AIReplySensitiveKeywords: DefaultAIReplySensitiveKeywords,
@@ -283,6 +300,21 @@ func DefaultConfig() Config {
 		AIReplyFollowUpIntervalMin:    3,
 		AIReplyFollowUpIntervalMax:    8,
 		AIReplyFollowUpHook:           "",
+		AIReplySilentLearnEnabled:     true,
+		AIReplySilentLearnIntervalMin: 5,
+		AIReplySilentLearnKeywords:    "",
+		AIReplySilentGroupEnabled:     true,
+		AIReplySilentGroupKeywords:    "",
+		AIReplySilentGroupCooldownMin: 20,
+		AIReplyVaultAutoUpload:        true,
+		AIReplyVaultRepo:              "",
+		AIReplyVaultBranch:            "main",
+		AIReplyVaultToken:             "",
+		AIReplyPlaybookFirstEnabled:   true,
+		AIReplyProbAutoEnabled:        true,
+		AIReplyProbAutoMinSamples:     5,
+		AIReplyProbOptionMinPicks:     1,
+		AIReplyProbAutoMinScore:       0.72,
 	}
 }
 
@@ -448,8 +480,8 @@ func (c *Config) Normalize() {
 	c.AIReplyAccount = strings.TrimSpace(c.AIReplyAccount)
 	c.AIReplyPassword = strings.Trim(c.AIReplyPassword, "\r\n")
 	c.AIReplyMode = strings.TrimSpace(strings.ToLower(c.AIReplyMode))
-	if c.AIReplyMode != "draft" && c.AIReplyMode != "auto" {
-		c.AIReplyMode = "draft"
+	if c.AIReplyMode != "draft" && c.AIReplyMode != "auto" && c.AIReplyMode != "graduated_auto" && c.AIReplyMode != "silent_learn" {
+		c.AIReplyMode = "graduated_auto"
 	}
 	c.AIReplyKeywords = strings.TrimSpace(c.AIReplyKeywords)
 	c.AIReplyIgnoreKeywords = strings.TrimSpace(c.AIReplyIgnoreKeywords)
@@ -717,6 +749,68 @@ func (c *Config) Normalize() {
 		c.AIReplyFollowUpIntervalMax = 120
 	}
 	c.AIReplyFollowUpHook = strings.TrimSpace(c.AIReplyFollowUpHook)
+
+	// Normalize v2.0.0 silent-scan observer, private GitHub vault & probabilistic graduation fields
+	if c.AIReplySilentLearnIntervalMin <= 0 {
+		c.AIReplySilentLearnIntervalMin = 5
+	}
+	if c.AIReplySilentLearnIntervalMin < 2 {
+		c.AIReplySilentLearnIntervalMin = 2
+	}
+	if c.AIReplySilentLearnIntervalMin > 60 {
+		c.AIReplySilentLearnIntervalMin = 60
+	}
+	c.AIReplySilentLearnKeywords = strings.TrimSpace(c.AIReplySilentLearnKeywords)
+	c.AIReplySilentGroupKeywords = strings.TrimSpace(c.AIReplySilentGroupKeywords)
+	if c.AIReplySilentGroupCooldownMin <= 0 {
+		c.AIReplySilentGroupCooldownMin = 20
+	}
+	if c.AIReplySilentGroupCooldownMin < 5 {
+		c.AIReplySilentGroupCooldownMin = 5
+	}
+	if c.AIReplySilentGroupCooldownMin > 240 {
+		c.AIReplySilentGroupCooldownMin = 240
+	}
+	c.AIReplyVaultRepo = normalizeGitHubRepoSlug(c.AIReplyVaultRepo)
+	c.AIReplyVaultBranch = strings.TrimSpace(c.AIReplyVaultBranch)
+	if c.AIReplyVaultBranch == "" {
+		c.AIReplyVaultBranch = "main"
+	}
+	c.AIReplyVaultToken = strings.TrimSpace(c.AIReplyVaultToken)
+	if c.AIReplyProbAutoMinSamples <= 0 {
+		c.AIReplyProbAutoMinSamples = 5
+	}
+	if c.AIReplyProbAutoMinSamples < 3 {
+		c.AIReplyProbAutoMinSamples = 3
+	}
+	if c.AIReplyProbAutoMinSamples > 20 {
+		c.AIReplyProbAutoMinSamples = 20
+	}
+	if c.AIReplyProbOptionMinPicks <= 0 {
+		c.AIReplyProbOptionMinPicks = 1
+	}
+	if c.AIReplyProbOptionMinPicks > 5 {
+		c.AIReplyProbOptionMinPicks = 5
+	}
+	if c.AIReplyProbAutoMinScore <= 0 || math.IsNaN(c.AIReplyProbAutoMinScore) {
+		c.AIReplyProbAutoMinScore = 0.72
+	}
+	if c.AIReplyProbAutoMinScore < 0.55 {
+		c.AIReplyProbAutoMinScore = 0.55
+	}
+	if c.AIReplyProbAutoMinScore > 0.95 {
+		c.AIReplyProbAutoMinScore = 0.95
+	}
+}
+
+func normalizeGitHubRepoSlug(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "https://github.com/")
+	s = strings.TrimPrefix(s, "http://github.com/")
+	s = strings.TrimPrefix(s, "github.com/")
+	s = strings.TrimSuffix(s, ".git")
+	s = strings.Trim(s, "/ ")
+	return s
 }
 
 // ParseKeywordList splits comma/Chinese-comma/semicolon/newline-separated keywords into clean deduplicated entries.
