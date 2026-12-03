@@ -342,7 +342,7 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 		switch ch.Kind {
 		case "profile":
 			profileCount++
-		case "log":
+		case "log", "style_group":
 			logCount++
 		}
 	}
@@ -388,7 +388,7 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 			} else {
 				skippedProfiles++
 			}
-		case "log":
+		case "log", "style_group":
 			skippedLogs++
 		default:
 			kept = append(kept, ch)
@@ -407,7 +407,7 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 	renderChunks := func(list []MemoryChunk) string {
 		var sb strings.Builder
 		if skippedProfiles > 0 || skippedLogs > 0 {
-			sb.WriteString(fmt.Sprintf("（智能聚焦模式：已 100%% 保留角色设定、核心规则、实战话术、每日讲话、快捷问答及当前客户档案，自动过滤 %d 位无关客户私聊档案与 %d 条旧建档日志，杜绝串客与漏读）\n\n", skippedProfiles, skippedLogs))
+			sb.WriteString(fmt.Sprintf("（智能聚焦模式：已保留角色事实、核心规则、每日讲话、快捷问答及当前客户档案，自动过滤 %d 条无关客户私聊记录与 %d 条旧日志/大群修辞模板，杜绝串客与 AI 说教腔）\n\n", skippedProfiles, skippedLogs))
 		}
 		lastHead := ""
 		for _, ch := range list {
@@ -428,16 +428,21 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 		return focused, rawChars, focusedChars, skippedProfiles, skippedLogs
 	}
 
-	// If even the denoised core exceeds maxRunes, retain highest-priority chunks first without losing rules/briefings/QAs.
-	kindRank := func(k string) int {
-		switch k {
-		case "briefing":
+	// If even the denoised core exceeds maxRunes, retain highest-priority chunks first without losing
+	// matched profile, quick Q&As, rules, persona facts, or concise briefing overviews (atomic briefing
+	// cards and verbatim speech excerpts are already precision-injected via RetrieveRelevantMemoryChunks).
+	chunkRank := func(ch MemoryChunk) int {
+		switch ch.Kind {
+		case "profile":
 			return 0
 		case "quick_qa":
 			return 1
 		case "learned":
 			return 2
-		case "profile":
+		case "briefing":
+			if strings.Contains(ch.Title, "每日讲话知识点") || strings.Contains(ch.Title, "每日讲话原话节录") {
+				return 7
+			}
 			return 3
 		case "rule":
 			return 4
@@ -446,7 +451,7 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 		case "playbook":
 			return 6
 		default:
-			return 7
+			return 8
 		}
 	}
 	type rankedChunk struct {
@@ -459,7 +464,7 @@ func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int
 	for i, ch := range kept {
 		ranked[i] = rankedChunk{
 			origIdx: i,
-			rank:    kindRank(ch.Kind),
+			rank:    chunkRank(ch),
 			runes:   len([]rune(ch.SectionPath)) + len([]rune(ch.Content)) + 8,
 			ch:      ch,
 		}
@@ -1045,7 +1050,7 @@ type MemoryChunk struct {
 	SectionPath string `json:"section_path"`
 	Title       string `json:"title"`
 	Content     string `json:"content"`
-	Kind        string `json:"kind"` // "learned" | "playbook" | "rule" | "profile" | "log" | "general"
+	Kind        string `json:"kind"` // "briefing" | "quick_qa" | "learned" | "playbook" | "rule" | "profile" | "style_group" | "log" | "general"
 }
 
 // RetrievedMemoryChunk pairs a matched archive chunk with its retrieval relevance score.
@@ -1056,10 +1061,12 @@ type RetrievedMemoryChunk struct {
 
 var (
 	mdHeadingRe         = regexp.MustCompile(`^(#{1,4})\s+(.+?)\s*$`)
-	mdBoldBulletRe      = regexp.MustCompile(`^(?:[-*•]|\d+[.)、])\s+\*\*([^*]{2,48})\*\*(.*)$`)
+	mdBoldBulletRe      = regexp.MustCompile(`^(?:[-*•]|\d+[.)、])\s+\*\*([^*]{2,180})\*\*(.*)$`)
 	mdDividerOnlyRe     = regexp.MustCompile(`^[-=*_\s]{3,}$`)
 	mdTableSepRe        = regexp.MustCompile(`^\|?[\s:|-]+\|[\s:|-]*$`)
 	mdProfileItemHeadRe = regexp.MustCompile(`对象[一二三四五六七八九十百0-9]*[：:]`)
+	profilePhoneRe      = regexp.MustCompile(`(?:^|[^0-9])1[3-9]\d{9}(?:$|[^0-9])`)
+	profileNarrativeRe  = regexp.MustCompile(`通过邀请码|注册建联|待激活|已激活|已建联|建联对象|个人微信|推荐人[:：]|手机号[:：]|沟通进展|近期动向`)
 )
 
 func cleanMarkdownHeading(s string) string {
@@ -1106,7 +1113,15 @@ func isProfileSubFieldTitle(title string) bool {
 	if t == "" {
 		return false
 	}
-	return containsAnySubstr(t, "画像", "背景", "进展", "应对", "跟进策略", "跟进要点", "沟通记录", "沟通要点", "备注", "偏好", "联系方式", "家庭", "历史节点", "核心动力", "近期节点")
+	return containsAnySubstr(t, "画像", "背景", "进展", "应对要点", "跟进策略", "跟进要点", "沟通记录", "沟通要点", "备注", "偏好", "联系方式", "家庭", "历史节点", "核心动力", "近期节点")
+}
+
+func isStandaloneProfileSubFieldTitle(title string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	if t == "" || isGlobalKnowledgeTitle(t) || containsAnySubstr(t, "话术", "质疑", "反驳", "异议", "方法", "模板") {
+		return false
+	}
+	return containsAnySubstr(t, "背景与进展", "应对要点", "画像与历史节点", "跟进策略", "跟进要点", "沟通记录", "沟通要点", "客户画像", "个人画像", "个人背景", "家庭背景", "核心动力", "近期节点", "联系方式")
 }
 
 func isGlobalKnowledgeTitle(title string) bool {
@@ -1134,9 +1149,14 @@ func classifyMemoryChunkKind(sectionPath, title, content string) string {
 		return "learned"
 	case containsAnySubstr(titleLow, "建档") && !containsAnySubstr(titleLow, "话术", "规则", "演讲", "讲话"):
 		return "log"
+	case containsAnySubstr(head, "核心人设与节奏特征", "语言风格与修辞公式", "修辞公式", "大群演讲修辞", "演讲风格模板", "开会修辞"):
+		return "style_group"
 	case mdProfileItemHeadRe.MatchString(titleLow) ||
+		isStandaloneProfileSubFieldTitle(titleLow) ||
 		(containsAnySubstr(head, "对象档案", "跟进对象", "客户档案", "重点跟进", "重点对象", "个人档案", "联系人档案", "客户画像", "单客") &&
-			!isGlobalKnowledgeTitle(titleLow) && !containsAnySubstr(head, "话术", "方法", "模板")):
+			!isGlobalKnowledgeTitle(titleLow) && !containsAnySubstr(head, "话术", "方法", "模板")) ||
+		(!isGlobalKnowledgeTitle(titleLow) && (profilePhoneRe.MatchString(content) ||
+			(profileNarrativeRe.MatchString(content) && !containsAnySubstr(head, "话术", "方法", "规则", "制度", "模板", "报销", "奖励", "提现")))):
 		return "profile"
 	case containsAnySubstr(titleLow, "规则", "制度", "原图", "红线", "口径纠正", "门槛", "锁仓", "底仓", "提现限制", "增值单", "所在地纠正", "称呼", "规范", "时间节点", "入档"):
 		return "rule"
@@ -1281,13 +1301,14 @@ func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
 		}
 
 		// 4) Top-level or 2-space-indented bold scenario/item bullet (handles Google Docs Markdown exports):
-		// - Keep genuine profile sub-fields ("背景与进展", "应对要点") merged inside their parent customer profile.
+		// - Keep genuine profile sub-fields ("背景与进展", "应对要点") merged inside their parent customer profile
+		//   even across blank lines or varying bullet indentation.
 		// - Break out into a fresh independent chunk whenever a 2-space bold bullet is a standalone rule/speech/record!
 		leadingSpaces := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
 		if leadingSpaces <= 2 {
 			if m := mdBoldBulletRe.FindStringSubmatch(trimmed); len(m) == 3 {
 				candidateLeaf := cleanMarkdownHeading(m[1])
-				if leadingSpaces >= 2 && inProfileLeaf && isProfileSubFieldTitle(candidateLeaf) {
+				if inProfileLeaf && !mdProfileItemHeadRe.MatchString(candidateLeaf) && !isGlobalKnowledgeTitle(candidateLeaf) && isProfileSubFieldTitle(candidateLeaf) {
 					buf = append(buf, rawLine)
 					continue
 				}
@@ -1382,6 +1403,16 @@ var universalScenarioSynonymClusters = [][]string{
 	{
 		"不分享", "不想分享", "不拉人", "不发展", "不做团队", "会被开除", "会被踢", "强制", "强迫",
 		"投资理念", "合作共赢", "交易为辅", "团队为主", "无本投资", "本金一倍", "提款展示", "保底收入",
+	},
+	{
+		"上线", "不上线", "上线率", "看群", "在群里", "群里学习", "听课", "自主确认",
+		"代操作", "私下转发", "降层", "4层仓", "四层仓", "不上进", "不学习", "端正态度",
+		"态度", "开除", "降级", "交易为辅", "团队为主",
+	},
+	{
+		"交易时间", "13点", "19点", "周末", "休市", "节假日", "理财", "0.3",
+		"800", "起提", "到账时间", "72小时", "5%", "运营费", "30%",
+		"外省", "异地", "机票", "高铁", "住宿", "额外奖励", "生日", "生日福利", "身份证",
 	},
 	{
 		"清退", "退本清退", "冻结", "封号", "虚假报餐", "假报餐", "报假餐", "开小号", "一拖五",
@@ -1540,27 +1571,70 @@ func extractWeightedQueryTokens(text string, baseWeight float64, out map[string]
 	}
 }
 
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isShortASCIIPrefixTag(s string) bool {
+	r := []rune(s)
+	if len(r) == 0 || len(r) > 6 {
+		return false
+	}
+	for _, ch := range r {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isRegionOrGroupTag(s string) bool {
+	for _, suf := range []string{"区", "组", "省", "市", "队", "部", "群", "线", "片"} {
+		if strings.HasSuffix(s, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+// extractContactNameKeys returns high-specificity identity tokens for the target customer ONLY:
+// excludes trailing recommender names/phones (after the customer's first 7+ digit phone),
+// numeric sequence prefixes (e.g. "01", "2026"), and shared team/region tags (e.g. "区组", "华东区", "VIP")
+// whenever a specific personal name token exists, preventing cross-customer profile collisions.
 func extractContactNameKeys(contactName string) []string {
 	raw := strings.TrimSpace(contactName)
 	if raw == "" {
 		return nil
 	}
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
+	ownPhone := contactPhoneSplitRe.FindString(raw)
+	primary := primaryContactDisplayName(raw)
+	if primary == "" {
+		primary = raw
+	}
+	parts := strings.FieldsFunc(primary, func(r rune) bool {
 		switch r {
 		case ' ', '\t', '-', '_', '/', '|', '·', '—', '(', ')', '（', '）', '[', ']', '【', '】', ',', '，', ':', '：':
 			return true
 		}
 		return false
 	})
-	seen := make(map[string]struct{}, len(parts)+1)
-	out := make([]string, 0, len(parts)+1)
+	seen := make(map[string]struct{}, len(parts)+3)
+	out := make([]string, 0, len(parts)+3)
 	add := func(s string) {
 		s = strings.ToLower(strings.TrimSpace(s))
 		if len([]rune(s)) < 2 {
 			return
 		}
 		switch s {
-		case "客户", "好友", "微信", "联系人", "团队", "新人", "代理", "群友", "默认":
+		case "客户", "好友", "微信", "联系人", "团队", "新人", "代理", "群友", "默认", "vip", "svip", "会员", "老师", "朋友", "伙伴":
 			return
 		}
 		if _, ok := seen[s]; ok {
@@ -1569,9 +1643,45 @@ func extractContactNameKeys(contactName string) []string {
 		seen[s] = struct{}{}
 		out = append(out, s)
 	}
-	add(raw)
+
+	personal := make([]string, 0, len(parts))
+	groupTags := make([]string, 0, len(parts))
 	for _, p := range parts {
-		add(p)
+		pl := strings.ToLower(strings.TrimSpace(p))
+		if len([]rune(pl)) < 2 {
+			continue
+		}
+		if isAllASCIIDigits(pl) && len(pl) <= 6 {
+			continue
+		}
+		switch pl {
+		case "客户", "好友", "微信", "联系人", "团队", "新人", "代理", "群友", "默认", "vip", "svip", "会员", "老师", "朋友", "伙伴":
+			continue
+		}
+		if isShortASCIIPrefixTag(pl) || isRegionOrGroupTag(pl) {
+			groupTags = append(groupTags, pl)
+		} else {
+			personal = append(personal, pl)
+		}
+	}
+
+	add(primary)
+	if ownPhone != "" {
+		add(ownPhone)
+	}
+	if len(personal) > 0 {
+		for _, p := range personal {
+			add(p)
+			// Allow 3-char Han nickname with trailing honorific (e.g. "老周哥" -> "老周") to match profile
+			pr := []rune(p)
+			if len(pr) == 3 && (pr[2] == '哥' || pr[2] == '姐' || pr[2] == '叔' || pr[2] == '姨') {
+				add(string(pr[:2]))
+			}
+		}
+	} else {
+		for _, g := range groupTags {
+			add(g)
+		}
 	}
 	return out
 }
@@ -1692,6 +1802,8 @@ func chunkKindMultiplier(kind string) float64 {
 		return 1.25
 	case "log":
 		return 0.25
+	case "style_group":
+		return 0.0
 	default:
 		return 1.0
 	}
@@ -1711,6 +1823,8 @@ func chunkKindDisplayName(kind string) string {
 		return "制度/规则"
 	case "profile":
 		return "客户专属档案"
+	case "style_group":
+		return "大群修辞模板"
 	case "log":
 		return "历史记录"
 	default:
@@ -1727,7 +1841,7 @@ func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatM
 		return nil
 	}
 	if maxChunks <= 0 {
-		maxChunks = 6
+		maxChunks = 8
 	}
 
 	nowCN := memoryNowFunc()
@@ -1751,6 +1865,10 @@ func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatM
 	results := make([]scored, 0, len(chunks))
 
 	for idx, ch := range chunks {
+		// Group-meeting rhetoric templates must never pollute 1-on-1 private chat retrieval
+		if ch.Kind == "style_group" {
+			continue
+		}
 		titleNorm := strings.ReplaceAll(normalizeRetrievalText(ch.SectionPath+" "+ch.Title), " ", "")
 		bodyNorm := strings.ReplaceAll(normalizeRetrievalText(ch.Content), " ", "")
 		rawHeadLow := strings.ToLower(ch.SectionPath + " " + ch.Title)
@@ -1801,22 +1919,21 @@ func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatM
 		}
 
 		// Contact-name专属档案匹配 & 防止其他客户档案串联干扰
-		contactHit := false
+		contactHits := 0
 		for _, ck := range contactKeys {
 			if strings.Contains(rawHeadLow, ck) || strings.Contains(rawBodyLow, ck) {
-				contactHit = true
-				break
+				contactHits++
 			}
 		}
-		if contactHit {
+		if contactHits > 0 {
 			if ch.Kind == "profile" {
-				score += 24.0
+				score += 24.0 + 8.0*float64(contactHits-1)
 			} else {
 				score += 4.5
 			}
 		} else if ch.Kind == "profile" {
-			// Other customers' profiles should almost never pollute this customer's reply
-			score *= 0.18
+			// Other customers' profiles must never pollute this customer's reply
+			score *= 0.05
 		}
 
 		// Kind weighting (boosts briefing/quick_qa/learned/playbook/rule, strongly down-weights routine logs)
@@ -1844,7 +1961,7 @@ func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatM
 		return results[i].idx < results[j].idx
 	})
 
-	const maxTotalRunes = 3200
+	const maxTotalRunes = 4200
 	const maxSingleChunkRunes = 950
 	out := make([]RetrievedMemoryChunk, 0, maxChunks)
 	seenContent := make(map[string]struct{}, maxChunks)

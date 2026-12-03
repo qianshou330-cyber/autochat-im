@@ -3026,6 +3026,232 @@ func TestV180DailyBriefingsFocusedMemoryAndDateRecall(t *testing.T) {
 	}
 }
 
+func TestV190PrecisionMemoryThoughtChainDeAIToneAndSyncPull(t *testing.T) {
+	// 1. Long 120-char customer profile headers + blank-line sub-fields + group-meeting rhetoric isolation
+	doc := `# 通用业务与沟通记忆档案
+
+## 1. 核心业务规则
+- **上线学习与降层制度**：平时必须本人正常上线进官方群学习和自主确认订单，不支持代操作或私下转发；不发展市场不会被开除，但长期不上进不学习、态度不端正的成员会降层至 4 层仓买入。
+- **核心投资理念**：交易为辅、团队为主、合作共赢、良性发展。
+
+## 2. 大群开会风格库
+### A. 核心人设与节奏特征
+大群演讲开场必须铿锵有力，先用反问点燃全场情绪，再用排比句拉高格局。
+
+### B. 语言风格与修辞公式
+大群修辞公式：先抛痛点，再讲格局，最后全场一起加油冲刺。
+
+## 5. 实战话术拆解与新增跟进对象
+- **对象九：测试甲（区组-09-测试甲-13800138009-推荐人丙-13900139000，46岁，制造业技术员，2026-11-28 通过邀请码完成注册建联并积极学习规则，属于高度配合的潜力伙伴）**
+
+  - **背景与进展**：测试甲私人生活进展详情，目前刚完成首轮实操体验，对规则认可度高。
+
+  - **应对要点**：温和跟进测试甲学习进度即可。
+
+- **对象十：测试乙（区组-10-测试乙-13800138010-推荐人丙-13900139000，52岁，个体建材店主，2026-11-29 通过邀请码注册建联待激活，平时店里较忙但愿意了解）**
+
+  - **背景与进展**：测试乙私人家庭与店铺背景，儿子在省城读书，近期在看资金安排。
+
+  - **应对要点**：平时给测试乙少发长文，多用简短生活化口吻交流。
+
+- **孤立无对象头建联记录**
+  - 该伙伴手机号 13800138099 通过邀请码完成注册建联，属于待激活个人跟进线索。
+`
+
+	chunks := SplitMemoryArchiveChunks(doc)
+	profileChunks := 0
+	styleGroupChunks := 0
+	for _, ch := range chunks {
+		if ch.Kind == "profile" {
+			profileChunks++
+		}
+		if ch.Kind == "style_group" {
+			styleGroupChunks++
+		}
+		if strings.Contains(ch.Content, "测试甲私人生活") || strings.Contains(ch.Content, "测试乙私人家庭") || strings.Contains(ch.Content, "13800138099") {
+			if ch.Kind != "profile" {
+				t.Fatalf("stranger profile/sub-field leaked into kind=%q (path=%q title=%q)", ch.Kind, ch.SectionPath, ch.Title)
+			}
+		}
+		if strings.Contains(ch.Content, "大群演讲开场") || strings.Contains(ch.Content, "大群修辞公式") {
+			if ch.Kind != "style_group" {
+				t.Fatalf("group-meeting rhetoric must be classified as style_group, got kind=%q path=%q", ch.Kind, ch.SectionPath)
+			}
+		}
+	}
+	if profileChunks < 3 || styleGroupChunks < 2 {
+		t.Fatalf("expected >=3 profile chunks and >=2 style_group chunks, got profile=%d style_group=%d", profileChunks, styleGroupChunks)
+	}
+
+	// Focused memory for 测试甲 MUST keep 测试甲 ONLY, drop 测试乙 (even with shared prefix 区组 & recommender 推荐人丙!),
+	// drop orphan phone profile, and drop all style_group group-meeting rhetoric!
+	focused, _, _, skippedProfiles, skippedLogs := BuildFocusedMemoryPromptDetailed(doc, "区组-09-测试甲-13800138009-推荐人丙-13900139000", 10000)
+	if skippedProfiles < 2 || skippedLogs < 2 {
+		t.Fatalf("expected >=2 stranger profiles and >=2 style_group chunks skipped, got skippedProfiles=%d skippedLogs=%d", skippedProfiles, skippedLogs)
+	}
+	if !strings.Contains(focused, "测试甲私人生活进展详情") {
+		t.Fatalf("expected matched customer 测试甲 profile to be preserved in focused memory")
+	}
+	if strings.Contains(focused, "测试乙私人家庭") || strings.Contains(focused, "13800138099") {
+		t.Fatalf("stranger profiles leaked into focused memory despite shared team prefix/recommender")
+	}
+	if strings.Contains(focused, "大群演讲开场") || strings.Contains(focused, "大群修辞公式") {
+		t.Fatalf("style_group rhetoric leaked into 1-on-1 focused memory")
+	}
+
+	// Retrieval MUST skip style_group and NEVER let stranger profiles masquerade as playbooks
+	hits := RetrieveRelevantMemoryChunks(doc, "新客户丁", []ChatMessageContext{{Role: "customer", Text: "我平时忙能不能不上线让朋友帮我操作？不发展市场会不会被降层？"}}, 8)
+	for _, h := range hits {
+		if h.Chunk.Kind == "style_group" {
+			t.Fatalf("style_group chunk leaked into 1-on-1 retrieval: %+v", h.Chunk)
+		}
+		if strings.Contains(h.Chunk.Content, "测试乙私人家庭") || strings.Contains(h.Chunk.Content, "测试甲私人生活") {
+			t.Fatalf("stranger profile leaked into unrelated customer retrieval: %+v", h.Chunk)
+		}
+	}
+	if len(hits) == 0 || !strings.Contains(hits[0].Chunk.Content, "4 层仓") {
+		t.Fatalf("expected Top-1 retrieval hit to be online learning & 4-tier downgrade rule, got: %+v", hits)
+	}
+
+	// 2. Pre-reply thought chain parsing + 5-layer leak firewall
+	parsed := ParseAIReplyOutput(`{"thought":"内部审题：对方问上线与降层，核对红线后用微信大白话短答","should_reply":true,"needs_human":false,"matched_profile":"未匹配","intent_summary":"询问上线与降层制度","segments":["平时得自己上线看群确认，不支持代操作","不发展市场不会被开除，但长期不学习会降到4层仓"],"reason":"命中制度原条"}`, true)
+	if parsed.ParseError || !parsed.ShouldReply || len(parsed.Segments) != 2 {
+		t.Fatalf("expected clean parsed thought-chain reply, got: %+v", parsed)
+	}
+	if !strings.Contains(parsed.Thought, "对方问上线与降层") {
+		t.Fatalf("expected Thought field to be preserved, got %q", parsed.Thought)
+	}
+	for _, leaked := range []string{
+		`"thought": "内部审题：核对红线"`,
+		`内部审题(绝不发给客户)：对方问啥`,
+		`{"thought":"abc","segments":["hi"]}`,
+	} {
+		if !looksLikeRawAIProtocolOrJSON(leaked) {
+			t.Fatalf("expected 5-layer firewall to block leaked thought string: %q", leaked)
+		}
+		if err := validateOutboundChatSegments([]string{leaked}); err == nil {
+			t.Fatalf("expected validateOutboundChatSegments to reject leaked thought: %q", leaked)
+		}
+	}
+
+	// 3. Check D (online learning / 4-tier downgrade) & Check E (team-first philosophy order)
+	policyReq := AIReplyRequest{
+		ContactName: "测试客户",
+		HardRedlines: "7. 必须本人正常上线进官方群学习与自主确认订单，不支持代操作或私下转发；不发展市场不会被开除，但长期不上进不学习、态度不端正会降至 4 层仓买入。\n" +
+			"8. 投资理念固定是「交易为辅、团队为主、合作共赢、良性发展」，严禁说反。",
+		SplitSegments: true,
+		Messages:      []ChatMessageContext{{Role: "customer", Text: "不发展市场会被开除或者降层吗？可以不上群吗？"}},
+	}
+
+	// Exact Screenshot 1 error MUST be caught by Check D
+	if issues, hit := detectPolicyContradiction(AIReplyResult{
+		ShouldReply: true,
+		Segments:    []string{"可以的，没硬性要求你天天在群里聊天。"},
+	}, policyReq); !hit || len(issues) == 0 {
+		t.Fatalf("expected Check D to catch Screenshot 1 violation")
+	}
+	// Proxy operation violation MUST be caught by Check D
+	if issues, hit := detectPolicyContradiction(AIReplyResult{
+		ShouldReply: true,
+		Segments:    []string{"平时忙的话可以让朋友帮你代操作一下。"},
+	}, policyReq); !hit || len(issues) == 0 {
+		t.Fatalf("expected Check D to catch proxy operation violation")
+	}
+	// Exact Screenshot 2 error MUST trigger BOTH Check D (false no-downgrade) AND Check E (inverted philosophy)
+	ss2Issues, ss2Hit := detectPolicyContradiction(AIReplyResult{
+		ShouldReply: true,
+		Segments:    []string{"放心吧，公司不会因为你不发展市场就开除你或者降层的，平台本身就是交易为主、团队为辅。"},
+	}, policyReq)
+	if !ss2Hit || len(ss2Issues) < 2 {
+		t.Fatalf("expected Screenshot 2 error to trigger both Check D and Check E, got hit=%v issues=%v", ss2Hit, ss2Issues)
+	}
+	// Accurate human reply MUST pass with 0 policy issues!
+	if issues, hit := detectPolicyContradiction(AIReplyResult{
+		ShouldReply: true,
+		Segments:    []string{"不发展市场不会被开除，但平时得自己上线看群学习和确认订单，不支持代操作，长期不上进不学习会降层到4层仓。", "咱们理念一直都是交易为辅、团队为主。"},
+	}, policyReq); hit {
+		t.Fatalf("valid policy reply falsely flagged: %v", issues)
+	}
+
+	// 4. Expanded AI cringe-tone blacklist MUST catch real-world AI customer-service tics & translation artifacts
+	for _, aiTic := range []string{
+		"按照公司规定，当天亏损必须当天申请，过时不候的哦",
+		"团队做得好的长官可以选择复利升仓",
+		"手续费是为了让公司积蓄实力，有真金白银的底气兜底",
+		"非常理解您的辛苦，不用有任何压力，随时问我哦",
+	} {
+		if _, hit := detectAIToneOrBloat(AIReplyResult{ShouldReply: true, Segments: []string{aiTic}}, policyReq.Messages); !hit {
+			t.Fatalf("expected expanded aiCringeToneRe to catch AI tic: %q", aiTic)
+		}
+	}
+	if reason, hit := detectAIToneOrBloat(AIReplyResult{
+		ShouldReply: true,
+		Segments:    []string{"昨天没来得及登记的话今天确实补不了了", "兜底只认当天找客服登记，下次发现亏了马上报一下"},
+	}, []ChatMessageContext{{Role: "customer", Text: "昨天单子亏了我忘了登记今天还能补吗"}}); hit {
+		t.Fatalf("clean human WeChat reply falsely flagged: %s", reason)
+	}
+
+	// 5. Slow-think human pacing config defaults & normalization
+	def := DefaultConfig()
+	if def.AIReplyDebounceSec != 10 || def.AIReplyThinkDelayMin != 4 || def.AIReplyThinkDelayMax != 9 {
+		t.Fatalf("unexpected v1.9.0 pacing defaults: debounce=%d think=%d~%d", def.AIReplyDebounceSec, def.AIReplyThinkDelayMin, def.AIReplyThinkDelayMax)
+	}
+	cfgCustom := DefaultConfig()
+	cfgCustom.AIReplyDebounceSec = 45
+	cfgCustom.AIReplyThinkDelayMin = 12
+	cfgCustom.AIReplyThinkDelayMax = 6
+	cfgCustom.Normalize()
+	if cfgCustom.AIReplyDebounceSec != 45 || cfgCustom.AIReplyThinkDelayMin != 6 || cfgCustom.AIReplyThinkDelayMax != 12 {
+		t.Fatalf("Normalize failed for custom debounce/think bounds: debounce=%d think=%d~%d", cfgCustom.AIReplyDebounceSec, cfgCustom.AIReplyThinkDelayMin, cfgCustom.AIReplyThinkDelayMax)
+	}
+	cfgZero := DefaultConfig()
+	cfgZero.AIReplyThinkDelayMin = 0
+	cfgZero.AIReplyThinkDelayMax = 0
+	cfgZero.Normalize()
+	if cfgZero.AIReplyThinkDelayMin != 0 || cfgZero.AIReplyThinkDelayMax != 0 {
+		t.Fatalf("Normalize must preserve explicit 0~0 (disabled think delay), got %d~%d", cfgZero.AIReplyThinkDelayMin, cfgZero.AIReplyThinkDelayMax)
+	}
+
+	// 6. PullDataFromRemoteServer MUST also download and persist remote /api/ai/memory archive
+	const remoteArchive = "# 云端主记忆档案\n\n## 核心制度\n- 交易时间周一至周五 13:00 与 19:00。\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/sync/manifest":
+			rc := DefaultConfig()
+			rc.AIReplyDebounceSec = 10
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"manifest": SyncManifest{
+					Version: "1.9.0",
+					Config:  rc,
+				},
+			})
+		case "/api/ai/memory":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":      true,
+				"content": remoteArchive,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pullDir := t.TempDir()
+	_, pullStats, pullErr := PullDataFromRemoteServer(context.Background(), pullDir, srv.URL, "test-tok", DefaultConfig(), nil)
+	if pullErr != nil {
+		t.Fatalf("PullDataFromRemoteServer failed: %v", pullErr)
+	}
+	if !pullStats.MemorySynced || pullStats.MemoryChars == 0 {
+		t.Fatalf("expected PullDataFromRemoteServer to sync remote memory_archive.md, got stats=%+v", pullStats)
+	}
+	loadedArchive, loadedMeta := LoadMemoryArchive(pullDir)
+	if !strings.Contains(loadedArchive, "13:00 与 19:00") || loadedMeta.Source != "remote_pull" {
+		t.Fatalf("expected persisted remote archive locally, got source=%q text=%q", loadedMeta.Source, loadedArchive)
+	}
+}
+
+
 
 
 

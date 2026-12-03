@@ -44,6 +44,8 @@ type SyncImportStats struct {
 	AvatarsSkipped int  `json:"avatars_skipped"`
 	DiningAdded    int  `json:"dining_added"`
 	DiningSkipped  int  `json:"dining_skipped"`
+	MemorySynced   bool `json:"memory_synced,omitempty"`
+	MemoryChars    int  `json:"memory_chars,omitempty"`
 }
 
 // sanitizeImportedBrowserPath clears a cross-OS browser path (e.g. Windows "C:\..." imported onto Linux
@@ -604,6 +606,32 @@ func PullDataFromRemoteServer(ctx context.Context, appDir, serverURL, token stri
 		}
 	}
 
+	// Also pull the full remote AI memory archive (/api/ai/memory) so desktop mirrors cloud memory 100%.
+	memReq, mrErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/ai/memory", nil)
+	if mrErr == nil {
+		if token != "" {
+			memReq.Header.Set(authTokenHeader, token)
+		}
+		if memResp, mdErr := client.Do(memReq); mdErr == nil {
+			func() {
+				defer memResp.Body.Close()
+				if memResp.StatusCode != http.StatusOK {
+					return
+				}
+				var env struct {
+					OK      bool   `json:"ok"`
+					Content string `json:"content"`
+				}
+				if json.NewDecoder(io.LimitReader(memResp.Body, maxMemorySyncBytes+64*1024)).Decode(&env) == nil && env.OK && strings.TrimSpace(env.Content) != "" {
+					if meta, _, serr := SaveMemoryArchive(appDir, env.Content, "remote_pull", baseURL+"/api/ai/memory"); serr == nil {
+						stats.MemorySynced = true
+						stats.MemoryChars = meta.CharCount
+					}
+				}
+			}()
+		}
+	}
+
 	merged := remoteManifest.Config
 	merged.BrowserPath = sanitizeImportedBrowserPath(merged.BrowserPath, currentCfg.BrowserPath)
 	merged.SyncServerURL = strings.TrimSpace(serverURL)
@@ -611,7 +639,11 @@ func PullDataFromRemoteServer(ctx context.Context, appDir, serverURL, token stri
 	merged.Normalize()
 	stats.ConfigRestored = true
 	if logFn != nil {
-		logFn("ok", "已从服务器增量拉取最新数据（配置已同步，新增头像 %d 张 / 新增聚餐图 %d 张）", stats.AvatarsAdded, stats.DiningAdded)
+		if stats.MemorySynced {
+			logFn("ok", "已从服务器增量拉取最新数据（配置与主记忆档案 %d 字已同步，新增头像 %d 张 / 新增聚餐图 %d 张）", stats.MemoryChars, stats.AvatarsAdded, stats.DiningAdded)
+		} else {
+			logFn("ok", "已从服务器增量拉取最新数据（配置已同步，新增头像 %d 张 / 新增聚餐图 %d 张）", stats.AvatarsAdded, stats.DiningAdded)
+		}
 	}
 	return merged, stats, nil
 }

@@ -2147,7 +2147,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.8.0</span>
+      <span id="headerVersion" class="version-tag">v1.9.0</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2175,7 +2175,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.8.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.9.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2850,12 +2850,23 @@
                   <input type="number" id="ai_reply_poll_sec" min="3" max="60" value="5" />
                 </div>
                 <div>
-                  <label class="field-label">防连发等(秒)</label>
-                  <input type="number" id="ai_reply_debounce_sec" min="2" max="30" value="6" />
+                  <label class="field-label" title="等客户连发完消息再读取（2~60秒，推荐10秒）">防连发等(秒)</label>
+                  <input type="number" id="ai_reply_debounce_sec" min="2" max="60" value="10" />
                 </div>
                 <div>
                   <label class="field-label">读近几条</label>
                   <input type="number" id="ai_reply_history_count" min="5" max="40" value="20" />
+                </div>
+              </div>
+
+              <div class="row-2" style="margin-top:6px;">
+                <div>
+                  <label class="field-label" title="全自动模式发信前模拟真人读消息+打字的最短缓冲（设 0 关闭，草稿模式不延迟）">拟人思考最短(秒)</label>
+                  <input type="number" id="ai_reply_think_delay_min" min="0" max="60" value="4" />
+                </div>
+                <div>
+                  <label class="field-label" title="全自动模式发信前模拟真人读消息+打字的最长缓冲（自动扣除模型思考耗时）">拟人思考最长(秒)</label>
+                  <input type="number" id="ai_reply_think_delay_max" min="0" max="60" value="9" />
                 </div>
               </div>
 
@@ -3575,7 +3586,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.8.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.9.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -5657,7 +5668,9 @@ function doPost(e) {
         ai_reply_exit_chat_after_reply: chkVal('ai_reply_exit_chat_after_reply', true),
         ai_reply_split_segments: chkVal('ai_reply_split_segments', true),
         ai_reply_poll_sec: numVal('ai_reply_poll_sec', 5, 3, 60),
-        ai_reply_debounce_sec: numVal('ai_reply_debounce_sec', 6, 2, 30),
+        ai_reply_debounce_sec: numVal('ai_reply_debounce_sec', 10, 2, 60),
+        ai_reply_think_delay_min: numVal('ai_reply_think_delay_min', 4, 0, 60),
+        ai_reply_think_delay_max: numVal('ai_reply_think_delay_max', 9, 0, 60),
         ai_reply_history_count: numVal('ai_reply_history_count', 20, 5, 40),
         ai_reply_cooldown_sec: numVal('ai_reply_cooldown_sec', 10, 0, 600),
         ai_reply_max_per_hour: numVal('ai_reply_max_per_hour', 60, 1, 300),
@@ -5782,7 +5795,9 @@ function doPost(e) {
         setChk('ai_reply_exit_chat_after_reply', cfg.ai_reply_exit_chat_after_reply !== false);
         setChk('ai_reply_split_segments', cfg.ai_reply_split_segments !== false);
         setEl('ai_reply_poll_sec', cfg.ai_reply_poll_sec ?? 5);
-        setEl('ai_reply_debounce_sec', cfg.ai_reply_debounce_sec ?? 6);
+        setEl('ai_reply_debounce_sec', cfg.ai_reply_debounce_sec ?? 10);
+        setEl('ai_reply_think_delay_min', cfg.ai_reply_think_delay_min ?? 4);
+        setEl('ai_reply_think_delay_max', cfg.ai_reply_think_delay_max ?? 9);
         setEl('ai_reply_history_count', cfg.ai_reply_history_count ?? 20);
         setEl('ai_reply_cooldown_sec', cfg.ai_reply_cooldown_sec ?? 10);
         setEl('ai_reply_max_per_hour', cfg.ai_reply_max_per_hour ?? 60);

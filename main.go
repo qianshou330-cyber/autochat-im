@@ -1570,6 +1570,10 @@ func main() {
 		broadcastConfigSync(mergedCfg, "")
 		bot.broadcast("avatars_update", avPool)
 		bot.broadcast("dining_update", dnPool)
+		if stats.MemorySynced {
+			_, memMeta := LoadMemoryArchive(appDir)
+			bot.broadcast("ai_memory_update", memMeta)
+		}
 
 		writeJSON(w, map[string]any{
 			"ok":          true,
@@ -1821,14 +1825,14 @@ func main() {
 			return
 		}
 		allChunks := SplitMemoryArchiveChunks(memText)
-		_, rawChars, focusedChars, skippedProfiles, skippedLogs := BuildFocusedMemoryPromptDetailed(memText, contact, 48000)
+		_, rawChars, focusedChars, skippedProfiles, skippedLogs := BuildFocusedMemoryPromptDetailed(memText, contact, 10000)
 		var msgs []ChatMessageContext
 		if q != "" {
 			msgs = []ChatMessageContext{{Role: "customer", Text: q}}
 		}
 		maxC := req.MaxChunks
 		if maxC <= 0 || maxC > 10 {
-			maxC = 6
+			maxC = 8
 		}
 		hits := RetrieveRelevantMemoryChunks(memText, contact, msgs, maxC)
 		items := make([]map[string]any, 0, len(hits))

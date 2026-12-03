@@ -64,6 +64,7 @@ type ReplyDraftItem struct {
 	LatestCustomerText string               `json:"latest_customer_text"`
 	ContextMessages    []ChatMessageContext `json:"context_messages,omitempty"`
 	IntentSummary      string               `json:"intent_summary"`
+	Thought            string               `json:"thought,omitempty"`
 	Segments           []string             `json:"segments"`
 	Reason             string               `json:"reason"`
 	MediaAlert         bool                 `json:"media_alert"`
@@ -1040,7 +1041,8 @@ func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactNa
 	if opened == "" {
 		return "", fmt.Errorf("未在会话列表中找到客户「%s」", contactName)
 	}
-	// Wait briefly for #chat-editor and message list to populate
+	// Wait for #chat-editor and message list to populate, then confirm message count & last mid stabilize
+	// across two consecutive 450ms checks (capped at 3.2s) so all recent 20 messages finish loading before scraping.
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		if runCtx.Err() != nil {
@@ -1065,7 +1067,43 @@ func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactNa
 			return "", context.Canceled
 		}
 	}
-	_ = sleepCtx(runCtx, 350*time.Millisecond)
+
+	stableDeadline := time.Now().Add(3200 * time.Millisecond)
+	prevSig := ""
+	stableStreak := 0
+	for time.Now().Before(stableDeadline) {
+		if runCtx.Err() != nil {
+			return "", context.Canceled
+		}
+		c3, cancel3 := context.WithTimeout(browserCtx, 2*time.Second)
+		sig, _ := chromedp.Run(c3, chromedp.Evaluate[string](fmt.Sprintf(`((wantId) => {
+			const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+			const ws = appVue && appVue.$store && appVue.$store.state && appVue.$store.state.Ws;
+			if (ws && Array.isArray(ws.MessageList) && ws.MessageList.length > 0 && (!wantId || !ws.chatOn || String(ws.chatOn) === wantId)) {
+				const last = ws.MessageList[ws.MessageList.length - 1] || {};
+				return String(ws.MessageList.length) + ':' + String(last.mid || last.id || '');
+			}
+			const rows = document.querySelectorAll('#msgcontainer li.msg-col');
+			if (rows.length > 0) {
+				const lastEl = rows[rows.length - 1];
+				return String(rows.length) + ':' + String(lastEl.getAttribute('mid') || lastEl.getAttribute('data-mid') || lastEl.id || '');
+			}
+			return '';
+		})(%q)`, chatID)))
+		cancel3()
+		if sig != "" && sig == prevSig {
+			stableStreak++
+			if stableStreak >= 2 {
+				break
+			}
+		} else {
+			prevSig = sig
+			stableStreak = 0
+		}
+		if !sleepCtx(runCtx, 450*time.Millisecond) {
+			return "", context.Canceled
+		}
+	}
 	return opened, nil
 }
 
@@ -2490,6 +2528,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	item.MatchedProfile = aiRes.MatchedProfile
 	item.MatchedSections = append([]string(nil), aiRes.MatchedSections...)
 	item.IntentSummary = aiRes.IntentSummary
+	item.Thought = aiRes.Thought
 	item.Segments = aiRes.Segments
 	item.Reason = aiRes.Reason
 	item.UsedChannel = aiRes.UsedChannel
@@ -2509,7 +2548,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		s.bot.Log("info", "🔍 客户「%s」识图完成（分类：%s）：%s", contactName, aiRes.ImageCategory, truncateRunes(aiRes.VisionSummary, 80))
 	}
 	if aiRes.GuardRewritten {
-		s.bot.Log("info", "🛡️ 客户「%s」触发五合一质检哨兵（硬红线/去AI味/称呼辈分/地点核对/反画饼），已自动静默纠偏重写", contactName)
+		s.bot.Log("info", "🛡️ 客户「%s」触发六合一质检哨兵（硬红线/去AI味/上线降层/理念防反/称呼地点/反画饼），已自动静默纠偏重写", contactName)
 	}
 	if aiRes.FallbackNote != "" {
 		s.bot.Log("warn", "🤖 %s", aiRes.FallbackNote)
@@ -2604,12 +2643,40 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		return item
 	}
 
-	// Execute full-auto segmented sending
+	// Execute full-auto segmented sending (with realistic human reading+typing pause minus LLM latency)
 	item.Status = "sending"
 	s.mu.Lock()
 	s.status.DetectedCount++
 	s.upsertDraftLocked(item)
 	s.mu.Unlock()
+
+	if cfg.AIReplyThinkDelayMax > 0 {
+		minS := cfg.AIReplyThinkDelayMin
+		maxS := cfg.AIReplyThinkDelayMax
+		if minS < 0 {
+			minS = 0
+		}
+		if maxS < minS {
+			maxS = minS
+		}
+		targetMs := int64(minS) * 1000
+		if maxS > minS {
+			targetMs += rand.Int63n(int64(maxS-minS) * 1000)
+		}
+		remainMs := targetMs - item.LatencyMs
+		if remainMs > 250 {
+			s.bot.Log("info", "⏳ 客户「%s」拟人阅读打字缓冲 %.1fs 后发送（模型审题 %.1fs）",
+				contactName, float64(remainMs)/1000.0, float64(item.LatencyMs)/1000.0)
+			if !sleepCtx(runCtx, time.Duration(remainMs)*time.Millisecond) {
+				item.Status = "needs_review"
+				item.Reason = "拟人缓冲期间监听已停止，已转为人工草稿"
+				s.mu.Lock()
+				s.upsertDraftLocked(item)
+				s.mu.Unlock()
+				return item
+			}
+		}
+	}
 
 	if sendErr := s.sendSegmentsToChatLocked(runCtx, browserCtx, chatID, contactName, item.Segments); sendErr != nil {
 		item.Status = "error"

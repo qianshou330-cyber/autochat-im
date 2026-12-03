@@ -129,7 +129,9 @@ type Config struct {
 	AIReplyExitChatAfterReply bool          `json:"ai_reply_exit_chat_after_reply"` // auto-refresh to exit chat window after replying/drafting so Tio-IM restores red-dot alerts (default true)
 	AIReplySplitSegments      bool          `json:"ai_reply_split_segments"`      // send segmented short lines with natural 1.5~3.5s pause
 	AIReplyPollSec            int           `json:"ai_reply_poll_sec"`            // unread scan interval in seconds (3~60, default 5)
-	AIReplyDebounceSec        int           `json:"ai_reply_debounce_sec"`        // burst wait before replying (2~30, default 6)
+	AIReplyDebounceSec        int           `json:"ai_reply_debounce_sec"`        // burst wait before replying (2~60, default 10)
+	AIReplyThinkDelayMin      int           `json:"ai_reply_think_delay_min"`     // natural human reading+typing buffer min seconds before full-auto send (0~60, default 4)
+	AIReplyThinkDelayMax      int           `json:"ai_reply_think_delay_max"`     // natural human reading+typing buffer max seconds before full-auto send (0~60, default 9)
 	AIReplyHistoryCount       int           `json:"ai_reply_history_count"`       // recent messages to scrape per chat (5~40, default 20)
 	AIReplyCooldownSec        int           `json:"ai_reply_cooldown_sec"`        // per-contact auto-reply cooldown (0~600, default 10)
 	AIReplyMaxPerHour        int           `json:"ai_reply_max_per_hour"`       // hourly auto-send safety cap (1~300, default 60)
@@ -245,7 +247,9 @@ func DefaultConfig() Config {
 		AIReplyExitChatAfterReply: true,
 		AIReplySplitSegments:      true,
 		AIReplyPollSec:            5,
-		AIReplyDebounceSec:        6,
+		AIReplyDebounceSec:        10,
+		AIReplyThinkDelayMin:      4,
+		AIReplyThinkDelayMax:      9,
 		AIReplyHistoryCount:       20,
 		AIReplyCooldownSec:        10,
 		AIReplyMaxPerHour:        60,
@@ -457,10 +461,25 @@ func (c *Config) Normalize() {
 		c.AIReplyPollSec = 60
 	}
 	if c.AIReplyDebounceSec < 2 {
-		c.AIReplyDebounceSec = 6
+		c.AIReplyDebounceSec = 10
 	}
-	if c.AIReplyDebounceSec > 30 {
-		c.AIReplyDebounceSec = 30
+	if c.AIReplyDebounceSec > 60 {
+		c.AIReplyDebounceSec = 60
+	}
+	if c.AIReplyThinkDelayMin < 0 {
+		c.AIReplyThinkDelayMin = 0
+	}
+	if c.AIReplyThinkDelayMin > 60 {
+		c.AIReplyThinkDelayMin = 60
+	}
+	if c.AIReplyThinkDelayMax < 0 {
+		c.AIReplyThinkDelayMax = 0
+	}
+	if c.AIReplyThinkDelayMax > 60 {
+		c.AIReplyThinkDelayMax = 60
+	}
+	if c.AIReplyThinkDelayMax < c.AIReplyThinkDelayMin {
+		c.AIReplyThinkDelayMin, c.AIReplyThinkDelayMax = c.AIReplyThinkDelayMax, c.AIReplyThinkDelayMin
 	}
 	if c.AIReplyHistoryCount < 5 {
 		c.AIReplyHistoryCount = 20
