@@ -31,12 +31,30 @@ func AIProviderPresets() []AIProviderPreset {
 	return []AIProviderPreset{
 		{
 			ID:      "gemini_free",
-			Label:   "Google Gemini（免费额度 · 推荐主力）",
-			Tag:     "免费优先",
+			Label:   "Google Gemini 顶级免费智商（3 Flash · 强推理+精准识图 · 推荐主力）",
+			Tag:     "免费强智商",
+			Proto:   "gemini",
+			BaseURL: "https://generativelanguage.googleapis.com",
+			Model:   "gemini-3-flash-preview",
+			Hint:    "免费免绑卡高智商主力（约 3.5 秒稳出），精准读清长记忆与 GIF 表情包细节，遇 503/429 自动级联 3.8-flash / 4-hydrogen / 3.5-flash-lite",
+		},
+		{
+			ID:      "gemini_4_hydrogen_free",
+			Label:   "Google Gemini 4 准旗舰免费（4 Hydrogen · 最高智商优先）",
+			Tag:     "4代免费",
+			Proto:   "gemini",
+			BaseURL: "https://generativelanguage.googleapis.com",
+			Model:   "gemini-4-hydrogen",
+			Hint:    "Gemini 4 系列唯一含免费额度的准旗舰（自动配低延迟思考模式），高峰遇 503 自动秒切 3.8-flash / 3-flash-preview 保底",
+		},
+		{
+			ID:      "gemini_lite_free",
+			Label:   "Google Gemini 极速轻量免费（Flash-Lite · 有图自动升档 3 Flash）",
+			Tag:     "极速轻量",
 			Proto:   "gemini",
 			BaseURL: "https://generativelanguage.googleapis.com",
 			Model:   "gemini-flash-lite-latest",
-			Hint:    "100万上下文轻松吃下完整 V3 档案，海外云服务器直连极速，自动防 503/404 级联切换",
+			Hint:    "免费额度最宽裕、纯文本极速响应；客户发图片或 GIF 表情包时自动升档至 gemini-3-flash-preview 精准识图",
 		},
 		{
 			ID:      "zhipu_free",
@@ -126,13 +144,14 @@ type LLMChannelConfig struct {
 
 // ChatMessageContext represents one recent message scraped from Tio-IM.
 type ChatMessageContext struct {
-	Mid         string   `json:"mid"`
-	Role        string   `json:"role"`         // "customer", "self", "system"
-	Sender      string   `json:"sender"`
-	ContentType int      `json:"content_type"` // 1=text, 4=voice, 5=video, 6=image, 8=mixed, 9=file, 12=redpacket, 15=image
-	Text        string   `json:"text"`
-	ImageURLs   []string `json:"image_urls,omitempty"`
-	Time        string   `json:"time"`
+	Mid               string   `json:"mid"`
+	Role              string   `json:"role"`         // "customer", "self", "system"
+	Sender            string   `json:"sender"`
+	ContentType       int      `json:"content_type"` // 1=text, 4=voice, 5=video, 6=image, 8=mixed, 9=file, 12=redpacket, 15=gif/sticker
+	Text              string   `json:"text"`
+	ImageURLs         []string `json:"image_urls,omitempty"`
+	FallbackImageURLs []string `json:"fallback_image_urls,omitempty"`
+	Time              string   `json:"time"`
 }
 
 // AIImageAttachment carries one base64-encoded chat image/screenshot for multimodal LLM vision in draft mode.
@@ -144,6 +163,8 @@ type AIImageAttachment struct {
 	Height        int    `json:"height,omitempty"`
 	ByteSize      int    `json:"byte_size,omitempty"`
 	CaptureMethod string `json:"capture_method,omitempty"`
+	IsAnimatedGIF bool   `json:"is_animated_gif,omitempty"`
+	FrameCount    int    `json:"frame_count,omitempty"`
 }
 
 // AIReplyRequest carries all context needed to draft a contextual customer reply.
@@ -212,17 +233,65 @@ func (e *llmHTTPError) isFallbackable() bool {
 	return e.isGeoBlocked() || e.StatusCode == 402 || e.StatusCode == 403 || e.StatusCode == 404 || e.StatusCode == 429 || e.StatusCode >= 500
 }
 
+// geminiSupportsThinkingLevel reports whether a Gemini model supports Gemini 3+/4 thinkingConfig.thinkingLevel.
+func geminiSupportsThinkingLevel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" || strings.Contains(m, "lite") {
+		return false
+	}
+	return strings.HasPrefix(m, "gemini-4") || strings.HasPrefix(m, "gemini-3")
+}
+
 // geminiCascadeModels builds the same-key resilience chain for Google Gemini free/preview endpoints.
 func geminiCascadeModels(primaryModel string) []string {
+	return geminiCascadeModelsForRequest(primaryModel, false)
+}
+
+// geminiCascadeModelsForRequest builds the same-key resilience chain for Google Gemini free/preview endpoints.
+// High-IQ free models (gemini-3-flash-preview, gemini-3.8-flash, gemini-4-hydrogen) cascade cleanly before
+// falling back to lite tiers, while explicit flash-lite primary preserves gemini-3.5-flash-lite as its 2nd text slot.
+func geminiCascadeModelsForRequest(primaryModel string, hasImgs bool) []string {
 	primary := strings.TrimSpace(primaryModel)
 	if primary == "" {
-		primary = "gemini-flash-lite-latest"
+		primary = "gemini-3-flash-preview"
 	}
-	candidates := []string{
-		primary,
-		"gemini-flash-lite-latest",
-		"gemini-3.5-flash-lite",
-		"gemini-3.5-flash",
+	low := strings.ToLower(primary)
+	var candidates []string
+	switch {
+	case strings.Contains(low, "lite") && !hasImgs:
+		candidates = []string{
+			primary,
+			"gemini-3.5-flash-lite",
+			"gemini-3-flash-preview",
+			"gemini-3.8-flash",
+			"gemini-4-hydrogen",
+			"gemini-flash-lite-latest",
+		}
+	case strings.HasPrefix(low, "gemini-4"):
+		candidates = []string{
+			primary,
+			"gemini-3.8-flash",
+			"gemini-3-flash-preview",
+			"gemini-3.5-flash-lite",
+			"gemini-flash-lite-latest",
+		}
+	case strings.HasPrefix(low, "gemini-3.8"):
+		candidates = []string{
+			primary,
+			"gemini-3-flash-preview",
+			"gemini-4-hydrogen",
+			"gemini-3.5-flash-lite",
+			"gemini-flash-lite-latest",
+		}
+	default:
+		candidates = []string{
+			primary,
+			"gemini-3-flash-preview",
+			"gemini-3.8-flash",
+			"gemini-4-hydrogen",
+			"gemini-3.5-flash-lite",
+			"gemini-flash-lite-latest",
+		}
 	}
 	seen := make(map[string]struct{}, len(candidates))
 	out := make([]string, 0, len(candidates))
@@ -241,15 +310,41 @@ func geminiCascadeModels(primaryModel string) []string {
 }
 
 func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool, images []AIImageAttachment) (string, error) {
+	useThinking := geminiSupportsThinkingLevel(model)
+	txt, err := callGeminiRaw(ctx, baseURL, model, apiKey, systemPrompt, userPrompt, temp, forceJSON, useThinking, images)
+	if err != nil && useThinking {
+		var httpErr *llmHTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
+			lowBody := strings.ToLower(httpErr.Body)
+			if strings.Contains(lowBody, "thinking") || strings.Contains(lowBody, "unknown name") || strings.Contains(lowBody, "invalid json payload") {
+				return callGeminiRaw(ctx, baseURL, model, apiKey, systemPrompt, userPrompt, temp, forceJSON, false, images)
+			}
+		}
+	}
+	return txt, err
+}
+
+func callGeminiRaw(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, temp float64, forceJSON bool, useThinkingConfig bool, images []AIImageAttachment) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
 	}
 	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", base, url.PathEscape(model), url.QueryEscape(apiKey))
 
+	maxTokens := 2048
+	if useThinkingConfig {
+		// Thinking models (Gemini 3 / 4) count internal thought tokens toward maxOutputTokens;
+		// use LOW thinkingLevel + 4096 cap so visible JSON is never truncated while keeping latency fast.
+		maxTokens = 4096
+	}
 	genCfg := map[string]any{
 		"temperature":     temp,
-		"maxOutputTokens": 2048,
+		"maxOutputTokens": maxTokens,
+	}
+	if useThinkingConfig {
+		genCfg["thinkingConfig"] = map[string]any{
+			"thinkingLevel": "LOW",
+		}
 	}
 	if forceJSON {
 		genCfg["responseMimeType"] = "application/json"
@@ -294,9 +389,9 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 		return "", err
 	}
 
-	timeout := 35 * time.Second
-	if len(images) > 0 {
-		timeout = 45 * time.Second
+	timeout := 28 * time.Second
+	if len(images) > 0 || useThinkingConfig {
+		timeout = 35 * time.Second
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -326,7 +421,8 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
-					Text string `json:"text"`
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
@@ -337,6 +433,9 @@ func callGeminiOnce(ctx context.Context, baseURL, model, apiKey, systemPrompt, u
 	var sb strings.Builder
 	if len(parsed.Candidates) > 0 {
 		for _, p := range parsed.Candidates[0].Content.Parts {
+			if p.Thought {
+				continue
+			}
 			sb.WriteString(p.Text)
 		}
 	}
@@ -449,17 +548,21 @@ func callOpenAICompatOnce(ctx context.Context, baseURL, model, apiKey, systemPro
 
 // resolveVisionModelForChannel selects the effective multimodal model when images are attached.
 // Known domestic text-only presets are automatically mapped to their same-key vision sibling
-// (e.g. Zhipu free glm-4-flash -> glm-4v-flash, DashScope qwen-plus -> qwen-vl-plus, SiliconFlow -> Qwen2.5-VL-7B).
+// (e.g. Zhipu free glm-4-flash -> glm-4v-flash, DashScope qwen-plus -> qwen-vl-plus, SiliconFlow -> Qwen2.5-VL-7B),
+// and lightweight Gemini flash-lite models are promoted to gemini-3-flash-preview for sharper meme/sticker/screenshot vision.
 func resolveVisionModelForChannel(ch LLMChannelConfig) string {
 	if ov := strings.TrimSpace(ch.VisionModel); ov != "" {
 		return ov
 	}
 	model := strings.TrimSpace(ch.Model)
+	lowModel := strings.ToLower(model)
 	if strings.EqualFold(strings.TrimSpace(ch.Proto), "gemini") {
+		if model == "" || strings.Contains(lowModel, "lite") {
+			return "gemini-3-flash-preview"
+		}
 		return model
 	}
 	lowURL := strings.ToLower(strings.TrimSpace(ch.BaseURL))
-	lowModel := strings.ToLower(model)
 	switch {
 	case strings.Contains(lowURL, "bigmodel.cn"):
 		if !strings.Contains(lowModel, "4v") && !strings.Contains(lowModel, "vision") && !strings.Contains(lowModel, "vl") {
@@ -487,11 +590,11 @@ func invokeLLMChannel(ctx context.Context, ch LLMChannelConfig, systemPrompt, us
 	}
 	hasImgs := len(images) > 0
 	if strings.EqualFold(strings.TrimSpace(ch.Proto), "gemini") {
-		baseModel := ch.Model
-		if hasImgs && strings.TrimSpace(ch.VisionModel) != "" {
-			baseModel = strings.TrimSpace(ch.VisionModel)
+		baseModel := strings.TrimSpace(ch.Model)
+		if hasImgs {
+			baseModel = resolveVisionModelForChannel(ch)
 		}
-		models := geminiCascadeModels(baseModel)
+		models := geminiCascadeModelsForRequest(baseModel, hasImgs)
 		var lastErr error
 		for i, m := range models {
 			txt, err := callGeminiOnce(ctx, ch.BaseURL, m, ch.APIKey, systemPrompt, userPrompt, temp, forceJSON, images)
@@ -1046,14 +1149,27 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 		usr.WriteString("\n========== 【精准命中原条结束（严禁违背硬性业务红线，严禁编造档案外地址/承诺，严禁AI官腔废话，严禁拖延画饼）】 ==========\n")
 	}
 	if len(req.Images) > 0 {
-		usr.WriteString(fmt.Sprintf("\n【🖼️ 本次附带客户发来的 %d 张聊天截图/图片（按发送先后从第 1 张到第 %d 张排列 · 多模态自动识图并解释内容）】：\n", len(req.Images), len(req.Images)))
-		usr.WriteString("请先仔细完整阅读每一张图片中的标题、全部中文文字、红框/红箭头标注、步骤编号（如 01/02/03）、按钮名称与报错弹窗，将客观看到的核心内容简明写入 vision_summary，并严格按以下 4 类给 image_category 分类与作答：\n")
+		gifHints := make([]string, 0, len(req.Images))
+		for idx, img := range req.Images {
+			if img.IsAnimatedGIF {
+				if img.FrameCount > 0 {
+					gifHints = append(gifHints, fmt.Sprintf("第 %d 张是 %d 帧 GIF 动图提取的 3 格横向关键帧分镜（左=开头、中=中段、右=结尾，属于同一个动态表情包）", idx+1, img.FrameCount))
+				} else {
+					gifHints = append(gifHints, fmt.Sprintf("第 %d 张是 GIF 动图提取的 3 格横向关键帧分镜（左=开头、中=中段、右=结尾，属于同一个动态表情包）", idx+1))
+				}
+			}
+		}
+		usr.WriteString(fmt.Sprintf("\n【🖼️ 本次附带客户发来的 %d 张聊天截图/图片/表情包（按发送先后从第 1 张到第 %d 张排列 · 多模态自动识图并解释内容）】：\n", len(req.Images), len(req.Images)))
+		if len(gifHints) > 0 {
+			usr.WriteString("【🎞️ 动图分镜说明】：" + strings.Join(gifHints, "；") + "。请将 3 格当成同一个连贯动作来理解，不要当成 3 张无关的图。\n")
+		}
+		usr.WriteString("请先仔细完整阅读每一张图片中的人物/萌娃神态、动作、装饰物、角落水印与配文、标题、全部中文文字、红框/红箭头标注、步骤编号（如 01/02/03）、按钮名称与报错弹窗，将客观看到的核心内容简明写入 vision_summary，并严格按以下 4 类给 image_category 分类与作答：\n")
 		usr.WriteString("1) image_category=\"explain\"【App 页面截图 / 操作教程图 / 带红框红箭头指引 / 功能菜单 / 公告文字 / 行情或信息图】：\n")
 		usr.WriteString("   - 哪怕客户没打任何字，也要像真人朋友一样用极简大白话把图片里的核心内容、重点和每一步怎么操作讲明白（1~3 条短气泡，自动忽略图里无关广告/快讯/行情数字，有红框或红箭头就顺着箭头一步步说明点哪里、填什么），绝不要无故转人工！（should_reply=true, needs_human=false）\n")
 		usr.WriteString("2) image_category=\"error_qa\"【操作报错 / 提示弹窗 / 规则页面疑问截图】（如弹窗提示资金不足、可提现金额不足、操作失败等）：\n")
 		usr.WriteString("   - 精准读取报错弹窗文字，优先对照【快捷标准 Q&A】、【硬性业务红线】与【精准命中原条】，直接简短给出核心原因与解决办法！（should_reply=true, needs_human=false）\n")
-		usr.WriteString("3) image_category=\"casual\"【日常 / 生活 / 美食 / 风景 / 随手拍照片】：\n")
-		usr.WriteString("   - 简短温暖地自然互动 1 句（10~35 字，绝不硬拐业务）。（should_reply=true, needs_human=false）\n")
+		usr.WriteString("3) image_category=\"casual\"【GIF 动态表情包 / 萌娃或网红梗图 / 斗图贴纸 / 日常生活 / 美食 / 风景 / 随手拍】：\n")
+		usr.WriteString("   - 仔细辨认画面中的人物/萌娃特征、连贯表情动作、装饰细节、角落水印或配文笑点与情绪；直接围绕你实际看到的画面自然接话或回答客户追问（10~45 字，像微信熟人自然聊图、绝不硬拐业务）；若不确定某位具体网红名字或角落极小水印看不太清，切勿强行瞎猜胡编名字，如实精准描绘人物神态、装饰与画面笑点即可，**严禁装傻敷衍反问「快跟我说说是什么 / 猜不出来 / 里面藏了个啥 / 揭秘一下」**！（should_reply=true, needs_human=false）\n")
 		usr.WriteString("4) image_category=\"financial_verify\"【仅限：转账打款回执 / 银行卡收付款凭证 / 需查后台个人账单异常核验 / 极度模糊完全看不清文字的图】：\n")
 		usr.WriteString("   - 严禁编造“已到账/已核实”，必须在 vision_summary 客观写明图里看到的金额或信息，并输出 should_reply=false、needs_human=true、segments=[]，在 reason 写明需人工核对的事项！\n")
 		// Even on image-only messages (zero text tokens), surface up to 6 Quick Q&As directly so multimodal vision can match screenshot errors reliably!
@@ -1132,6 +1248,7 @@ var (
 	concreteDetailRe  = regexp.MustCompile(`(?:https?://\S+|\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|兜底|过时不候|当天|随时退|到账|复利|手续费|实盘|三方|正式成员|进群|底仓|锁仓|案例|执照|清退|冻结|无本|加仓|平安保险|抖音|4层仓|四层仓|降层|上线|自主确认|代操作|团队为主|周末|理财|800|运营费|生日)`)
 	complexPlaybookRe = regexp.MustCompile(`怎么|如何|方法|拓展|发展|步骤|明细|算一下|算算|多少奖励|报销|为什么|骗|资金盘|传销|政策|规则|制度|条件|奖励|晋升|仓位|复利|反诈|预警|锁仓|底仓|退出|退本|讲了什么|讲啥|讲了啥|说了啥|说了什么|讲话|演讲|开会|会议|公告|通知|亏损|补偿|过时不候|清退|冻结|报餐|小号|加仓|无本|手续费|不分享|不拉人|会被开除|会被踢|上线|不上线|降层|4层仓|四层仓|代操作|私下转发|周末|休市|理财|800|起提|运营费|外省|异地|生日`)
 	aiCringeToneRe    = regexp.MustCompile(`整安逸|搞快点|一直都在这摆着|各种板块|清清楚楚的|保准你|身子骨|笑眯眯|把人带起来|把直推拉起来|安排上|冲一波|虚头巴脑|把我们的底牌亮出来|按照公司规定|根据公司规定|根据平台规定|平台本身就是|积蓄实力|真金白银的底气|的哦|长官|综上所述|总而言之|需要注意的是|值得注意的是|非常理解您的|很高兴为您|有任何问题随时|不用有任何压力|随时问我哦|请问还有什么`)
+	visionBluffRe     = regexp.MustCompile(`快跟我说说.{0,6}(?:什么|啥)|猜不出来|里面(?:到底)?藏了个?(?:什么|啥)|揭秘一下|看不到(?:你发的)?(?:图|表情)|看不了(?:你发的)?(?:图|表情)`)
 	urlStripRe        = regexp.MustCompile(`https?://[\w\-._~:/?#@!$&'()*+,;=%]+`)
 )
 
@@ -1210,6 +1327,9 @@ func detectAIToneOrBloatWithOptions(res AIReplyResult, messages []ChatMessageCon
 	}
 	primaryQ, _ := ExtractPrimaryCustomerQuestion(messages)
 	if hasImages {
+		if hit := visionBluffRe.FindString(joined); hit != "" {
+			return fmt.Sprintf("已实际看到客户发来的图片/GIF表情包，严禁装傻敷衍（出现「%s」），请直接围绕画面中真实可见的人物神态、装饰、文字或动作自然接话", hit), true
+		}
 		// Multimodal screenshot/tutorial explanations need room to walk through 2~4 visual steps clearly without being truncated.
 		nonURL := strings.TrimSpace(urlStripRe.ReplaceAllString(joined, ""))
 		nonURLRunes := len([]rune(nonURL))

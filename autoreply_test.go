@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -3250,6 +3252,311 @@ func TestV190PrecisionMemoryThoughtChainDeAIToneAndSyncPull(t *testing.T) {
 		t.Fatalf("expected persisted remote archive locally, got source=%q text=%q", loadedMeta.Source, loadedArchive)
 	}
 }
+
+func makeSyntheticTestGIF(t *testing.T, w, h int, frameColors []color.RGBA, blankFirstFrame bool) []byte {
+	t.Helper()
+	palette := color.Palette{
+		color.RGBA{R: 0, G: 0, B: 0, A: 0},       // idx 0: transparent
+		color.RGBA{R: 220, G: 40, B: 40, A: 255}, // idx 1: red
+		color.RGBA{R: 30, G: 170, B: 60, A: 255}, // idx 2: green
+		color.RGBA{R: 35, G: 90, B: 225, A: 255}, // idx 3: blue
+		color.RGBA{R: 245, G: 180, B: 20, A: 255}, // idx 4: yellow
+	}
+	makeFrame := func(palIdx uint8, blank bool) *image.Paletted {
+		pm := image.NewPaletted(image.Rect(0, 0, w, h), palette)
+		if !blank {
+			for y := h / 4; y < h*3/4; y++ {
+				for x := w / 4; x < w*3/4; x++ {
+					pm.SetColorIndex(x, y, palIdx)
+				}
+			}
+		}
+		return pm
+	}
+	g := &gif.GIF{
+		Config: image.Config{ColorModel: palette, Width: w, Height: h},
+	}
+	if blankFirstFrame {
+		g.Image = append(g.Image, makeFrame(0, true))
+		g.Delay = append(g.Delay, 8)
+		g.Disposal = append(g.Disposal, gif.DisposalBackground)
+	}
+	for i := range frameColors {
+		palIdx := uint8(1 + (i % 4))
+		g.Image = append(g.Image, makeFrame(palIdx, false))
+		g.Delay = append(g.Delay, 10)
+		g.Disposal = append(g.Disposal, gif.DisposalBackground)
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, g); err != nil {
+		t.Fatalf("gif.EncodeAll failed: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestV191GeminiTopFreeModelsAndGIFMultiFrameVision(t *testing.T) {
+	// 1. Default Gemini model upgraded to gemini-3-flash-preview + top 3 free presets + cascade ordering
+	def := DefaultConfig()
+	if def.AIReplyPrimaryModel != "gemini-3-flash-preview" {
+		t.Fatalf("expected DefaultConfig primary model gemini-3-flash-preview, got %q", def.AIReplyPrimaryModel)
+	}
+	presets := AIProviderPresets()
+	if len(presets) < 3 || presets[0].ID != "gemini_free" || presets[0].Model != "gemini-3-flash-preview" ||
+		presets[1].ID != "gemini_4_hydrogen_free" || presets[1].Model != "gemini-4-hydrogen" ||
+		presets[2].ID != "gemini_lite_free" || presets[2].Model != "gemini-flash-lite-latest" {
+		t.Fatalf("unexpected top 3 free Gemini presets: %+v", presets[:min(3, len(presets))])
+	}
+	c3 := geminiCascadeModelsForRequest("gemini-3-flash-preview", false)
+	if len(c3) < 5 || c3[0] != "gemini-3-flash-preview" || c3[1] != "gemini-3.8-flash" || c3[2] != "gemini-4-hydrogen" {
+		t.Fatalf("unexpected gemini-3-flash-preview cascade: %v", c3)
+	}
+	c4 := geminiCascadeModelsForRequest("gemini-4-hydrogen", false)
+	if len(c4) < 5 || c4[0] != "gemini-4-hydrogen" || c4[1] != "gemini-3.8-flash" || c4[2] != "gemini-3-flash-preview" {
+		t.Fatalf("unexpected gemini-4-hydrogen cascade: %v", c4)
+	}
+	cLiteText := geminiCascadeModelsForRequest("gemini-flash-lite-latest", false)
+	if len(cLiteText) < 3 || cLiteText[0] != "gemini-flash-lite-latest" || cLiteText[1] != "gemini-3.5-flash-lite" {
+		t.Fatalf("explicit flash-lite text cascade must preserve 3.5-flash-lite 2nd slot: %v", cLiteText)
+	}
+	if visPromoted := resolveVisionModelForChannel(LLMChannelConfig{Proto: "gemini", Model: "gemini-flash-lite-latest"}); visPromoted != "gemini-3-flash-preview" {
+		t.Fatalf("expected gemini flash-lite auto-promotion to gemini-3-flash-preview on images, got %q", visPromoted)
+	}
+
+	// 2. Gemini 3+/4 thinkingConfig injection + thought:true part skipping + HTTP 400 thinkingConfig fallback
+	var sawThinkingCfg atomic.Bool
+	var sawMax4096 atomic.Bool
+	var thinkingHits atomic.Int32
+	geminiThinkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gc, _ := body["generationConfig"].(map[string]any)
+		if tc, ok := gc["thinkingConfig"].(map[string]any); ok && tc["thinkingLevel"] == "LOW" {
+			sawThinkingCfg.Store(true)
+		}
+		if mt, ok := gc["maxOutputTokens"].(float64); ok && int(mt) == 4096 {
+			sawMax4096.Store(true)
+		}
+		if thinkingHits.Add(1) == 1 && strings.Contains(r.URL.Path, "gemini-4-hydrogen") {
+			// Simulate an endpoint rejecting thinkingConfig with HTTP 400 -> callGeminiOnce must strip & retry!
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"thinkingConfig\""}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"thought":true,"text":"INTERNAL THOUGHT MUST BE IGNORED"},{"text":"{\"thought\":\"内部审题\",\"should_reply\":true,\"needs_human\":false,\"image_category\":\"casual\",\"vision_summary\":\"红蓝绿三格动图\",\"segments\":[\"这动图表情太有戏了\"],\"reason\":\"自然互动\"}"}]}}]}`))
+	}))
+	defer geminiThinkSrv.Close()
+
+	cfgThink := DefaultConfig()
+	cfgThink.AIReplyPrimaryProto = "gemini"
+	cfgThink.AIReplyPrimaryURL = geminiThinkSrv.URL
+	cfgThink.AIReplyPrimaryModel = "gemini-4-hydrogen"
+	cfgThink.AIReplyPrimaryKey = "dummy-key"
+	resThink, err := GenerateAIReply(context.Background(), cfgThink, AIReplyRequest{
+		ContactName:   "测试客户",
+		Messages:      []ChatMessageContext{{Role: "customer", ContentType: 15, Text: "[GIF表情包]"}},
+		MemoryArchive: "常规档案",
+		SplitSegments: true,
+	})
+	if err != nil {
+		t.Fatalf("Gemini 4 thinking model call failed: %v", err)
+	}
+	if !sawThinkingCfg.Load() || !sawMax4096.Load() {
+		t.Fatalf("expected thinkingConfig=LOW and maxOutputTokens=4096 for gemini-4-hydrogen")
+	}
+	if thinkingHits.Load() != 2 || len(resThink.Segments) != 1 || resThink.Segments[0] != "这动图表情太有戏了" {
+		t.Fatalf("expected HTTP 400 thinkingConfig retry + thought part skip, hits=%d res=%+v", thinkingHits.Load(), resThink)
+	}
+
+	// 3. Pure-Go multi-frame animated GIF with transparent bg + blank frame 0 -> 3-panel white-bg JPEG storyboard
+	animGIF := makeSyntheticTestGIF(t, 80, 80, []color.RGBA{{R: 220}, {G: 170}, {B: 225}}, true)
+	normMime, normBytes, gw, gh, isAnim, frames := normalizeImageBytesForVisionDetailed(animGIF, "image/gif")
+	if normMime != "image/jpeg" || !isAnim || frames != 4 || gw != 80*3+8 || gh != 80 {
+		t.Fatalf("expected 3-panel JPEG storyboard 248x80 (4 frames), got mime=%q anim=%v frames=%d %dx%d", normMime, isAnim, frames, gw, gh)
+	}
+	decodedBoard, err := jpeg.Decode(bytes.NewReader(normBytes))
+	if err != nil {
+		t.Fatalf("storyboard JPEG decode failed: %v", err)
+	}
+	// Transparent top-left corner MUST be composited onto white (#FFFFFF), NOT black!
+	r0, g0, b0, _ := decodedBoard.At(2, 2).RGBA()
+	if (r0>>8) < 240 || (g0>>8) < 240 || (b0>>8) < 240 {
+		t.Fatalf("expected white background on transparent GIF corner, got RGB=(%d,%d,%d)", r0>>8, g0>>8, b0>>8)
+	}
+
+	// 4. Static 1-frame transparent GIF -> single white-bg JPEG (NEVER image/gif)
+	staticGIF := makeSyntheticTestGIF(t, 60, 60, []color.RGBA{{R: 220}}, false)
+	sMime, sBytes, sw, sh, sAnim, sFrames := normalizeImageBytesForVisionDetailed(staticGIF, "image/gif")
+	if sMime != "image/jpeg" || sAnim || sFrames != 1 || sw != 60 || sh != 60 {
+		t.Fatalf("expected single 60x60 JPEG for 1-frame GIF, got mime=%q anim=%v frames=%d %dx%d", sMime, sAnim, sFrames, sw, sh)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(sBytes)); err != nil {
+		t.Fatalf("static GIF JPEG decode failed: %v", err)
+	}
+
+	// 5. Live Chrome Tio-IM ct=15 GIF sticker scraping (/emoji/ & /bq/ not filtered + HTML-200 broken primary -> coverurl fallback + storyboard!)
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		switch r.URL.Path {
+		case "/emoji/sticker_anim.gif":
+			w.Header().Set("Content-Type", "image/gif")
+			_, _ = w.Write(animGIF)
+		case "/bq/broken_primary.gif":
+			// Simulate a sneaky 200 OK HTML error page at a .gif URL -> Tier 1 MUST reject HTML and fall back to coverurl!
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<!doctype html><html><body>" + strings.Repeat("not found fallback ", 30) + "</body></html>"))
+		case "/bq/cover_sticker.gif":
+			w.Header().Set("Content-Type", "image/gif")
+			_, _ = w.Write(animGIF)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cdnSrv.Close()
+
+	imHTML := fmt.Sprintf(`<!doctype html><html><body>
+<div id="app"></div>
+<ul id="msgcontainer">
+  <li class="msg-col msg-left-col" mid="m_gif_1" data-ct="15"><div class="msg-bot"><img id="copyImgm_gif_1" src="%s/emoji/sticker_anim.gif" width="48" height="48" /></div></li>
+  <li class="msg-col msg-left-col" mid="m_gif_2" data-ct="15"><div class="msg-bot"><img id="copyImgm_gif_2" src="%s/bq/cover_sticker.gif" width="48" height="48" /></div></li>
+</ul>
+<script>
+sessionStorage.setItem('tiocomconfig', JSON.stringify({ res_server: %q }));
+document.getElementById('app').__vue__ = {
+  $store: {
+    state: {
+      User: { currUid: 'self_uid' },
+      Ws: {
+        chatOn: 'chat_gif_1',
+        chatInfo: { name: '测试萌娃表情客户' },
+        imgList: [
+          { mid: 'm_gif_1', imgsrc: '/emoji/sticker_anim.gif' },
+          { mid: 'm_gif_2', imgsrc: '/bq/broken_primary.gif' }
+        ],
+        MessageList: [
+          {
+            mid: 'm_gif_1', type: 2, uid: 'cust_1', ct: 15,
+            c: JSON.stringify({ url: '/emoji/sticker_anim.gif' }),
+            bodyData: { url: '/emoji/sticker_anim.gif' },
+            t: '20:01'
+          },
+          {
+            mid: 'm_gif_2', type: 2, uid: 'cust_1', ct: 15,
+            c: JSON.stringify({ url: '/bq/broken_primary.gif', coverurl: '/bq/cover_sticker.gif' }),
+            bodyData: { url: '/bq/broken_primary.gif', coverurl: '/bq/cover_sticker.gif' },
+            t: '20:02'
+          }
+        ]
+      }
+    }
+  }
+};
+</script>
+</body></html>`, cdnSrv.URL, cdnSrv.URL, cdnSrv.URL)
+	imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(imHTML))
+	}))
+	defer imSrv.Close()
+
+	appDir := t.TempDir()
+	bot := NewBot(appDir, false)
+	defer bot.CloseBrowser()
+	cfgB := DefaultConfig()
+	cfgB.URL = imSrv.URL
+	browserCtx, _, err := bot.ensureBrowser(cfgB, false)
+	if err != nil {
+		t.Fatalf("ensureBrowser failed: %v", err)
+	}
+	navCtx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+	defer cancel()
+	if _, err := chromedp.Run(navCtx, chromedp.Navigate(imSrv.URL)); err != nil {
+		t.Fatalf("navigate failed: %v", err)
+	}
+	if _, err := chromedp.Run(navCtx, chromedp.WaitReady("#msgcontainer")); err != nil {
+		t.Fatalf("wait msgcontainer failed: %v", err)
+	}
+
+	scraped, err := scrapeActiveChatMessages(browserCtx, 20)
+	if err != nil {
+		t.Fatalf("scrapeActiveChatMessages failed: %v", err)
+	}
+	if len(scraped.Messages) != 2 {
+		t.Fatalf("expected 2 ct=15 messages, got %d: %+v", len(scraped.Messages), scraped.Messages)
+	}
+	if scraped.Messages[0].Text != "[GIF表情包]" || len(scraped.Messages[0].ImageURLs) != 1 || !strings.HasSuffix(scraped.Messages[0].ImageURLs[0], "/emoji/sticker_anim.gif") {
+		t.Fatalf("ct=15 /emoji/ GIF must not be filtered and should label [GIF表情包]: %+v", scraped.Messages[0])
+	}
+	if len(scraped.Messages[1].FallbackImageURLs) == 0 || !strings.HasSuffix(scraped.Messages[1].FallbackImageURLs[0], "/bq/cover_sticker.gif") {
+		t.Fatalf("expected coverurl preserved in FallbackImageURLs: %+v", scraped.Messages[1])
+	}
+	burst, _, _ := extractLatestCustomerBurst(scraped.Messages)
+	if hasSubstantiveCustomerText(burst) {
+		t.Fatalf("[GIF表情包] placeholder must NOT be treated as substantive text")
+	}
+	_, _, urls := classifyMediaBurst(burst)
+	atts := captureChatImagesWithFallbacks(browserCtx, urls, extractBurstImageFallbacks(burst), extractBurstImageMids(burst), imSrv.URL, 4)
+	if len(atts) != 2 {
+		t.Fatalf("expected 2 captured GIF storyboards (including coverurl fallback), got %d: %+v", len(atts), atts)
+	}
+	for i, a := range atts {
+		if a.MimeType != "image/jpeg" || !a.IsAnimatedGIF || a.FrameCount != 4 || a.Width != 248 {
+			t.Fatalf("GIF #%d must convert to 3-panel JPEG storyboard, got %+v", i+1, a)
+		}
+	}
+	if !strings.Contains(atts[1].CaptureMethod, "+cover") {
+		t.Fatalf("expected 2nd GIF to recover via +cover fallback, got method=%q", atts[1].CaptureMethod)
+	}
+	diag := formatCapturedImagesDiag(atts)
+	if !strings.Contains(diag, "GIF(4帧→3格分镜)") {
+		t.Fatalf("expected GIF storyboard tag in diag, got %q", diag)
+	}
+
+	// 6. Multi-turn visual follow-up carryover & strengthened VisionDowngraded guard
+	multiTurnMsgs := []ChatMessageContext{
+		{Mid: "m1", Role: "customer", ContentType: 15, Text: "[GIF表情包]", ImageURLs: []string{cdnSrv.URL + "/emoji/sticker_anim.gif"}},
+		{Mid: "m2", Role: "self", ContentType: 1, Text: "哈哈这小表情真逗"},
+		{Mid: "m3", Role: "customer", ContentType: 1, Text: "你知道这个表情包里面是什么内容吗？"},
+	}
+	fuBurst, fuText, _ := extractLatestCustomerBurst(multiTurnMsgs)
+	if !visualFollowUpCueRe.MatchString(fuText) {
+		t.Fatalf("expected visualFollowUpCueRe to match %q", fuText)
+	}
+	if visualFollowUpCueRe.MatchString("明天几点开始交易") {
+		t.Fatalf("visualFollowUpCueRe must NOT match unrelated business question")
+	}
+	fuURLs, _, fuMids, carried := extractRecentVisualFollowUp(multiTurnMsgs, fuBurst)
+	if !carried || len(fuURLs) != 1 || len(fuMids) != 1 || fuMids[0] != "m1" {
+		t.Fatalf("expected multi-turn visual carryover of m1, got carried=%v urls=%v mids=%v", carried, fuURLs, fuMids)
+	}
+	if !shouldBlockDowngradedVisionReply(AIReplyResult{VisionDowngraded: true}, fuBurst, fuText, true) {
+		t.Fatalf("VisionDowngraded MUST block blind reply on visual follow-up")
+	}
+	if !shouldBlockDowngradedVisionReply(AIReplyResult{VisionDowngraded: true}, []ChatMessageContext{{ContentType: 15, Text: "[GIF表情包] 看看"}}, "看看", false) {
+		t.Fatalf("VisionDowngraded MUST block blind reply on ct=15 GIF even with short caption")
+	}
+
+	// 7. GIF storyboard prompt injection & anti-bluff quality guard
+	_, usrPrompt := buildReplyPrompts(AIReplyRequest{
+		ContactName: "测试客户",
+		Messages:    multiTurnMsgs,
+		Images:      atts[:1],
+	})
+	if !strings.Contains(usrPrompt, "动图分镜说明") || !strings.Contains(usrPrompt, "严禁装傻敷衍") {
+		t.Fatalf("expected GIF storyboard & anti-bluff guidance in prompt")
+	}
+	if _, hit := detectAIToneOrBloatWithOptions(AIReplyResult{ShouldReply: true, Segments: []string{"被你逗乐了，快跟我说说是个啥新鲜玩意儿"}}, multiTurnMsgs, true); !hit {
+		t.Fatalf("expected visionBluffRe to catch playing-dumb reply when images are attached")
+	}
+	if _, hit := detectAIToneOrBloatWithOptions(AIReplyResult{ShouldReply: true, Segments: []string{"姐，这还真把我难住了，要不你给揭秘一下里面到底藏了个啥"}}, multiTurnMsgs, true); !hit {
+		t.Fatalf("expected visionBluffRe to catch 揭秘一下/里面到底藏了个啥 bluff reply")
+	}
+}
+
 
 
 

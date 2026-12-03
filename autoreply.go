@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"
+	"image/color"
+	"image/draw"
+	"image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -1145,7 +1147,7 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 
 		let resServer = '';
 		try {
-			const confRaw = sessionStorage.getItem('tiocomconfig');
+			const confRaw = sessionStorage.getItem('tiocomconfig') || localStorage.getItem('tiocomconfig');
 			if (confRaw) {
 				const conf = JSON.parse(confRaw);
 				if (conf && conf.res_server) {
@@ -1161,8 +1163,8 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 				case 1: return stripHtml(c || htmlRaw);
 				case 4: return '[语音消息]';
 				case 5: return '[视频消息]';
-				case 6:
-				case 15: return '[图片消息]';
+				case 6: return '[图片消息]';
+				case 15: return '[GIF表情包]';
 				case 8: {
 					if (!h && bodyData && bodyData.text) h = stripHtml(bodyData.text);
 					if (!h && c.trim().startsWith('{')) {
@@ -1197,25 +1199,28 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 			} catch (e) {}
 			return '';
 		};
-		const isLikelyPlaceholderOrAvatar = (u, imgEl) => {
+		const isLikelyPlaceholderOrAvatar = (u, imgEl, isExplicitMedia) => {
 			const low = String(u || '').toLowerCase();
 			if (!low) return true;
-			if (/\/(static\/img|emoji|face|emotion|bq|avatar|head|icon|logo)\b|emoji_|face_|placeholder|loading|\.(svg)(\?|$)/i.test(low)) return true;
+			if (/\/(static\/img|avatar|head|icon|logo)\b|placeholder|loading|\.(svg)(\?|$)/i.test(low)) return true;
+			if (!isExplicitMedia && /\/(emoji|face|emotion|bq)\b|emoji_|face_/i.test(low)) return true;
 			if (low.startsWith('data:image/') && u.length < 2048) return true;
 			if (imgEl) {
 				const lazyAttr = String(imgEl.getAttribute('lazy') || '').toLowerCase();
 				if (lazyAttr === 'loading' || lazyAttr === 'error') return true;
 				const cls = String(imgEl.className || '').toLowerCase();
-				if (cls.includes('emoji') || cls.includes('face') || cls.includes('avatar') || cls.includes('head') || cls.includes('error-img')) return true;
+				if (cls.includes('avatar') || cls.includes('head') || cls.includes('error-img')) return true;
+				if (!isExplicitMedia && (cls.includes('emoji') || cls.includes('face'))) return true;
+				const minDim = isExplicitMedia ? 28 : 65;
 				const nw = Number(imgEl.naturalWidth || 0);
 				const nh = Number(imgEl.naturalHeight || 0);
 				const rw = Number(imgEl.clientWidth || 0);
 				const rh = Number(imgEl.clientHeight || 0);
-				if ((nw > 0 && nw <= 64 && nh > 0 && nh <= 64) || (nw === 0 && rw > 0 && rw <= 64 && rh > 0 && rh <= 64)) return true;
+				if ((nw > 0 && nw < minDim && nh > 0 && nh < minDim) || (nw === 0 && rw > 0 && rw < minDim && rh > 0 && rh < minDim)) return true;
 			}
 			return false;
 		};
-		const extractDomImages = (li) => {
+		const extractDomImages = (li, isExplicitMedia) => {
 			if (!li) return [];
 			const bodyEl = li.querySelector('.msg-bot') || li;
 			const outImgs = [];
@@ -1223,7 +1228,7 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 			for (const imgEl of Array.from(bodyEl.querySelectorAll('img'))) {
 				const cand = imgEl.getAttribute('data-original') || imgEl.getAttribute('data-src') || imgEl.currentSrc || imgEl.getAttribute('src') || '';
 				const u = resolveTioResUrl(cand);
-				if (!u || seen.has(u) || isLikelyPlaceholderOrAvatar(u, imgEl)) continue;
+				if (!u || seen.has(u) || isLikelyPlaceholderOrAvatar(u, imgEl, isExplicitMedia)) continue;
 				seen.add(u);
 				outImgs.push(u);
 			}
@@ -1245,13 +1250,22 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 			}
 		}
 		const extractVueImages = (m, ct, mid) => {
+			const isExplicitMedia = (ct === 6 || ct === 8 || ct === 15);
 			const outImgs = [];
+			const fbImgs = [];
 			const seen = new Set();
+			const seenFb = new Set();
 			const pushUrl = (raw) => {
 				const u = resolveTioResUrl(raw);
-				if (!u || seen.has(u) || isLikelyPlaceholderOrAvatar(u, null)) return;
+				if (!u || seen.has(u) || isLikelyPlaceholderOrAvatar(u, null, isExplicitMedia)) return;
 				seen.add(u);
 				outImgs.push(u);
+			};
+			const pushFallback = (raw) => {
+				const u = resolveTioResUrl(raw);
+				if (!u || seen.has(u) || seenFb.has(u) || isLikelyPlaceholderOrAvatar(u, null, isExplicitMedia)) return;
+				seenFb.add(u);
+				fbImgs.push(u);
 			};
 			// Priority 1: Full HD original URLs from Tio-IM Vuex (ws.imgList -> m.bodyData -> m.c JSON)
 			if (ct === 6 || ct === 15) {
@@ -1259,28 +1273,38 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 				if (m.bodyData && typeof m.bodyData === 'object') {
 					pushUrl(m.bodyData.url || m.bodyData.imgsrc || '');
 					if (outImgs.length === 0) pushUrl(m.bodyData.coverurl || '');
+					else pushFallback(m.bodyData.coverurl || '');
 				}
 			} else if (ct === 8) {
 				if (m.bodyData && Array.isArray(m.bodyData.fileList)) {
 					for (const f of m.bodyData.fileList) {
 						if (!f || f.fps) continue; // skip videos inside mixed media messages
-						pushUrl(f.imgsrc || f.url || f.coverurl || '');
+						const prevLen = outImgs.length;
+						pushUrl(f.imgsrc || f.url || '');
+						if (outImgs.length === prevLen) pushUrl(f.coverurl || '');
+						else pushFallback(f.coverurl || '');
 					}
 				}
 			}
-			if (ct === 6 || ct === 8 || ct === 15) {
-				if (outImgs.length === 0 && typeof m.c === 'string' && m.c.trim().startsWith('{')) {
+			if (isExplicitMedia) {
+				if (typeof m.c === 'string' && m.c.trim().startsWith('{')) {
 					try {
 						const parsed = JSON.parse(m.c);
 						if (parsed && typeof parsed === 'object') {
 							if (Array.isArray(parsed.fileList)) {
-								for (const f of parsed.fileList) {
-									if (!f || f.fps) continue;
-									pushUrl(f.imgsrc || f.url || f.coverurl || '');
+								if (outImgs.length === 0) {
+									for (const f of parsed.fileList) {
+										if (!f || f.fps) continue;
+										const prevLen = outImgs.length;
+										pushUrl(f.imgsrc || f.url || '');
+										if (outImgs.length === prevLen) pushUrl(f.coverurl || '');
+										else pushFallback(f.coverurl || '');
+									}
 								}
 							} else {
-								pushUrl(parsed.url || parsed.path || parsed.img || '');
+								if (outImgs.length === 0) pushUrl(parsed.url || parsed.path || parsed.img || '');
 								if (outImgs.length === 0) pushUrl(parsed.coverurl || '');
+								else pushFallback(parsed.coverurl || '');
 							}
 						}
 					} catch (e) {}
@@ -1301,11 +1325,16 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 					}
 				}
 			}
-			// Priority 2 (last resort): DOM rendered <img> only when Vuex had no image URL
-			if (outImgs.length === 0 && mid && domByMid.has(mid)) {
-				for (const u of extractDomImages(domByMid.get(mid))) pushUrl(u);
+			// Priority 2 (last resort): DOM rendered <img> only when Vuex had no image URL (or add as fallback for ct=6/15)
+			if (mid && domByMid.has(mid)) {
+				const domImgs = extractDomImages(domByMid.get(mid), isExplicitMedia);
+				if (outImgs.length === 0) {
+					for (const u of domImgs) pushUrl(u);
+				} else if (isExplicitMedia) {
+					for (const u of domImgs) pushFallback(u);
+				}
 			}
-			return outImgs;
+			return { urls: outImgs, fallbacks: fbImgs };
 		};
 
 		let list = ws && Array.isArray(ws.MessageList) ? ws.MessageList : null;
@@ -1334,15 +1363,17 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 				else if (Number(m.type) === 2) role = 'customer';
 				const text = formatContent(ct, m.c, m.html, m.bodyData);
 				const mid = String(m.mid || '');
-				const imgUrls = extractVueImages(m, ct, mid);
+				const imgRes = extractVueImages(m, ct, mid);
+				const imgUrls = imgRes.urls;
 				if (!text && imgUrls.length === 0) continue;
 				out.push({
 					mid,
 					role,
 					sender: String(m.remarkname || m.nick || m.name || ''),
 					content_type: ct,
-					text: text || '[图片消息]',
+					text: text || (ct === 15 ? '[GIF表情包]' : '[图片消息]'),
 					image_urls: imgUrls,
+					fallback_image_urls: imgRes.fallbacks,
 					time: String(m.t || '')
 				});
 			}
@@ -1358,7 +1389,7 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 			let ct = Number(li.dataset.ct || 1);
 			const bodyEl = li.querySelector('.msg-bot') || li;
 			const timeEl = li.querySelector('.msg-time');
-			const imgUrls = extractDomImages(li);
+			const imgUrls = extractDomImages(li, ct === 6 || ct === 8 || ct === 15);
 			if (ct === 1 && imgUrls.length > 0) {
 				const rawInner = (bodyEl.innerText || bodyEl.textContent || '').trim();
 				ct = rawInner ? 8 : 6;
@@ -1370,7 +1401,7 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 				role,
 				sender: '',
 				content_type: ct,
-				text: txt || '[图片消息]',
+				text: txt || (ct === 15 ? '[GIF表情包]' : '[图片消息]'),
 				image_urls: imgUrls,
 				time: timeEl ? (timeEl.innerText || '').trim() : ''
 			});
@@ -1493,19 +1524,132 @@ func extractBurstImageMids(burst []ChatMessageContext) []string {
 	return mids
 }
 
+// extractBurstImageFallbacks maps each primary image URL in the burst to any backup URLs (e.g. Tio-IM coverurl)
+// scraped from the same message so Tier 1/2 capture can retry automatically if the primary URL fails.
+func extractBurstImageFallbacks(burst []ChatMessageContext) map[string][]string {
+	out := make(map[string][]string)
+	for _, m := range burst {
+		if len(m.ImageURLs) == 0 || len(m.FallbackImageURLs) == 0 {
+			continue
+		}
+		fbs := make([]string, 0, len(m.FallbackImageURLs))
+		for _, fb := range m.FallbackImageURLs {
+			fb = strings.TrimSpace(fb)
+			if fb != "" {
+				fbs = append(fbs, fb)
+			}
+		}
+		if len(fbs) == 0 {
+			continue
+		}
+		for _, u := range m.ImageURLs {
+			u = strings.TrimSpace(u)
+			if u != "" {
+				out[u] = append(out[u], fbs...)
+			}
+		}
+	}
+	return out
+}
+
 // hasSubstantiveCustomerText returns true when the latest customer burst contains actual text
-// beyond media placeholders like "[图片消息]" / "[图文消息]".
+// beyond media placeholders like "[图片消息]" / "[图文消息]" / "[GIF表情包]".
 func hasSubstantiveCustomerText(burst []ChatMessageContext) bool {
 	for _, m := range burst {
 		t := strings.TrimSpace(m.Text)
 		t = strings.TrimPrefix(t, "[图文消息]")
 		t = strings.TrimPrefix(t, "[图片消息]")
+		t = strings.TrimPrefix(t, "[GIF表情包]")
 		t = strings.TrimSpace(t)
 		if t != "" && !strings.HasPrefix(t, "[语音") && !strings.HasPrefix(t, "[视频") && !strings.HasPrefix(t, "[文件") && !strings.HasPrefix(t, "[红包") {
 			return true
 		}
 	}
 	return false
+}
+
+var visualFollowUpCueRe = regexp.MustCompile(`(?i)表情包|动图|gif|这张图|刚才那张|上面那张|那张图|这张|截图里|图里|图片里|画面里|里面(?:到底)?(?:是|藏|画|写|啥|什么)|这是谁|哪位|什么内容|看出来|猜猜|认得|啥意思|什么意思|笑死|好可爱|萌娃|小宝宝|小女孩|小男孩`)
+
+// extractRecentVisualFollowUp looks back up to 6 preceding messages when the customer's latest text-only burst
+// asks about a recently sent GIF/sticker/image (e.g. "你知道这个表情包里面是什么内容吗？" / "猜猜这是谁"),
+// returning up to 2 most recent customer visual items so the vision model can actually see the referenced image.
+func extractRecentVisualFollowUp(messages []ChatMessageContext, burst []ChatMessageContext) (urls []string, fallbacks map[string][]string, mids []string, carried bool) {
+	if len(messages) == 0 {
+		return nil, nil, nil, false
+	}
+	burstStart := len(messages)
+	if len(burst) > 0 {
+		if bm := strings.TrimSpace(burst[0].Mid); bm != "" {
+			for i := len(messages) - 1; i >= 0; i-- {
+				if strings.TrimSpace(messages[i].Mid) == bm {
+					burstStart = i
+					break
+				}
+			}
+		}
+		if burstStart == len(messages) {
+			for i := len(messages) - 1; i >= 0; i-- {
+				if messages[i].Role == "self" {
+					burstStart = i + 1
+					break
+				}
+			}
+		}
+	}
+	if burstStart <= 0 {
+		return nil, nil, nil, false
+	}
+	minIdx := burstStart - 6
+	if minIdx < 0 {
+		minIdx = 0
+	}
+	var visualMsgs []ChatMessageContext
+	for i := burstStart - 1; i >= minIdx; i-- {
+		m := messages[i]
+		if m.Role != "customer" {
+			continue
+		}
+		if m.ContentType == 6 || m.ContentType == 8 || m.ContentType == 15 || len(m.ImageURLs) > 0 {
+			visualMsgs = append(visualMsgs, m)
+			if len(visualMsgs) >= 2 {
+				break
+			}
+		}
+	}
+	if len(visualMsgs) == 0 {
+		return nil, nil, nil, false
+	}
+	// Restore chronological order (oldest -> newest)
+	for l, r := 0, len(visualMsgs)-1; l < r; l, r = l+1, r-1 {
+		visualMsgs[l], visualMsgs[r] = visualMsgs[r], visualMsgs[l]
+	}
+	_, _, urls = classifyMediaBurst(visualMsgs)
+	if len(urls) > 2 {
+		urls = urls[len(urls)-2:]
+	}
+	mids = extractBurstImageMids(visualMsgs)
+	if len(mids) > 2 {
+		mids = mids[len(mids)-2:]
+	}
+	fallbacks = extractBurstImageFallbacks(visualMsgs)
+	return urls, fallbacks, mids, len(urls) > 0 || len(mids) > 0
+}
+
+// shouldBlockDowngradedVisionReply prevents blind bluffing whenever vision downgraded to text-only
+// and the customer sent an image/GIF (pure or short caption) or asked about a visual/sticker follow-up.
+func shouldBlockDowngradedVisionReply(aiRes AIReplyResult, burst []ChatMessageContext, latestCustText string, carriedVisualContext bool) bool {
+	if !aiRes.VisionDowngraded {
+		return false
+	}
+	if !hasSubstantiveCustomerText(burst) || carriedVisualContext || visualFollowUpCueRe.MatchString(latestCustText) {
+		return true
+	}
+	for _, m := range burst {
+		if m.ContentType == 15 {
+			return true
+		}
+	}
+	return len([]rune(strings.TrimSpace(latestCustText))) <= 24
 }
 
 // decideMediaHandlingPolicy enforces safety boundaries for non-text customer messages:
@@ -1546,23 +1690,336 @@ type browserCapturedImage struct {
 	Method     string `json:"method"`
 }
 
+func isRawGIFBytes(raw []byte) bool {
+	return len(raw) >= 6 && (bytes.HasPrefix(raw, []byte("GIF87a")) || bytes.HasPrefix(raw, []byte("GIF89a")))
+}
+
+func sampleFrameSig(img *image.RGBA) (sig [64][3]uint8, spread int) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return sig, 0
+	}
+	minR, minG, minB := 255, 255, 255
+	maxR, maxG, maxB := 0, 0, 0
+	idx := 0
+	for gy := 0; gy < 8; gy++ {
+		y := b.Min.Y + (gy*2+1)*h/16
+		if y >= b.Max.Y {
+			y = b.Max.Y - 1
+		}
+		for gx := 0; gx < 8; gx++ {
+			x := b.Min.X + (gx*2+1)*w/16
+			if x >= b.Max.X {
+				x = b.Max.X - 1
+			}
+			c := img.RGBAAt(x, y)
+			sig[idx] = [3]uint8{c.R, c.G, c.B}
+			idx++
+			if int(c.R) < minR {
+				minR = int(c.R)
+			}
+			if int(c.R) > maxR {
+				maxR = int(c.R)
+			}
+			if int(c.G) < minG {
+				minG = int(c.G)
+			}
+			if int(c.G) > maxG {
+				maxG = int(c.G)
+			}
+			if int(c.B) < minB {
+				minB = int(c.B)
+			}
+			if int(c.B) > maxB {
+				maxB = int(c.B)
+			}
+		}
+	}
+	return sig, (maxR - minR) + (maxG - minG) + (maxB - minB)
+}
+
+func frameSigDelta(a, b [64][3]uint8) float64 {
+	var sum int
+	for i := 0; i < 64; i++ {
+		dr := int(a[i][0]) - int(b[i][0])
+		if dr < 0 {
+			dr = -dr
+		}
+		dg := int(a[i][1]) - int(b[i][1])
+		if dg < 0 {
+			dg = -dg
+		}
+		db := int(a[i][2]) - int(b[i][2])
+		if db < 0 {
+			db = -db
+		}
+		sum += dr + dg + db
+	}
+	return float64(sum) / (64.0 * 3.0)
+}
+
+// compositeOverWhiteAndResize renders any Go image onto an opaque #FFFFFF white canvas at tw x th
+// so transparent PNG/GIF stickers never turn solid black when JPEG-encoded.
+func compositeOverWhiteAndResize(src image.Image, tw, th int) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if tw <= 0 {
+		tw = max(1, w)
+	}
+	if th <= 0 {
+		th = max(1, h)
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
+	white := image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	draw.Draw(dst, dst.Bounds(), white, image.Point{}, draw.Src)
+	if w <= 0 || h <= 0 {
+		return dst
+	}
+	if tw == w && th == h {
+		draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Over)
+		return dst
+	}
+	for y := 0; y < th; y++ {
+		sy := b.Min.Y + y*h/th
+		for x := 0; x < tw; x++ {
+			sx := b.Min.X + x*w/tw
+			r, g, bl, a := src.At(sx, sy).RGBA()
+			invA := uint32(65535) - a
+			or := r + invA
+			if or > 65535 {
+				or = 65535
+			}
+			og := g + invA
+			if og > 65535 {
+				og = 65535
+			}
+			ob := bl + invA
+			if ob > 65535 {
+				ob = 65535
+			}
+			dst.SetRGBA(x, y, color.RGBA{R: uint8(or >> 8), G: uint8(og >> 8), B: uint8(ob >> 8), A: 255})
+		}
+	}
+	return dst
+}
+
+// decodeGIFToVisionJPEG decodes static or animated GIFs in pure Go with full DisposalMethod
+// compositing over a #FFFFFF white background, skips near-blank fade-in frames, and stitches
+// 3 representative keyframes (15%/50%/85%) horizontally into a crisp JPEG storyboard for animated GIFs.
+func decodeGIFToVisionJPEG(raw []byte) (jpegBytes []byte, width int, height int, isAnimatedStoryboard bool, frameCount int, ok bool) {
+	g, err := gif.DecodeAll(bytes.NewReader(raw))
+	if err != nil || len(g.Image) == 0 {
+		return nil, 0, 0, false, 0, false
+	}
+	totalFrames := len(g.Image)
+	screenW, screenH := g.Config.Width, g.Config.Height
+	if screenW <= 0 || screenH <= 0 {
+		b0 := g.Image[0].Bounds()
+		screenW, screenH = b0.Dx(), b0.Dy()
+	}
+	if screenW <= 0 || screenH <= 0 || screenW > 4096 || screenH > 4096 {
+		return nil, 0, 0, false, totalFrames, false
+	}
+
+	const maxCompositeFrames = 200
+	scanCount := totalFrames
+	if scanCount > maxCompositeFrames {
+		scanCount = maxCompositeFrames
+	}
+
+	white := image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	runPass := func(limit int, captureSet map[int]struct{}) (sigs [][64][3]uint8, spreads []int, captured map[int]*image.RGBA) {
+		canvas := image.NewRGBA(image.Rect(0, 0, screenW, screenH))
+		draw.Draw(canvas, canvas.Bounds(), white, image.Point{}, draw.Src)
+		if captureSet == nil {
+			sigs = make([][64][3]uint8, limit)
+			spreads = make([]int, limit)
+		} else {
+			captured = make(map[int]*image.RGBA, len(captureSet))
+		}
+		var prevBackup *image.RGBA
+		for i := 0; i < limit; i++ {
+			frame := g.Image[i]
+			disposal := byte(gif.DisposalNone)
+			if i < len(g.Disposal) {
+				disposal = g.Disposal[i]
+			}
+			if disposal == gif.DisposalPrevious {
+				if prevBackup == nil {
+					prevBackup = image.NewRGBA(canvas.Bounds())
+				}
+				copy(prevBackup.Pix, canvas.Pix)
+			}
+			draw.Draw(canvas, frame.Bounds(), frame, frame.Bounds().Min, draw.Over)
+			if captureSet == nil {
+				sigs[i], spreads[i] = sampleFrameSig(canvas)
+			} else if _, want := captureSet[i]; want {
+				snap := image.NewRGBA(canvas.Bounds())
+				copy(snap.Pix, canvas.Pix)
+				captured[i] = snap
+			}
+			switch disposal {
+			case gif.DisposalBackground:
+				draw.Draw(canvas, frame.Bounds(), white, image.Point{}, draw.Src)
+			case gif.DisposalPrevious:
+				if prevBackup != nil {
+					copy(canvas.Pix, prevBackup.Pix)
+				}
+			}
+		}
+		return sigs, spreads, captured
+	}
+
+	sigs, spreads, _ := runPass(scanCount, nil)
+	validIndices := make([]int, 0, scanCount)
+	for i := 0; i < scanCount; i++ {
+		if spreads[i] >= 24 {
+			validIndices = append(validIndices, i)
+		}
+	}
+	if len(validIndices) == 0 {
+		validIndices = []int{0}
+	}
+
+	distinctCount := 1
+	lastDistinct := validIndices[0]
+	for _, idx := range validIndices[1:] {
+		if frameSigDelta(sigs[idx], sigs[lastDistinct]) >= 4.0 {
+			distinctCount++
+			lastDistinct = idx
+		}
+	}
+
+	var chosen []int
+	wantStoryboard := len(validIndices) >= 3 && distinctCount >= 2
+	if wantStoryboard {
+		if len(validIndices) == 3 {
+			chosen = []int{validIndices[0], validIndices[1], validIndices[2]}
+		} else {
+			n := len(validIndices)
+			p0 := (n - 1) * 15 / 100
+			p1 := (n - 1) * 50 / 100
+			p2 := (n - 1) * 85 / 100
+			if p1 <= p0 {
+				p1 = min(n-2, p0+1)
+			}
+			if p2 <= p1 {
+				p2 = min(n-1, p1+1)
+			}
+			chosen = []int{validIndices[p0], validIndices[p1], validIndices[p2]}
+		}
+	} else {
+		bestIdx := validIndices[0]
+		bestSpread := spreads[bestIdx]
+		for _, idx := range validIndices[1:] {
+			if spreads[idx] > bestSpread {
+				bestSpread = spreads[idx]
+				bestIdx = idx
+			}
+		}
+		chosen = []int{bestIdx}
+	}
+
+	captureSet := make(map[int]struct{}, len(chosen))
+	maxTargetIdx := 0
+	for _, idx := range chosen {
+		captureSet[idx] = struct{}{}
+		if idx > maxTargetIdx {
+			maxTargetIdx = idx
+		}
+	}
+	_, _, snaps := runPass(maxTargetIdx+1, captureSet)
+
+	if wantStoryboard && len(chosen) == 3 {
+		panelW, panelH := screenW, screenH
+		const maxPanelW, maxPanelH = 480, 640
+		if panelW > maxPanelW || panelH > maxPanelH {
+			scaleW := float64(maxPanelW) / float64(panelW)
+			scaleH := float64(maxPanelH) / float64(panelH)
+			scale := scaleW
+			if scaleH < scale {
+				scale = scaleH
+			}
+			panelW = max(1, int(float64(panelW)*scale+0.5))
+			panelH = max(1, int(float64(panelH)*scale+0.5))
+		}
+		const divider = 4
+		totalW := panelW*3 + divider*2
+		board := image.NewRGBA(image.Rect(0, 0, totalW, panelH))
+		draw.Draw(board, board.Bounds(), white, image.Point{}, draw.Src)
+		divColor := image.NewUniform(color.RGBA{R: 226, G: 232, B: 240, A: 255})
+		draw.Draw(board, image.Rect(panelW, 0, panelW+divider, panelH), divColor, image.Point{}, draw.Src)
+		draw.Draw(board, image.Rect(panelW*2+divider, 0, panelW*2+divider*2, panelH), divColor, image.Point{}, draw.Src)
+
+		for pIdx, frameIdx := range chosen {
+			snap := snaps[frameIdx]
+			if snap == nil {
+				continue
+			}
+			panel := compositeOverWhiteAndResize(snap, panelW, panelH)
+			offX := pIdx * (panelW + divider)
+			draw.Draw(board, image.Rect(offX, 0, offX+panelW, panelH), panel, image.Point{}, draw.Src)
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, board, &jpeg.Options{Quality: 88}); err == nil && buf.Len() > 0 {
+			return buf.Bytes(), totalW, panelH, true, totalFrames, true
+		}
+		return nil, 0, 0, false, totalFrames, false
+	}
+
+	snap := snaps[chosen[0]]
+	if snap == nil {
+		return nil, 0, 0, false, totalFrames, false
+	}
+	tw, th := screenW, screenH
+	const maxEdge = 1600
+	if tw > maxEdge || th > maxEdge {
+		if tw >= th {
+			th = max(1, th*maxEdge/tw)
+			tw = maxEdge
+		} else {
+			tw = max(1, tw*maxEdge/th)
+			th = maxEdge
+		}
+	}
+	outImg := compositeOverWhiteAndResize(snap, tw, th)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: 88}); err == nil && buf.Len() > 0 {
+		return buf.Bytes(), tw, th, false, totalFrames, true
+	}
+	return nil, 0, 0, false, totalFrames, false
+}
+
 // normalizeImageBytesForVision keeps crisp readability (max edge 1600px) while ensuring compact JPEG
-// payloads (< ~1.2MB) for fast Gemini/Zhipu/Qwen multimodal API calls.
+// payloads (< ~1.2MB) and converting any GIF sticker into a universal white-background JPEG (or 3-panel storyboard).
 func normalizeImageBytesForVision(raw []byte, detectedMime string) (mime string, out []byte, width int, height int) {
-	mime = detectedMime
+	mime, out, width, height, _, _ = normalizeImageBytesForVisionDetailed(raw, detectedMime)
+	return mime, out, width, height
+}
+
+// normalizeImageBytesForVisionDetailed normalizes chat images for universal multimodal LLM compatibility,
+// returning animated GIF storyboard metadata when a multi-frame GIF is decoded.
+func normalizeImageBytesForVisionDetailed(raw []byte, detectedMime string) (mime string, out []byte, width int, height int, isAnimatedGIF bool, frameCount int) {
+	mime = strings.TrimSpace(detectedMime)
 	out = raw
-	img, _, err := image.Decode(bytes.NewReader(raw))
+	if strings.EqualFold(mime, "image/gif") || isRawGIFBytes(raw) {
+		if jBytes, gw, gh, anim, frames, ok := decodeGIFToVisionJPEG(raw); ok {
+			return "image/jpeg", jBytes, gw, gh, anim, frames
+		}
+	}
+	img, format, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return mime, out, 0, 0
+		return mime, out, 0, 0, false, 0
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	width, height = w, h
 	const maxEdge = 1600
 	needResize := w > maxEdge || h > maxEdge
-	needCompress := len(raw) > 1200*1024 || mime == "image/bmp"
+	needCompress := len(raw) > 1200*1024 || strings.EqualFold(mime, "image/bmp") || strings.EqualFold(mime, "image/gif") || strings.EqualFold(format, "gif")
 	if !needResize && !needCompress {
-		return mime, out, width, height
+		return mime, out, width, height, false, 0
 	}
 	tw, th := w, h
 	if needResize {
@@ -1574,19 +2031,12 @@ func normalizeImageBytesForVision(raw []byte, detectedMime string) (mime string,
 			tw = max(1, w*maxEdge/h)
 		}
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
-	for y := 0; y < th; y++ {
-		sy := b.Min.Y + y*h/th
-		for x := 0; x < tw; x++ {
-			sx := b.Min.X + x*w/tw
-			dst.Set(x, y, img.At(sx, sy))
-		}
-	}
+	dst := compositeOverWhiteAndResize(img, tw, th)
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err == nil && buf.Len() > 0 {
-		return "image/jpeg", buf.Bytes(), tw, th
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 86}); err == nil && buf.Len() > 0 {
+		return "image/jpeg", buf.Bytes(), tw, th, false, 0
 	}
-	return mime, out, width, height
+	return mime, out, width, height, false, 0
 }
 
 // captureChatImagesAsBase64 captures up to maxImages recent chat screenshots as compact Base64 images.
@@ -1595,57 +2045,20 @@ func captureChatImagesAsBase64(browserCtx context.Context, imageURLs []string, m
 }
 
 // captureChatImagesWithMids runs the 4-tier zero-CORS capture pipeline:
-//   - Tier 0: Direct inline data:image/... URIs (>= 2KB)
-//   - Tier 1: In-browser CORS-smart fetch (credentials:'omit' for cross-origin res_server CDN, 'include' for same-origin) + <=1600px JPEG canvas
-//   - Tier 2: Direct Go HTTP GET with Tio-IM Referer/Origin headers + pure-Go image normalization (8MB cap)
+//   - Tier 0: Direct inline data:image/... URIs (>= 2KB; GIFs converted to white-bg JPEG storyboard)
+//   - Tier 1: In-browser CORS-smart fetch (raw GIF blobs routed to Go multi-frame storyboard decoder; static images drawn on white canvas <=1600px JPEG)
+//   - Tier 2: Direct Go HTTP GET with Tio-IM Referer/Origin headers + pure-Go GIF storyboard / white-bg normalization (8MB cap)
 //   - Tier 3: Nuclear Zero-CORS CDP element screenshot of #copyImg<mid> directly from Chrome's compositor
 func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, fallbackMids []string, pageReferer string, maxImages int) []AIImageAttachment {
-	if maxImages <= 0 || maxImages > 4 {
-		maxImages = 4
-	}
-	targets := imageURLs
-	if len(targets) > maxImages {
-		targets = targets[len(targets)-maxImages:]
-	}
-	if strings.TrimSpace(pageReferer) == "" {
-		pageReferer = "https://web.jasyqm.com/"
-	}
-	originHeader := "https://web.jasyqm.com"
-	if parsedRef, perr := url.Parse(pageReferer); perr == nil && parsedRef.Scheme != "" && parsedRef.Host != "" {
-		originHeader = parsedRef.Scheme + "://" + parsedRef.Host
-	}
+	return captureChatImagesWithFallbacks(browserCtx, imageURLs, nil, fallbackMids, pageReferer, maxImages)
+}
 
-	capturedByURL := make(map[string]AIImageAttachment, len(targets))
-
-	// Tier 0: Handle inline data:image/... URIs directly (rejecting tiny placeholder icons)
-	fetchTargets := make([]string, 0, len(targets))
-	for _, u := range targets {
-		u = strings.TrimSpace(u)
-		if u == "" {
-			continue
-		}
-		if strings.HasPrefix(strings.ToLower(u), "data:image/") {
-			if comma := strings.Index(u, ","); comma > 0 {
-				meta := u[5:comma]
-				mime := strings.SplitN(meta, ";", 2)[0]
-				b64 := strings.TrimSpace(u[comma+1:])
-				if mime != "" && len(b64) >= 200 && len(b64) <= 6*1024*1024 {
-					capturedByURL[u] = AIImageAttachment{
-						MimeType:      mime,
-						DataBase64:    b64,
-						SourceURL:     "data-uri",
-						ByteSize:      len(b64) * 3 / 4,
-						CaptureMethod: "data-uri",
-					}
-					continue
-				}
-			}
-		}
-		fetchTargets = append(fetchTargets, u)
+func captureURLBatchIntoMap(browserCtx context.Context, fetchTargets []string, pageReferer, originHeader string, capturedByURL map[string]AIImageAttachment) {
+	if len(fetchTargets) == 0 {
+		return
 	}
-
-	// Tier 1: In-browser CORS-smart fetch + <=1600px JPEG 0.85 offscreen canvas resize
-	if browserCtx != nil && len(fetchTargets) > 0 {
+	// Tier 1: In-browser CORS-smart fetch (GIFs passed raw to Go for multi-frame storyboard decoding; non-GIFs drawn on white canvas JPEG)
+	if browserCtx != nil {
 		rawURLsJSON, _ := json.Marshal(fetchTargets)
 		js := fmt.Sprintf(`(async (urls) => {
 			const maxEdge = 1600;
@@ -1662,12 +2075,24 @@ func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, f
 				canvas.height = th;
 				const ctx = canvas.getContext('2d');
 				if (!ctx) return null;
+				ctx.fillStyle = '#ffffff';
+				ctx.fillRect(0, 0, tw, th);
 				ctx.drawImage(srcObj, 0, 0, tw, th);
-				const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+				const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
 				const idx = dataUrl.indexOf(',');
 				if (idx <= 0) return null;
-				return { b64: dataUrl.slice(idx + 1), w: tw, h: th };
+				return { b64: dataUrl.slice(idx + 1), w: tw, h: th, mime: 'image/jpeg' };
 			};
+			const blobToRawBase64 = (blob) => new Promise((resolve) => {
+				const reader = new FileReader();
+				reader.onload = () => {
+					const s = String(reader.result || '');
+					const idx = s.indexOf(',');
+					resolve(idx > 0 ? s.slice(idx + 1) : '');
+				};
+				reader.onerror = () => resolve('');
+				reader.readAsDataURL(blob);
+			});
 			const loadImg = (u) => new Promise((resolve) => {
 				const img = new Image();
 				img.crossOrigin = 'anonymous';
@@ -1682,6 +2107,17 @@ func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, f
 					if (!resp || !resp.ok) return null;
 					const blob = await resp.blob();
 					if (!blob || blob.size < 256 || blob.size > 8 * 1024 * 1024) return null;
+					const bt = (blob.type || '').toLowerCase();
+					if (bt.startsWith('text/') || bt.includes('html') || bt.includes('json')) return null;
+					let isGif = false;
+					try {
+						const head = await blob.slice(0, 4).text();
+						if (head === 'GIF8') isGif = true;
+					} catch (e) {}
+					if (isGif) {
+						const rawB64 = await blobToRawBase64(blob);
+						if (rawB64) return { b64: rawB64, w: 0, h: 0, mime: 'image/gif' };
+					}
 					const objUrl = URL.createObjectURL(blob);
 					try {
 						const img = await loadImg(objUrl);
@@ -1720,7 +2156,7 @@ func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, f
 						const domImg = Array.from(document.querySelectorAll('#msgcontainer img')).find(el => {
 							const s = el.currentSrc || el.getAttribute('src') || el.getAttribute('data-original') || '';
 							const lazy = String(el.getAttribute('lazy') || '').toLowerCase();
-							return s === u && el.complete && lazy !== 'loading' && lazy !== 'error' && (el.naturalWidth || 0) > 64;
+							return s === u && el.complete && lazy !== 'loading' && lazy !== 'error' && (el.naturalWidth || 0) >= 28;
 						});
 						if (domImg) {
 							res = drawToJpeg(domImg, domImg.naturalWidth, domImg.naturalHeight);
@@ -1729,7 +2165,7 @@ func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, f
 					} catch (e) {}
 				}
 				if (res && res.b64) {
-					results.push({ url: u, mime_type: 'image/jpeg', data_base64: res.b64, width: res.w, height: res.h, method });
+					results.push({ url: u, mime_type: res.mime || 'image/jpeg', data_base64: res.b64, width: res.w || 0, height: res.h || 0, method });
 				}
 			}
 			return results;
@@ -1739,27 +2175,56 @@ func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, f
 		cancel()
 		if err == nil {
 			for _, it := range items {
-				if strings.TrimSpace(it.DataBase64) != "" {
-					mime := strings.TrimSpace(it.MimeType)
-					if mime == "" {
-						mime = "image/jpeg"
+				b64 := strings.TrimSpace(it.DataBase64)
+				if b64 == "" {
+					continue
+				}
+				mime := strings.TrimSpace(it.MimeType)
+				if mime == "" {
+					mime = "image/jpeg"
+				}
+				w, h := it.Width, it.Height
+				byteSize := len(b64) * 3 / 4
+				isAnim := false
+				frames := 0
+				method := it.Method
+				if strings.EqualFold(mime, "image/gif") {
+					rawBytes, derr := base64.StdEncoding.DecodeString(b64)
+					if derr != nil || !isRawGIFBytes(rawBytes) {
+						continue
 					}
-					b64 := strings.TrimSpace(it.DataBase64)
-					capturedByURL[it.URL] = AIImageAttachment{
-						MimeType:      mime,
-						DataBase64:    b64,
-						SourceURL:     it.URL,
-						Width:         it.Width,
-						Height:        it.Height,
-						ByteSize:      len(b64) * 3 / 4,
-						CaptureMethod: it.Method,
+					normMime, normBytes, nw, nh, anim, fc := normalizeImageBytesForVisionDetailed(rawBytes, "image/gif")
+					if strings.EqualFold(normMime, "image/gif") || len(normBytes) == 0 {
+						continue
 					}
+					mime = normMime
+					b64 = base64.StdEncoding.EncodeToString(normBytes)
+					w, h = nw, nh
+					byteSize = len(normBytes)
+					isAnim = anim
+					frames = fc
+					if anim {
+						method += "+gif-storyboard"
+					} else if fc > 0 {
+						method += "+gif-jpeg"
+					}
+				}
+				capturedByURL[it.URL] = AIImageAttachment{
+					MimeType:      mime,
+					DataBase64:    b64,
+					SourceURL:     it.URL,
+					Width:         w,
+					Height:        h,
+					ByteSize:      byteSize,
+					CaptureMethod: method,
+					IsAnimatedGIF: isAnim,
+					FrameCount:    frames,
 				}
 			}
 		}
 	}
 
-	// Tier 2: Direct Go HTTP fallback (carries Tio-IM Referer/Origin headers & pure-Go resize/compression)
+	// Tier 2: Direct Go HTTP fallback (carries Tio-IM Referer/Origin headers & pure-Go GIF storyboard / white-bg resize)
 	const maxDownloadBytes = 8 * 1024 * 1024
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 	for _, u := range fetchTargets {
@@ -1789,7 +2254,13 @@ func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, f
 		mime := http.DetectContentType(body)
 		switch mime {
 		case "image/jpeg", "image/png", "image/webp", "image/gif":
-			normMime, normBytes, w, h := normalizeImageBytesForVision(body, mime)
+			normMime, normBytes, w, h, isAnim, frames := normalizeImageBytesForVisionDetailed(body, mime)
+			method := "go-http-cdn"
+			if isAnim {
+				method += "+gif-storyboard"
+			} else if frames > 0 {
+				method += "+gif-jpeg"
+			}
 			capturedByURL[u] = AIImageAttachment{
 				MimeType:      normMime,
 				DataBase64:    base64.StdEncoding.EncodeToString(normBytes),
@@ -1797,7 +2268,110 @@ func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, f
 				Width:         w,
 				Height:        h,
 				ByteSize:      len(normBytes),
-				CaptureMethod: "go-http-cdn",
+				CaptureMethod: method,
+				IsAnimatedGIF: isAnim,
+				FrameCount:    frames,
+			}
+		}
+	}
+}
+
+func captureChatImagesWithFallbacks(browserCtx context.Context, imageURLs []string, fallbackURLsByPrimary map[string][]string, fallbackMids []string, pageReferer string, maxImages int) []AIImageAttachment {
+	if maxImages <= 0 || maxImages > 4 {
+		maxImages = 4
+	}
+	targets := imageURLs
+	if len(targets) > maxImages {
+		targets = targets[len(targets)-maxImages:]
+	}
+	if strings.TrimSpace(pageReferer) == "" {
+		pageReferer = "https://web.jasyqm.com/"
+	}
+	originHeader := "https://web.jasyqm.com"
+	if parsedRef, perr := url.Parse(pageReferer); perr == nil && parsedRef.Scheme != "" && parsedRef.Host != "" {
+		originHeader = parsedRef.Scheme + "://" + parsedRef.Host
+	}
+
+	capturedByURL := make(map[string]AIImageAttachment, len(targets))
+
+	// Tier 0: Handle inline data:image/... URIs directly (converting GIF data-URIs to universal JPEG storyboard)
+	fetchTargets := make([]string, 0, len(targets))
+	for _, u := range targets {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(u), "data:image/") {
+			if comma := strings.Index(u, ","); comma > 0 {
+				meta := u[5:comma]
+				mime := strings.SplitN(meta, ";", 2)[0]
+				b64 := strings.TrimSpace(u[comma+1:])
+				if mime != "" && len(b64) >= 200 && len(b64) <= 6*1024*1024 {
+					att := AIImageAttachment{
+						MimeType:      mime,
+						DataBase64:    b64,
+						SourceURL:     "data-uri",
+						ByteSize:      len(b64) * 3 / 4,
+						CaptureMethod: "data-uri",
+					}
+					if strings.EqualFold(mime, "image/gif") {
+						if rawBytes, derr := base64.StdEncoding.DecodeString(b64); derr == nil && len(rawBytes) > 0 {
+							nm, nb, nw, nh, anim, fc := normalizeImageBytesForVisionDetailed(rawBytes, "image/gif")
+							att.MimeType = nm
+							att.DataBase64 = base64.StdEncoding.EncodeToString(nb)
+							att.Width = nw
+							att.Height = nh
+							att.ByteSize = len(nb)
+							att.IsAnimatedGIF = anim
+							att.FrameCount = fc
+						}
+					}
+					capturedByURL[u] = att
+					continue
+				}
+			}
+		}
+		fetchTargets = append(fetchTargets, u)
+	}
+
+	// Tier 1 + Tier 2 on primary URLs
+	captureURLBatchIntoMap(browserCtx, fetchTargets, pageReferer, originHeader, capturedByURL)
+
+	// Per-message backup URL (coverurl) pass ONLY for primary URLs that failed both Tier 1 & Tier 2
+	if len(fallbackURLsByPrimary) > 0 {
+		missingFallbacks := make([]string, 0, 4)
+		fbOwner := make(map[string]string, 4)
+		seenFB := make(map[string]struct{}, 4)
+		for _, primary := range fetchTargets {
+			if _, ok := capturedByURL[primary]; ok {
+				continue
+			}
+			for _, fb := range fallbackURLsByPrimary[primary] {
+				fb = strings.TrimSpace(fb)
+				if fb == "" {
+					continue
+				}
+				if _, dup := seenFB[fb]; dup {
+					continue
+				}
+				seenFB[fb] = struct{}{}
+				missingFallbacks = append(missingFallbacks, fb)
+				fbOwner[fb] = primary
+			}
+		}
+		if len(missingFallbacks) > 0 {
+			fbCaptured := make(map[string]AIImageAttachment, len(missingFallbacks))
+			captureURLBatchIntoMap(browserCtx, missingFallbacks, pageReferer, originHeader, fbCaptured)
+			for _, fb := range missingFallbacks {
+				att, ok := fbCaptured[fb]
+				if !ok {
+					continue
+				}
+				primary := fbOwner[fb]
+				if _, already := capturedByURL[primary]; !already {
+					att.CaptureMethod += "+cover"
+					capturedByURL[primary] = att
+				}
 			}
 		}
 	}
@@ -1847,19 +2421,19 @@ func captureElementScreenshotByMid(browserCtx context.Context, mid string) (AIIm
 		const deadline = Date.now() + 2500;
 		while (Date.now() < deadline) {
 			const lazy = String(el.getAttribute('lazy') || '').toLowerCase();
-			if (el.complete && lazy !== 'loading' && lazy !== 'error' && (el.naturalWidth || 0) > 64) {
+			if (el.complete && lazy !== 'loading' && lazy !== 'error' && (el.naturalWidth || 0) >= 28) {
 				break;
 			}
 			await new Promise(r => setTimeout(r, 120));
 		}
 		const r = el.getBoundingClientRect();
-		if (!r || r.width < 32 || r.height < 32) return { found: false };
+		if (!r || r.width < 24 || r.height < 24) return { found: false };
 		return { found: true, x: r.left, y: r.top, width: r.width, height: r.height };
 	})(%q)`, mid)
 	cCtx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
 	rect, err := chromedp.Run(cCtx, chromedp.Evaluate[domImageRect](js, chromedp.EvalAwaitPromise))
 	cancel()
-	if err != nil || !rect.Found || rect.Width < 32 || rect.Height < 32 {
+	if err != nil || !rect.Found || rect.Width < 24 || rect.Height < 24 {
 		return AIImageAttachment{}, false
 	}
 
@@ -1910,10 +2484,20 @@ func formatCapturedImagesDiag(imgs []AIImageAttachment) string {
 		if kb < 1 {
 			kb = 1
 		}
+		gifTag := ""
+		if img.IsAnimatedGIF {
+			if img.FrameCount > 0 {
+				gifTag = fmt.Sprintf("GIF(%d帧→3格分镜) ", img.FrameCount)
+			} else {
+				gifTag = "GIF(3格分镜) "
+			}
+		} else if img.FrameCount > 0 {
+			gifTag = fmt.Sprintf("GIF(%d帧→JPEG) ", img.FrameCount)
+		}
 		if img.Width > 0 && img.Height > 0 {
-			parts = append(parts, fmt.Sprintf("#%d %dx%d/%dKB/%s", i+1, img.Width, img.Height, kb, img.CaptureMethod))
+			parts = append(parts, fmt.Sprintf("#%d %s%dx%d/%dKB/%s", i+1, gifTag, img.Width, img.Height, kb, img.CaptureMethod))
 		} else {
-			parts = append(parts, fmt.Sprintf("#%d %dKB/%s", i+1, kb, img.CaptureMethod))
+			parts = append(parts, fmt.Sprintf("#%d %s%dKB/%s", i+1, gifTag, kb, img.CaptureMethod))
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -2427,6 +3011,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	// - Images: when AIReplyAutoVisionReply=true (or draft/dry-run), capture up to 4 images for multimodal auto-explain!
 	// - Financial receipts / blurry unreadable images are escalated to yellow via image_category=="financial_verify"
 	var visionImages []AIImageAttachment
+	carriedVisualContext := false
 	if mediaPolicy == "yellow_only" {
 		item.Status = "needs_human"
 		item.MediaAlert = true
@@ -2447,12 +3032,13 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		return item
 	} else if mediaPolicy == "vision_explain" {
 		burstImgMids := extractBurstImageMids(burst)
-		visionImages = captureChatImagesWithMids(browserCtx, burstImgURLs, burstImgMids, cfg.URL, 4)
+		burstImgFallbacks := extractBurstImageFallbacks(burst)
+		visionImages = captureChatImagesWithFallbacks(browserCtx, burstImgURLs, burstImgFallbacks, burstImgMids, cfg.URL, 4)
 		if len(visionImages) > 0 {
 			item.MediaAlert = true
 			item.MediaTypes = mediaTypes
 			item.VisionImageCount = len(visionImages)
-			s.bot.Log("info", "🖼️ 客户「%s」发来图片/截图，已抓到 %d 张高清图（%s），正送入多模态 AI 自动识图解释...", contactName, len(visionImages), formatCapturedImagesDiag(visionImages))
+			s.bot.Log("info", "🖼️ 客户「%s」发来图片/表情包，已抓到 %d 张高清图（%s），正送入多模态 AI 自动识图解释...", contactName, len(visionImages), formatCapturedImagesDiag(visionImages))
 		} else if !isDryRun {
 			// Seamless fallback to classic Guard 1 yellow alert if image couldn't be captured
 			item.Status = "needs_human"
@@ -2468,6 +3054,16 @@ func (s *AutoReplyService) processMatchedChatLocked(
 			s.mu.Unlock()
 			s.bot.Log("warn", "🟡 客户「%s」发送了图片但暂未抓到图像数据（URL=%d, MID=%d），已安全标黄提醒人工查看", contactName, len(burstImgURLs), len(burstImgMids))
 			return item
+		}
+	} else if mediaPolicy == "none" && visualFollowUpCueRe.MatchString(latestCustText) && (isDryRun || cfg.AIReplyMode != "auto" || cfg.AIReplyAutoVisionReply) {
+		if fuURLs, fuFallbacks, fuMids, ok := extractRecentVisualFollowUp(scraped.Messages, burst); ok {
+			visionImages = captureChatImagesWithFallbacks(browserCtx, fuURLs, fuFallbacks, fuMids, cfg.URL, 2)
+			if len(visionImages) > 0 {
+				carriedVisualContext = true
+				item.MediaAlert = true
+				item.VisionImageCount = len(visionImages)
+				s.bot.Log("info", "🔁 客户「%s」追问刚发过的图片/表情包内容，已自动回溯带回 %d 张历史图（%s）送入多模态 AI 精准作答...", contactName, len(visionImages), formatCapturedImagesDiag(visionImages))
+			}
 		}
 	}
 
@@ -2554,13 +3150,13 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		s.bot.Log("warn", "🤖 %s", aiRes.FallbackNote)
 	}
 
-	// Honest vision guard: if the model downgraded to text-only and customer sent ONLY an image with no text, NEVER fabricate a blind reply!
-	if aiRes.VisionDowngraded && !hasSubstantiveCustomerText(burst) {
+	// Honest vision guard: if the model downgraded to text-only and customer sent an image/GIF or asked about visual/sticker content, NEVER fabricate a blind reply!
+	if shouldBlockDowngradedVisionReply(aiRes, burst, latestCustText, carriedVisualContext) {
 		item.Status = "needs_human"
 		item.Segments = []string{}
 		item.MediaAlert = true
 		item.VisionAnalyzed = false
-		item.Reason = fmt.Sprintf("当前模型 %s 不支持多模态识图（已降级纯文本，未盲回）。建议主通道用 Gemini，或国内配置智谱（同 Key 自动免费切 glm-4v-flash 识图）", aiRes.UsedModel)
+		item.Reason = fmt.Sprintf("当前模型 %s 不支持多模态识图（已降级纯文本，未盲回）。建议主通道用 Gemini 3 Flash，或国内配置智谱（同 Key 自动免费切 glm-4v-flash 识图）", aiRes.UsedModel)
 		s.mu.Lock()
 		if !isDryRun {
 			s.status.DetectedCount++
@@ -2569,7 +3165,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		}
 		s.upsertDraftLocked(item)
 		s.mu.Unlock()
-		s.bot.Log("warn", "🟡 客户「%s」仅发来图片，但当前模型 %s 不支持识图，已诚实标黄待人工处理（未盲回）", contactName, aiRes.UsedModel)
+		s.bot.Log("warn", "🟡 客户「%s」涉及图片/表情包内容，但当前模型 %s 降级纯文本不支持识图，已诚实标黄待人工处理（未盲回）", contactName, aiRes.UsedModel)
 		return item
 	}
 
@@ -3045,9 +3641,19 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 
 	memText, _ := LoadCombinedMemoryArchiveAll(s.appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
 	contactNotes := GetContactNotes(s.appDir, item.ChatID)
-	burst, _, _ := extractLatestCustomerBurst(item.ContextMessages)
+	burst, latestCustText, _ := extractLatestCustomerBurst(item.ContextMessages)
 	_, _, burstImgURLs := classifyMediaBurst(burst)
 	burstImgMids := extractBurstImageMids(burst)
+	burstImgFallbacks := extractBurstImageFallbacks(burst)
+	maxImgs := 4
+	if !item.IsFollowUp && len(burstImgURLs) == 0 && len(burstImgMids) == 0 && visualFollowUpCueRe.MatchString(latestCustText) {
+		if fuURLs, fuFallbacks, fuMids, ok := extractRecentVisualFollowUp(item.ContextMessages, burst); ok {
+			burstImgURLs = fuURLs
+			burstImgFallbacks = fuFallbacks
+			burstImgMids = fuMids
+			maxImgs = 2
+		}
+	}
 	var visionImages []AIImageAttachment
 	if !item.IsFollowUp && (len(burstImgURLs) > 0 || len(burstImgMids) > 0) {
 		var browserCtx context.Context
@@ -3057,10 +3663,10 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 			if berr == nil {
 				browserCtx = bctx
 			}
-			visionImages = captureChatImagesWithMids(browserCtx, burstImgURLs, burstImgMids, cfg.URL, 4)
+			visionImages = captureChatImagesWithFallbacks(browserCtx, burstImgURLs, burstImgFallbacks, burstImgMids, cfg.URL, maxImgs)
 			s.opMu.Unlock()
 		} else {
-			visionImages = captureChatImagesWithMids(nil, burstImgURLs, burstImgMids, cfg.URL, 4)
+			visionImages = captureChatImagesWithFallbacks(nil, burstImgURLs, burstImgFallbacks, burstImgMids, cfg.URL, maxImgs)
 		}
 	}
 	aiRes, err := GenerateAIReply(ctx, cfg, AIReplyRequest{

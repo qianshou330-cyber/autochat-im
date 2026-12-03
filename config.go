@@ -265,7 +265,7 @@ func DefaultConfig() Config {
 		AIReplyPrimaryPreset:     "gemini_free",
 		AIReplyPrimaryProto:      "gemini",
 		AIReplyPrimaryURL:        "https://generativelanguage.googleapis.com",
-		AIReplyPrimaryModel:      "gemini-flash-lite-latest",
+		AIReplyPrimaryModel:      "gemini-3-flash-preview",
 		AIReplyPrimaryKey:        "",
 		AIReplyFallbackEnabled:   false,
 		AIReplyFallbackPreset:    "zhipu_free",
@@ -629,7 +629,7 @@ func (c *Config) Normalize() {
 	c.AIReplyPrimaryModel = strings.TrimSpace(c.AIReplyPrimaryModel)
 	if c.AIReplyPrimaryModel == "" {
 		if c.AIReplyPrimaryProto == "gemini" {
-			c.AIReplyPrimaryModel = "gemini-flash-lite-latest"
+			c.AIReplyPrimaryModel = "gemini-3-flash-preview"
 		} else {
 			c.AIReplyPrimaryModel = "glm-4-flash"
 		}
@@ -656,7 +656,7 @@ func (c *Config) Normalize() {
 	c.AIReplyFallbackModel = strings.TrimSpace(c.AIReplyFallbackModel)
 	if c.AIReplyFallbackModel == "" {
 		if c.AIReplyFallbackProto == "gemini" {
-			c.AIReplyFallbackModel = "gemini-flash-lite-latest"
+			c.AIReplyFallbackModel = "gemini-3-flash-preview"
 		} else {
 			c.AIReplyFallbackModel = "glm-4-flash"
 		}

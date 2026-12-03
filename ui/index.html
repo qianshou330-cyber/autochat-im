@@ -2147,7 +2147,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.9.0</span>
+      <span id="headerVersion" class="version-tag">v1.9.1</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2175,7 +2175,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.9.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.9.1</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -3158,15 +3158,15 @@
                 <div id="aiMemTestResult" class="ai-mem-test-results hidden"></div>
               </div>
 
-              <!-- Local Screenshot Multimodal Vision Self-Check (v1.7.0 · 1~4 images) -->
+              <!-- Local Screenshot / GIF Sticker Multimodal Vision Self-Check (v1.9.1 · 1~4 images/GIFs) -->
               <div class="ai-mem-test-box" style="margin-top:4px;border-color:rgba(8,145,178,0.28);background:rgba(8,145,178,0.04);">
                 <div class="ai-mem-test-head">
-                  <span>🖼️ 上传 1~4 张截图一键测自动识图解释（不发消息 · 实测真模型）</span>
+                  <span>🖼️ 上传 1~4 张截图 / GIF 动态表情包一键测自动识图（不发消息 · 实测真模型）</span>
                   <span id="aiVisionTestMeta" style="font-weight:600;color:#0e7490;"></span>
                 </div>
                 <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
-                  <input type="file" id="aiVisionTestFile" accept="image/*" multiple style="flex:1;min-width:140px;font-size:11.5px;padding:3px;" />
-                  <input type="text" id="aiVisionTestQuery" style="flex:1;min-width:130px;font-size:12px;" placeholder="附言提问(选填，留空测纯图自动解释)" />
+                  <input type="file" id="aiVisionTestFile" accept="image/*,.gif" multiple style="flex:1;min-width:140px;font-size:11.5px;padding:3px;" />
+                  <input type="text" id="aiVisionTestQuery" style="flex:1;min-width:130px;font-size:12px;" placeholder="附言提问(选填，留空测纯图/GIF自动解释)" />
                   <button type="button" id="btnAIVisionTest" class="btn btn-primary btn-xs" onclick="runAIVisionSelfTest()">测试识图</button>
                 </div>
                 <div id="aiVisionTestResult" class="ai-mem-test-results hidden" style="margin-top:5px;"></div>
@@ -3253,12 +3253,14 @@ function doPost(e) {
               <div class="ai-llm-section">
                 <div class="ai-llm-head">
                   <span>主通道（优先调用）</span>
-                  <span id="aiPrimaryPresetTag" class="ai-tag violet">免费优先</span>
+                  <span id="aiPrimaryPresetTag" class="ai-tag violet">免费强智商</span>
                 </div>
                 <div class="field">
                   <label class="field-label">快捷模型预设（免费通道优先）</label>
                   <select id="ai_reply_primary_preset" onchange="applyLLMPreset('primary', this.value)">
-                    <option value="gemini_free">Google Gemini（免费额度 · 推荐主力）</option>
+                    <option value="gemini_free">Google Gemini 顶级免费智商（3 Flash · 强推理+精准识图 · 推荐主力）</option>
+                    <option value="gemini_4_hydrogen_free">Google Gemini 4 准旗舰免费（4 Hydrogen · 最高智商优先）</option>
+                    <option value="gemini_lite_free">Google Gemini 极速轻量免费（Flash-Lite · 有图自动升档 3 Flash）</option>
                     <option value="zhipu_free">智谱 GLM-4-Flash（国内官方免费）</option>
                     <option value="siliconflow_free">硅基流动 SiliconFlow（免费开源模型）</option>
                     <option value="groq_free">Groq Cloud（免费极速额度）</option>
@@ -3269,7 +3271,7 @@ function doPost(e) {
                     <option value="custom_openai">自定义 OpenAI 兼容中转站</option>
                   </select>
                 </div>
-                <div id="aiPrimaryPresetHint" class="hint" style="margin:0;">100万上下文轻松吃下完整档案，自动防 503/404 同 Key 级联切换。</div>
+                <div id="aiPrimaryPresetHint" class="hint" style="margin:0;">免费免绑卡高智商主力（约 3.5 秒稳出），精准读清长记忆与 GIF 表情包细节，遇 503/429 自动级联 3.8-flash / 4-hydrogen / 3.5-flash-lite。</div>
                 <div class="row-2">
                   <div>
                     <label class="field-label">接口协议</label>
@@ -3289,7 +3291,7 @@ function doPost(e) {
                 </div>
                 <div class="field">
                   <label class="field-label">模型名称</label>
-                  <input type="text" id="ai_reply_primary_model" value="gemini-flash-lite-latest" />
+                  <input type="text" id="ai_reply_primary_model" value="gemini-3-flash-preview" />
                 </div>
                 <div class="field">
                   <label class="field-label">API Key（仅保存在本地/服务器私有 config.json）</label>
@@ -3301,8 +3303,8 @@ function doPost(e) {
                 </div>
                 <div id="aiPrimaryTestResult" class="ai-test-result"></div>
                 <div class="field" style="margin-top:4px;">
-                  <label class="field-label">多模态识图模型（选填 · 留空自动匹配：Gemini 原生 / 智谱自动切免费 glm-4v-flash / 通义 qwen-vl-plus）</label>
-                  <input type="text" id="ai_reply_vision_model" placeholder="留空自动识别，或手动填视觉模型名如 glm-4v-flash / gpt-4o-mini" />
+                  <label class="field-label">多模态识图模型（选填 · 留空自动匹配：Gemini 自动用 3 Flash / 智谱自动切免费 glm-4v-flash / 通义 qwen-vl-plus）</label>
+                  <input type="text" id="ai_reply_vision_model" placeholder="留空自动识别，或手动填视觉模型名如 gemini-3-flash-preview / glm-4v-flash" />
                 </div>
               </div>
 
@@ -3319,7 +3321,9 @@ function doPost(e) {
                     <label class="field-label">备用模型预设</label>
                     <select id="ai_reply_fallback_preset" onchange="applyLLMPreset('fallback', this.value)">
                       <option value="zhipu_free">智谱 GLM-4-Flash（国内官方免费）</option>
-                      <option value="gemini_free">Google Gemini（免费额度）</option>
+                      <option value="gemini_free">Google Gemini 顶级免费智商（3 Flash）</option>
+                      <option value="gemini_4_hydrogen_free">Google Gemini 4 准旗舰免费（4 Hydrogen）</option>
+                      <option value="gemini_lite_free">Google Gemini 极速轻量免费（Flash-Lite）</option>
                       <option value="siliconflow_free">硅基流动 SiliconFlow（免费开源）</option>
                       <option value="groq_free">Groq Cloud（免费极速额度）</option>
                       <option value="openrouter_free">OpenRouter（:free 免费模型池）</option>
@@ -3586,7 +3590,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.9.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.9.1</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -5700,7 +5704,7 @@ function doPost(e) {
         ai_reply_primary_preset: strVal('ai_reply_primary_preset', 'gemini_free'),
         ai_reply_primary_proto: strVal('ai_reply_primary_proto', 'gemini'),
         ai_reply_primary_url: strVal('ai_reply_primary_url', 'https://generativelanguage.googleapis.com'),
-        ai_reply_primary_model: strVal('ai_reply_primary_model', 'gemini-flash-lite-latest'),
+        ai_reply_primary_model: strVal('ai_reply_primary_model', 'gemini-3-flash-preview'),
         ai_reply_primary_key: strVal('ai_reply_primary_key'),
         ai_reply_vision_model: strVal('ai_reply_vision_model'),
         ai_reply_fallback_enabled: chkVal('ai_reply_fallback_enabled', false),
@@ -5827,7 +5831,7 @@ function doPost(e) {
         setEl('ai_reply_primary_preset', cfg.ai_reply_primary_preset || 'gemini_free');
         setEl('ai_reply_primary_proto', cfg.ai_reply_primary_proto || 'gemini');
         setEl('ai_reply_primary_url', cfg.ai_reply_primary_url || 'https://generativelanguage.googleapis.com');
-        setEl('ai_reply_primary_model', cfg.ai_reply_primary_model || 'gemini-flash-lite-latest');
+        setEl('ai_reply_primary_model', cfg.ai_reply_primary_model || 'gemini-3-flash-preview');
         setEl('ai_reply_primary_key', cfg.ai_reply_primary_key || '');
         setEl('ai_reply_vision_model', cfg.ai_reply_vision_model || '');
         setChk('ai_reply_fallback_enabled', !!cfg.ai_reply_fallback_enabled);
@@ -6900,9 +6904,11 @@ function doPost(e) {
       updateRightNodeSummaries();
     }
 
-    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.5.8) ----
+    // ---- Standalone Manual-Start AI Red-Dot Customer Service (v1.9.1) ----
     const DEFAULT_AI_PRESETS = [
-      { id: 'gemini_free', label: 'Google Gemini（免费额度 · 推荐主力）', tag: '免费优先', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', hint: '100万上下文轻松吃下完整档案，海外直连极速，自动防 503/404 同 Key 级联切换' },
+      { id: 'gemini_free', label: 'Google Gemini 顶级免费智商（3 Flash · 强推理+精准识图 · 推荐主力）', tag: '免费强智商', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-3-flash-preview', hint: '免费免绑卡高智商主力（约 3.5 秒稳出），精准读清长记忆与 GIF 表情包细节，遇 503/429 自动级联 3.8-flash / 4-hydrogen / 3.5-flash-lite' },
+      { id: 'gemini_4_hydrogen_free', label: 'Google Gemini 4 准旗舰免费（4 Hydrogen · 最高智商优先）', tag: '4代免费', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-4-hydrogen', hint: 'Gemini 4 系列唯一含免费额度的准旗舰（自动配低延迟思考模式），高峰遇 503 自动秒切 3.8-flash / 3-flash-preview 保底' },
+      { id: 'gemini_lite_free', label: 'Google Gemini 极速轻量免费（Flash-Lite · 有图自动升档 3 Flash）', tag: '极速轻量', proto: 'gemini', base_url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', hint: '免费额度最宽裕、纯文本极速响应；客户发图片或 GIF 表情包时自动升档至 gemini-3-flash-preview 精准识图' },
       { id: 'zhipu_free', label: '智谱 GLM-4-Flash（国内官方免费）', tag: '国内免费', proto: 'openai', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', hint: '国内直连免翻墙、128K 上下文，适合国内电脑或免费备用通道' },
       { id: 'siliconflow_free', label: '硅基流动 SiliconFlow（免费开源模型）', tag: '国内免费', proto: 'openai', base_url: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct', hint: '国内直连，支持免费开源 Qwen / GLM 系列模型' },
       { id: 'groq_free', label: 'Groq Cloud（免费极速额度）', tag: '免费额度', proto: 'openai', base_url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', hint: '海外服务器毫秒级响应，适合作为免费备用通道' },
@@ -8152,18 +8158,18 @@ function doPost(e) {
       const btn = document.getElementById('btnAIVisionTest');
       const files = fileEl && fileEl.files ? Array.from(fileEl.files).slice(0, 4) : [];
       if (files.length === 0) {
-        showToast('请先点左侧选择 1~4 张测试截图（PNG / JPG）');
+        showToast('请先点左侧选择 1~4 张测试截图或 GIF 表情包（PNG / JPG / WebP / GIF）');
         return;
       }
       for (const f of files) {
         if (f.size > 10 * 1024 * 1024) {
-          showToast('单张截图文件不能超过 10MB：' + f.name);
+          showToast('单张图片文件不能超过 10MB：' + f.name);
           return;
         }
       }
       const orig = btn ? btn.textContent : '测试识图';
       if (btn) { btn.disabled = true; btn.textContent = '识图中...'; }
-      if (metaEl) metaEl.textContent = '正在上传 ' + files.length + ' 张截图并调用多模态模型...';
+      if (metaEl) metaEl.textContent = '正在上传 ' + files.length + ' 张图片/GIF 并调用多模态模型...';
       try {
         const readAsDataURL = (f) => new Promise((resolve, reject) => {
           const reader = new FileReader();

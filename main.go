@@ -2055,11 +2055,17 @@ func main() {
 				mimeHint = detectedMime
 			default:
 				if !strings.HasPrefix(strings.ToLower(mimeHint), "image/") {
-					writeJSON(w, map[string]any{"ok": false, "error": "不支持的文件格式，请上传 PNG / JPG / WebP 截图"})
+					writeJSON(w, map[string]any{"ok": false, "error": "不支持的文件格式，请上传 PNG / JPG / WebP / GIF 截图或表情包"})
 					return
 				}
 			}
-			normMime, normBytes, imgW, imgH := normalizeImageBytesForVision(rawBytes, mimeHint)
+			normMime, normBytes, imgW, imgH, isAnimGIF, gifFrames := normalizeImageBytesForVisionDetailed(rawBytes, mimeHint)
+			capMethod := "local-upload"
+			if isAnimGIF {
+				capMethod = "local-upload+gif-storyboard"
+			} else if gifFrames > 0 {
+				capMethod = "local-upload+gif-jpeg"
+			}
 			atts = append(atts, AIImageAttachment{
 				MimeType:      normMime,
 				DataBase64:    base64.StdEncoding.EncodeToString(normBytes),
@@ -2067,11 +2073,13 @@ func main() {
 				Width:         imgW,
 				Height:        imgH,
 				ByteSize:      len(normBytes),
-				CaptureMethod: "local-upload",
+				CaptureMethod: capMethod,
+				IsAnimatedGIF: isAnimGIF,
+				FrameCount:    gifFrames,
 			})
 		}
 		if len(atts) == 0 {
-			writeJSON(w, map[string]any{"ok": false, "error": "请先选择至少一张有效测试截图"})
+			writeJSON(w, map[string]any{"ok": false, "error": "请先选择至少一张有效测试截图或 GIF 表情包"})
 			return
 		}
 
@@ -2086,8 +2094,19 @@ func main() {
 
 		memText, _ := LoadCombinedMemoryArchiveAll(appDir, c.AIReplyQuickQAs, c.AIReplyDailyBriefings)
 		qText := strings.TrimSpace(req.Query)
+		hasGIF := false
+		for _, a := range atts {
+			if a.IsAnimatedGIF || a.FrameCount > 0 {
+				hasGIF = true
+				break
+			}
+		}
 		msgCT := 6
 		msgText := "[图片消息]"
+		if hasGIF {
+			msgCT = 15
+			msgText = "[GIF表情包]"
+		}
 		if qText != "" {
 			msgCT = 8
 			msgText = "[图文消息] " + qText
