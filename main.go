@@ -1855,55 +1855,77 @@ func main() {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		var req struct {
+		type imgPayload struct {
 			ImageBase64 string `json:"image_base64"`
 			MimeType    string `json:"mime_type"`
-			Query       string `json:"query"`
-			ContactName string `json:"contact_name"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 12*1024*1024)).Decode(&req); err != nil {
+		var req struct {
+			ImageBase64 string       `json:"image_base64"`
+			MimeType    string       `json:"mime_type"`
+			Images      []imgPayload `json:"images"`
+			Query       string       `json:"query"`
+			ContactName string       `json:"contact_name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 24*1024*1024)).Decode(&req); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": "解析请求失败: " + err.Error()})
 			return
 		}
-		rawB64 := strings.TrimSpace(req.ImageBase64)
-		mimeHint := strings.TrimSpace(req.MimeType)
-		if strings.HasPrefix(strings.ToLower(rawB64), "data:") {
-			if comma := strings.Index(rawB64, ","); comma > 0 {
-				meta := rawB64[5:comma]
-				if m := strings.SplitN(meta, ";", 2)[0]; m != "" {
-					mimeHint = m
+		rawItems := req.Images
+		if len(rawItems) == 0 && strings.TrimSpace(req.ImageBase64) != "" {
+			rawItems = []imgPayload{{ImageBase64: req.ImageBase64, MimeType: req.MimeType}}
+		}
+		if len(rawItems) == 0 {
+			writeJSON(w, map[string]any{"ok": false, "error": "请先选择 1~4 张测试截图"})
+			return
+		}
+		if len(rawItems) > 4 {
+			rawItems = rawItems[:4]
+		}
+		atts := make([]AIImageAttachment, 0, len(rawItems))
+		for idx, item := range rawItems {
+			rawB64 := strings.TrimSpace(item.ImageBase64)
+			mimeHint := strings.TrimSpace(item.MimeType)
+			if strings.HasPrefix(strings.ToLower(rawB64), "data:") {
+				if comma := strings.Index(rawB64, ","); comma > 0 {
+					meta := rawB64[5:comma]
+					if m := strings.SplitN(meta, ";", 2)[0]; m != "" {
+						mimeHint = m
+					}
+					rawB64 = strings.TrimSpace(rawB64[comma+1:])
 				}
-				rawB64 = strings.TrimSpace(rawB64[comma+1:])
 			}
-		}
-		if rawB64 == "" {
-			writeJSON(w, map[string]any{"ok": false, "error": "请先选择一张测试截图"})
-			return
-		}
-		rawBytes, err := base64.StdEncoding.DecodeString(rawB64)
-		if err != nil || len(rawBytes) < 128 {
-			writeJSON(w, map[string]any{"ok": false, "error": "图片 Base64 数据无效"})
-			return
-		}
-		detectedMime := http.DetectContentType(rawBytes)
-		switch detectedMime {
-		case "image/jpeg", "image/png", "image/webp", "image/gif":
-			mimeHint = detectedMime
-		default:
-			if !strings.HasPrefix(strings.ToLower(mimeHint), "image/") {
-				writeJSON(w, map[string]any{"ok": false, "error": "不支持的文件格式，请上传 PNG / JPG / WebP 截图"})
+			if rawB64 == "" {
+				continue
+			}
+			rawBytes, err := base64.StdEncoding.DecodeString(rawB64)
+			if err != nil || len(rawBytes) < 128 {
+				writeJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("第 %d 张图片 Base64 数据无效", idx+1)})
 				return
 			}
+			detectedMime := http.DetectContentType(rawBytes)
+			switch detectedMime {
+			case "image/jpeg", "image/png", "image/webp", "image/gif":
+				mimeHint = detectedMime
+			default:
+				if !strings.HasPrefix(strings.ToLower(mimeHint), "image/") {
+					writeJSON(w, map[string]any{"ok": false, "error": "不支持的文件格式，请上传 PNG / JPG / WebP 截图"})
+					return
+				}
+			}
+			normMime, normBytes, imgW, imgH := normalizeImageBytesForVision(rawBytes, mimeHint)
+			atts = append(atts, AIImageAttachment{
+				MimeType:      normMime,
+				DataBase64:    base64.StdEncoding.EncodeToString(normBytes),
+				SourceURL:     fmt.Sprintf("local-vision-test-%d", idx+1),
+				Width:         imgW,
+				Height:        imgH,
+				ByteSize:      len(normBytes),
+				CaptureMethod: "local-upload",
+			})
 		}
-		normMime, normBytes, imgW, imgH := normalizeImageBytesForVision(rawBytes, mimeHint)
-		att := AIImageAttachment{
-			MimeType:      normMime,
-			DataBase64:    base64.StdEncoding.EncodeToString(normBytes),
-			SourceURL:     "local-vision-test",
-			Width:         imgW,
-			Height:        imgH,
-			ByteSize:      len(normBytes),
-			CaptureMethod: "local-upload",
+		if len(atts) == 0 {
+			writeJSON(w, map[string]any{"ok": false, "error": "请先选择至少一张有效测试截图"})
+			return
 		}
 
 		cfgMu.RLock()
@@ -1930,7 +1952,7 @@ func main() {
 		aiRes, aiErr := GenerateAIReply(r.Context(), c, AIReplyRequest{
 			ContactName:   contact,
 			Messages:      []ChatMessageContext{{Role: "customer", ContentType: msgCT, Text: msgText}},
-			Images:        []AIImageAttachment{att},
+			Images:        atts,
 			MemoryArchive: memText,
 			QuickQAs:      c.AIReplyQuickQAs,
 			HardRedlines:  c.AIReplyHardRedlines,
@@ -1945,6 +1967,9 @@ func main() {
 			"ok":                true,
 			"vision_used":       aiRes.VisionUsed,
 			"vision_downgraded": aiRes.VisionDowngraded,
+			"image_category":    aiRes.ImageCategory,
+			"vision_summary":    aiRes.VisionSummary,
+			"image_count":       len(atts),
 			"used_channel":      aiRes.UsedChannel,
 			"used_model":        aiRes.UsedModel,
 			"latency_ms":        aiRes.LatencyMs,
@@ -1955,7 +1980,7 @@ func main() {
 			"intent_summary":    aiRes.IntentSummary,
 			"segments":          aiRes.Segments,
 			"reason":            aiRes.Reason,
-			"image_info":        formatCapturedImagesDiag([]AIImageAttachment{att}),
+			"image_info":        formatCapturedImagesDiag(atts),
 		})
 	})
 

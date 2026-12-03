@@ -70,6 +70,8 @@ type ReplyDraftItem struct {
 	MediaTypes         []string             `json:"media_types,omitempty"`
 	VisionAnalyzed     bool                 `json:"vision_analyzed,omitempty"`
 	VisionImageCount   int                  `json:"vision_image_count,omitempty"`
+	ImageCategory      string               `json:"image_category,omitempty"`
+	VisionSummary      string               `json:"vision_summary,omitempty"`
 	RiskAlert          bool                 `json:"risk_alert"`
 	RiskKeyword        string               `json:"risk_keyword,omitempty"`
 	UsedChannel        string               `json:"used_channel,omitempty"`
@@ -1356,15 +1358,15 @@ func classifyMediaBurst(burst []ChatMessageContext) (hasImage bool, hasNonImage 
 			hasImage = true
 		}
 	}
-	if len(allURLs) > 2 {
-		allURLs = allURLs[len(allURLs)-2:]
+	if len(allURLs) > 4 {
+		allURLs = allURLs[len(allURLs)-4:]
 	}
 	return hasImage, hasNonImage, allURLs
 }
 
 func extractBurstImageMids(burst []ChatMessageContext) []string {
-	seen := make(map[string]struct{}, 4)
-	mids := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 6)
+	mids := make([]string, 0, 6)
 	for _, m := range burst {
 		if m.ContentType != 6 && m.ContentType != 8 && m.ContentType != 15 && len(m.ImageURLs) == 0 {
 			continue
@@ -1379,8 +1381,8 @@ func extractBurstImageMids(burst []ChatMessageContext) []string {
 		seen[mid] = struct{}{}
 		mids = append(mids, mid)
 	}
-	if len(mids) > 2 {
-		mids = mids[len(mids)-2:]
+	if len(mids) > 4 {
+		mids = mids[len(mids)-4:]
 	}
 	return mids
 }
@@ -1400,10 +1402,10 @@ func hasSubstantiveCustomerText(burst []ChatMessageContext) bool {
 	return false
 }
 
-// decideMediaHandlingPolicy enforces strict safety boundaries for non-text customer messages:
-//   - "none": no media (or full-auto with alert disabled)
-//   - "yellow_only": voice/video/file/redpacket in ALL modes, OR ANY media in full-auto mode (NEVER auto-send on images!)
-//   - "draft_vision": image/mixed-only burst in draft mode (or dry-run) -> multimodal vision pre-draft for human review
+// decideMediaHandlingPolicy enforces safety boundaries for non-text customer messages:
+//   - "none": no media (or full-auto with both auto-vision and alert disabled)
+//   - "yellow_only": voice/video/file/redpacket in ALL modes, OR images in full-auto when AIReplyAutoVisionReply=false
+//   - "vision_explain": image/mixed-only burst -> multimodal vision auto-explain (draft pre-gen, or safe full-auto reply)
 func decideMediaHandlingPolicy(cfg Config, isDryRun bool, mediaTypes []string, hasImage, hasNonImage bool) string {
 	if len(mediaTypes) == 0 && !hasImage && !hasNonImage {
 		return "none"
@@ -1415,13 +1417,13 @@ func decideMediaHandlingPolicy(cfg Config, isDryRun bool, mediaTypes []string, h
 		return "yellow_only"
 	}
 	if hasImage {
-		if !isDryRun && cfg.AIReplyMode == "auto" {
+		if !isDryRun && cfg.AIReplyMode == "auto" && !cfg.AIReplyAutoVisionReply {
 			if !cfg.AIReplyAlertOnMedia {
 				return "none"
 			}
 			return "yellow_only"
 		}
-		return "draft_vision"
+		return "vision_explain"
 	}
 	if isDryRun || !cfg.AIReplyAlertOnMedia {
 		return "none"
@@ -1492,8 +1494,8 @@ func captureChatImagesAsBase64(browserCtx context.Context, imageURLs []string, m
 //   - Tier 2: Direct Go HTTP GET with Tio-IM Referer/Origin headers + pure-Go image normalization (8MB cap)
 //   - Tier 3: Nuclear Zero-CORS CDP element screenshot of #copyImg<mid> directly from Chrome's compositor
 func captureChatImagesWithMids(browserCtx context.Context, imageURLs []string, fallbackMids []string, pageReferer string, maxImages int) []AIImageAttachment {
-	if maxImages <= 0 || maxImages > 2 {
-		maxImages = 2
+	if maxImages <= 0 || maxImages > 4 {
+		maxImages = 4
 	}
 	targets := imageURLs
 	if len(targets) > maxImages {
@@ -2316,8 +2318,8 @@ func (s *AutoReplyService) processMatchedChatLocked(
 
 	// Guard 1: Non-text media guard
 	// - Voice/video/file/redpacket: ALWAYS yellow needs_human in all modes
-	// - Images in full-auto mode: ALWAYS yellow needs_human (NEVER auto-send!)
-	// - Images in draft mode (or dry-run): capture up to 2 images for multimodal pre-draft (still requires human send!)
+	// - Images: when AIReplyAutoVisionReply=true (or draft/dry-run), capture up to 4 images for multimodal auto-explain!
+	// - Financial receipts / blurry unreadable images are escalated to yellow via image_category=="financial_verify"
 	var visionImages []AIImageAttachment
 	if mediaPolicy == "yellow_only" {
 		item.Status = "needs_human"
@@ -2325,7 +2327,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		item.MediaTypes = mediaTypes
 		item.IntentSummary = "客户发来了 " + strings.Join(mediaTypes, " / ") + " 消息"
 		if hasImageMedia && !hasNonImageMedia && cfg.AIReplyMode == "auto" {
-			item.Reason = "全自动模式严格拦截图片/截图消息防误发，已标黄待人工查看（切换到草稿模式支持多模态识图预生成草稿，或点「重新生成」识图起草）"
+			item.Reason = "当前关闭了「自动识图并解释图片内容」，已按安全策略标黄待人工查看（勾选开启后全自动模式也能自动识图解释安全图片）"
 		} else {
 			item.Reason = "已按安全策略拦截非文本消息，标黄等待人工查看（可点「定位会话」直接查看，或点「重新生成」让 AI 起草过渡语）"
 		}
@@ -2337,21 +2339,21 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		s.mu.Unlock()
 		s.bot.Log("warn", "🟡 客户「%s」发送了 [%s]，已标黄提醒人工查看（未盲目自动回复）", contactName, strings.Join(mediaTypes, "/"))
 		return item
-	} else if mediaPolicy == "draft_vision" {
+	} else if mediaPolicy == "vision_explain" {
 		burstImgMids := extractBurstImageMids(burst)
-		visionImages = captureChatImagesWithMids(browserCtx, burstImgURLs, burstImgMids, cfg.URL, 2)
+		visionImages = captureChatImagesWithMids(browserCtx, burstImgURLs, burstImgMids, cfg.URL, 4)
 		if len(visionImages) > 0 {
 			item.MediaAlert = true
 			item.MediaTypes = mediaTypes
 			item.VisionImageCount = len(visionImages)
-			s.bot.Log("info", "🖼️ 客户「%s」发来图片/截图，草稿模式已抓到 %d 张高清图（%s），正送入多模态 AI 预生成待审草稿...", contactName, len(visionImages), formatCapturedImagesDiag(visionImages))
+			s.bot.Log("info", "🖼️ 客户「%s」发来图片/截图，已抓到 %d 张高清图（%s），正送入多模态 AI 自动识图解释...", contactName, len(visionImages), formatCapturedImagesDiag(visionImages))
 		} else if !isDryRun {
 			// Seamless fallback to classic Guard 1 yellow alert if image couldn't be captured
 			item.Status = "needs_human"
 			item.MediaAlert = true
 			item.MediaTypes = mediaTypes
 			item.IntentSummary = "客户发来了 " + strings.Join(mediaTypes, " / ") + " 消息"
-			item.Reason = "草稿模式未能抓取到图片原图（可能受页面加载或图床限制），已安全降级为标黄待人工查看"
+			item.Reason = "未能抓取到图片原图（可能受页面加载或图床限制），已安全降级为标黄待人工查看"
 			s.mu.Lock()
 			s.status.DetectedCount++
 			s.seen[s.seenKey(chatID, lastMsgID)] = time.Now().Unix()
@@ -2389,7 +2391,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		item.RiskKeyword = riskKw
 	}
 
-	// Invoke LLM with V3 Memory Archive (+ approved learned addenda + Quick Q&As) + Local Contact Notes + Recent Messages (+ Draft Vision Images)
+	// Invoke LLM with V3 Memory Archive (+ approved learned addenda + Quick Q&As) + Local Contact Notes + Recent Messages (+ Vision Images)
 	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
 	contactNotes := GetContactNotes(s.appDir, chatID)
 	aiRes, aiErr := GenerateAIReply(runCtx, cfg, AIReplyRequest{
@@ -2426,11 +2428,16 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	item.LatencyMs = aiRes.LatencyMs
 	item.FallbackNote = aiRes.FallbackNote
 	item.VisionAnalyzed = aiRes.VisionUsed
+	item.ImageCategory = aiRes.ImageCategory
+	item.VisionSummary = aiRes.VisionSummary
 	if !aiRes.VisionUsed {
 		item.VisionImageCount = 0
 	}
 	if len(item.MatchedSections) > 0 {
 		s.bot.Log("info", "🎯 客户「%s」精准命中档案情景：%s", contactName, strings.Join(item.MatchedSections, " ｜ "))
+	}
+	if aiRes.VisionUsed && strings.TrimSpace(aiRes.VisionSummary) != "" {
+		s.bot.Log("info", "🔍 客户「%s」识图完成（分类：%s）：%s", contactName, aiRes.ImageCategory, truncateRunes(aiRes.VisionSummary, 80))
 	}
 	if aiRes.GuardRewritten {
 		s.bot.Log("info", "🛡️ 客户「%s」触发五合一质检哨兵（硬红线/去AI味/称呼辈分/地点核对/反画饼），已自动静默纠偏重写", contactName)
@@ -2458,12 +2465,16 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		return item
 	}
 
-	// Guard 3: Account check / quota increase / special approval / unknown archive details -> Zero-reply Yellow Human Escalation!
-	if aiRes.NeedsHuman || !aiRes.ShouldReply || len(aiRes.Segments) == 0 {
+	// Guard 3: Financial receipt / account check / quota increase / special approval / unknown archive details -> Yellow Human Escalation!
+	if aiRes.ImageCategory == "financial_verify" || aiRes.NeedsHuman || !aiRes.ShouldReply || len(aiRes.Segments) == 0 {
 		item.Status = "needs_human"
 		item.Segments = []string{}
 		if strings.TrimSpace(item.Reason) == "" {
-			item.Reason = "涉及具体查账/加仓/特批或档案未覆盖事项，AI 已留空不盲回，请人工核实后亲手回复"
+			if aiRes.ImageCategory == "financial_verify" {
+				item.Reason = "图片属于转账回执/个人查账核验或模糊无法辨认，已安全标黄待人工核实"
+			} else {
+				item.Reason = "涉及具体查账/加仓/特批或档案未覆盖事项，AI 已留空不盲回，请人工核实后亲手回复"
+			}
 		}
 		s.mu.Lock()
 		if !isDryRun {
@@ -2473,12 +2484,15 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		}
 		s.upsertDraftLocked(item)
 		s.mu.Unlock()
-		s.bot.Log("warn", "🟡 客户「%s」涉及查账/特批或档案未覆盖事项，AI 已留空不盲回并标黄待人工手写（原因：%s）", contactName, item.Reason)
+		s.bot.Log("warn", "🟡 客户「%s」涉及查账/转账回执或需人工核实事项，AI 已留空不盲回并标黄待人工处理（原因：%s）", contactName, item.Reason)
 		return item
 	}
 
-	// Decide: Auto-Send vs Human Draft Review (Hard invariant: NEVER auto-send on media/vision messages!)
-	shouldAutoSend := !isDryRun && cfg.AIReplyMode == "auto" && !item.RiskAlert && !item.MediaAlert && !item.VisionAnalyzed && aiRes.ShouldReply && !aiRes.NeedsHuman && len(aiRes.Segments) > 0
+	// Decide: Auto-Send vs Human Draft Review
+	// In full-auto mode, safe explained images (explain / error_qa / casual) are auto-sent when AIReplyAutoVisionReply=true;
+	// financial_verify receipts, vision downgrades, and non-image media (voice/video/file/redpacket) NEVER auto-send!
+	imageAutoAllowed := !item.MediaAlert || (cfg.AIReplyAutoVisionReply && item.VisionAnalyzed && item.ImageCategory != "financial_verify")
+	shouldAutoSend := !isDryRun && cfg.AIReplyMode == "auto" && !item.RiskAlert && imageAutoAllowed && aiRes.ShouldReply && !aiRes.NeedsHuman && len(aiRes.Segments) > 0
 	if shouldAutoSend {
 		// Safety caps: per-contact cooldown & hourly max auto-sends
 		s.mu.Lock()
@@ -2555,7 +2569,12 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		ReplySummary:  truncateRunes(strings.Join(item.Segments, " / "), 100),
 		MatchedTarget: item.MatchedProfile,
 	})
-	s.bot.Log("ok", "✅ 已全自动分段回复客户「%s」（共 %d 句 · 模型 %s · %dms）", contactName, len(item.Segments), item.UsedModel, item.LatencyMs)
+	if item.VisionAnalyzed {
+		s.bot.Log("ok", "✅🖼️ 已全自动识图并发送图解回复给客户「%s」（识图×%d · 分类 %s · 共 %d 句 · %s · %dms）",
+			contactName, item.VisionImageCount, item.ImageCategory, len(item.Segments), item.UsedModel, item.LatencyMs)
+	} else {
+		s.bot.Log("ok", "✅ 已全自动分段回复客户「%s」（共 %d 句 · 模型 %s · %dms）", contactName, len(item.Segments), item.UsedModel, item.LatencyMs)
+	}
 	return item
 }
 
@@ -2902,10 +2921,10 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 			if berr == nil {
 				browserCtx = bctx
 			}
-			visionImages = captureChatImagesWithMids(browserCtx, burstImgURLs, burstImgMids, cfg.URL, 2)
+			visionImages = captureChatImagesWithMids(browserCtx, burstImgURLs, burstImgMids, cfg.URL, 4)
 			s.opMu.Unlock()
 		} else {
-			visionImages = captureChatImagesWithMids(nil, burstImgURLs, burstImgMids, cfg.URL, 2)
+			visionImages = captureChatImagesWithMids(nil, burstImgURLs, burstImgMids, cfg.URL, 4)
 		}
 	}
 	aiRes, err := GenerateAIReply(ctx, cfg, AIReplyRequest{
@@ -2928,6 +2947,8 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 		return item, err
 	}
 	item.VisionAnalyzed = aiRes.VisionUsed
+	item.ImageCategory = aiRes.ImageCategory
+	item.VisionSummary = aiRes.VisionSummary
 	if aiRes.VisionUsed {
 		item.VisionImageCount = len(visionImages)
 	} else {

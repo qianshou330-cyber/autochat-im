@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -1919,13 +1920,13 @@ func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
 		}
 	}
 
-	// 3) Strict media handling policy: images -> draft_vision in draft/dry-run, yellow_only in full-auto; non-image -> ALWAYS yellow_only
+	// 3) Media handling policy: up to 4 images per burst; images -> vision_explain when AIReplyAutoVisionReply=true (or draft/dry-run), yellow_only when disabled; non-image -> ALWAYS yellow_only
 	imgBurst := []ChatMessageContext{
-		{Role: "customer", ContentType: 6, Text: "[图片消息]", ImageURLs: []string{"https://img.example.com/1.jpg", "https://img.example.com/2.jpg", "https://img.example.com/3.jpg"}},
+		{Role: "customer", ContentType: 6, Text: "[图片消息]", ImageURLs: []string{"https://img.example.com/1.jpg", "https://img.example.com/2.jpg", "https://img.example.com/3.jpg", "https://img.example.com/4.jpg", "https://img.example.com/5.jpg"}},
 	}
 	hasImg, hasNonImg, urls := classifyMediaBurst(imgBurst)
-	if !hasImg || hasNonImg || len(urls) != 2 || urls[0] != "https://img.example.com/2.jpg" || urls[1] != "https://img.example.com/3.jpg" {
-		t.Fatalf("expected latest 2 image URLs, got hasImg=%v hasNonImg=%v urls=%v", hasImg, hasNonImg, urls)
+	if !hasImg || hasNonImg || len(urls) != 4 || urls[0] != "https://img.example.com/2.jpg" || urls[3] != "https://img.example.com/5.jpg" {
+		t.Fatalf("expected latest 4 image URLs, got hasImg=%v hasNonImg=%v urls=%v", hasImg, hasNonImg, urls)
 	}
 
 	draftCfg := DefaultConfig()
@@ -1934,12 +1935,18 @@ func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
 	autoCfg := DefaultConfig()
 	autoCfg.AIReplyMode = "auto"
 	autoCfg.AIReplyAlertOnMedia = true
+	autoCfg.AIReplyAutoVisionReply = true
+	autoNoVisionCfg := autoCfg
+	autoNoVisionCfg.AIReplyAutoVisionReply = false
 
-	if pol := decideMediaHandlingPolicy(draftCfg, false, []string{"图片"}, true, false); pol != "draft_vision" {
-		t.Fatalf("draft mode image should use draft_vision, got %q", pol)
+	if pol := decideMediaHandlingPolicy(draftCfg, false, []string{"图片"}, true, false); pol != "vision_explain" {
+		t.Fatalf("draft mode image should use vision_explain, got %q", pol)
 	}
-	if pol := decideMediaHandlingPolicy(autoCfg, false, []string{"图片"}, true, false); pol != "yellow_only" {
-		t.Fatalf("full-auto mode image MUST stay yellow_only (never auto-send!), got %q", pol)
+	if pol := decideMediaHandlingPolicy(autoCfg, false, []string{"图片"}, true, false); pol != "vision_explain" {
+		t.Fatalf("full-auto mode image with AIReplyAutoVisionReply=true should use vision_explain, got %q", pol)
+	}
+	if pol := decideMediaHandlingPolicy(autoNoVisionCfg, false, []string{"图片"}, true, false); pol != "yellow_only" {
+		t.Fatalf("full-auto mode image with AIReplyAutoVisionReply=false MUST stay yellow_only, got %q", pol)
 	}
 	if pol := decideMediaHandlingPolicy(draftCfg, false, []string{"语音"}, false, true); pol != "yellow_only" {
 		t.Fatalf("voice message in draft mode MUST stay yellow_only, got %q", pol)
@@ -1947,8 +1954,8 @@ func TestV159QuickQASyncRetrievalAndMultimodalVisionDraftGuard(t *testing.T) {
 	if pol := decideMediaHandlingPolicy(draftCfg, false, []string{"图片", "语音"}, true, true); pol != "yellow_only" {
 		t.Fatalf("mixed image+voice burst MUST stay yellow_only, got %q", pol)
 	}
-	if pol := decideMediaHandlingPolicy(autoCfg, true, []string{"图片"}, true, false); pol != "draft_vision" {
-		t.Fatalf("dry-run preview on image should allow draft_vision (never sends), got %q", pol)
+	if pol := decideMediaHandlingPolicy(autoNoVisionCfg, true, []string{"图片"}, true, false); pol != "vision_explain" {
+		t.Fatalf("dry-run preview on image should allow vision_explain (never sends), got %q", pol)
 	}
 
 	// 4) captureChatImagesAsBase64 handles inline data URI + Go HTTP fallback and rejects non-image HTML
@@ -2326,15 +2333,15 @@ document.getElementById('app').__vue__ = {
 		t.Fatalf("ct=15 expected res_server URL %s, got %+v", cdnSrv.URL+"/wx/upload/ct15_img.png", scraped.Messages[2].ImageURLs)
 	}
 
-	// Capture images via 4-tier zero-CORS pipeline inside live Chrome
+	// Capture all 3 images via 4-tier zero-CORS pipeline inside live Chrome (v1.7.0 cap=4)
 	burst, _, mediaTypes := extractLatestCustomerBurst(scraped.Messages)
 	hasImg, hasNonImg, urls := classifyMediaBurst(burst)
-	if !hasImg || hasNonImg || len(urls) != 2 || len(mediaTypes) < 2 {
+	if !hasImg || hasNonImg || len(urls) != 3 || len(mediaTypes) < 2 {
 		t.Fatalf("unexpected burst classification: hasImg=%v hasNonImg=%v urls=%v mediaTypes=%v", hasImg, hasNonImg, urls, mediaTypes)
 	}
-	atts := captureChatImagesWithMids(browserCtx, urls, extractBurstImageMids(burst), imSrv.URL, 2)
-	if len(atts) != 2 {
-		t.Fatalf("expected 2 real captured images from cross-origin res_server CDN, got %d: %+v", len(atts), atts)
+	atts := captureChatImagesWithMids(browserCtx, urls, extractBurstImageMids(burst), imSrv.URL, 4)
+	if len(atts) != 3 {
+		t.Fatalf("expected 3 real captured images from cross-origin res_server CDN, got %d: %+v", len(atts), atts)
 	}
 	for i, a := range atts {
 		if a.DataBase64 == "" || a.Width != 180 || a.Height != 120 {
@@ -2585,6 +2592,261 @@ document.querySelector('#app').__vue__ = {
 			ok, stSaved, persistedStore.DailySentCount(followUpNow()))
 	}
 }
+
+func makeTestPNGBytes(w, h int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8((x * 3) % 255), G: uint8((y * 5) % 255), B: 180, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func TestV170AutoVisionExplainFullAutoAndMultiImage(t *testing.T) {
+	// 1. ParseAIReplyOutput: image_category + vision_summary & hard financial_verify escalation
+	okParsed := ParseAIReplyOutput(`{"should_reply":true,"needs_human":false,"image_category":"explain","vision_summary":"修改登录密码三步教程：我的->安全中心->输入密码确认","matched_profile":"未匹配","intent_summary":"咨询如何改密码","segments":["按图上 3 步来就行：点首页右下角我的，进安全中心点修改登录密码","依次填当前密码、新密码和确认密码点确认就好"],"reason":"读取教程图步骤"}`, true)
+	if !okParsed.ShouldReply || okParsed.NeedsHuman || okParsed.ImageCategory != "explain" || !strings.Contains(okParsed.VisionSummary, "修改登录密码") {
+		t.Fatalf("unexpected explain parse result: %+v", okParsed)
+	}
+	finParsed := ParseAIReplyOutput(`{"should_reply":true,"needs_human":false,"image_category":"financial_verify","vision_summary":"银行转账回执 5000 元","segments":["已收到"],"reason":"需核账"}`, true)
+	if finParsed.ShouldReply || !finParsed.NeedsHuman || len(finParsed.Segments) != 0 || finParsed.ImageCategory != "financial_verify" || !strings.Contains(finParsed.VisionSummary, "5000") {
+		t.Fatalf("financial_verify MUST force needs_human=true & empty segments, got %+v", finParsed)
+	}
+
+	// 2. Relaxed bloat sentinel for image explanations (105 chars allowed when hasImages=true, >160 blocked)
+	imgReply105 := AIReplyResult{ShouldReply: true, Segments: []string{
+		"这张图教的是修改登录密码的步骤：先点首页右下角的我的，进到更多功能里点安全中心",
+		"然后打开修改登录密码，依次把当前密码、新密码和确认密码填好，最后点蓝色的确认按钮就能改好了",
+	}}
+	if iss, hit := detectAIToneOrBloatWithOptions(imgReply105, []ChatMessageContext{{Role: "customer", Text: "[图片消息]"}}, true); hit {
+		t.Fatalf("expected 105-char multi-step image explanation to pass sentinel, got issue=%q", iss)
+	}
+	imgReplyTooLong := AIReplyResult{ShouldReply: true, Segments: []string{strings.Repeat("步骤说明详情内容", 25)}}
+	if _, hit := detectAIToneOrBloatWithOptions(imgReplyTooLong, []ChatMessageContext{{Role: "customer", Text: "[图片消息]"}}, true); !hit {
+		t.Fatal("expected >160-char image explanation to be caught by sentinel")
+	}
+
+	// 3. Password modification synonym cluster retrieval Top-1
+	qas := []QuickQAItem{
+		{ID: "qa_pw", Question: "怎么修改登录密码 / 登录密码在哪改", Answer: "首页右下角点我的 -> 更多功能点安全中心 -> 修改登录密码，输入当前密码、新密码、确认密码点确认即可。"},
+	}
+	mem := MergeMemoryWithQuickQAs("## 其他\n普通说明内容", qas)
+	hits := RetrieveRelevantMemoryChunks(mem, "客户", []ChatMessageContext{{Role: "customer", Text: "你好，请问密码怎么改啊"}}, 3)
+	if len(hits) == 0 || hits[0].Chunk.Kind != "quick_qa" || !strings.Contains(hits[0].Chunk.Content, "安全中心") {
+		t.Fatalf("expected password Q&A top-1 hit via synonym cluster, got %+v", hits)
+	}
+
+	// 4. Gemini 400 geo-block triggers friendly Chinese message AND seamless failover to fallback vision channel!
+	geoErr := &llmHTTPError{StatusCode: 400, Body: `{"error":{"code":400,"message":"User location is not supported for the API use."}}`, Model: "gemini-flash-lite-latest"}
+	if !geoErr.isFallbackable() || !strings.Contains(geoErr.Error(), "glm-4v-flash") {
+		t.Fatalf("expected geo-block error to be fallbackable with Chinese hint, got fallbackable=%v msg=%s", geoErr.isFallbackable(), geoErr.Error())
+	}
+	geoBlockedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":400,"message":"User location is not supported for the API use."}}`))
+	}))
+	defer geoBlockedSrv.Close()
+
+	var fbReceivedImages int
+	fbVisionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content any `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if arr, ok := m.Content.([]any); ok {
+				for _, p := range arr {
+					if mp, ok := p.(map[string]any); ok && mp["type"] == "image_url" {
+						fbReceivedImages++
+					}
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"should_reply\":true,\"needs_human\":false,\"image_category\":\"explain\",\"vision_summary\":\"修改密码教程图\",\"segments\":[\"按图上步骤点右下角我的进安全中心改密码就行\"],\"reason\":\"备用识图成功\"}"}}]}`))
+	}))
+	defer fbVisionSrv.Close()
+
+	failoverCfg := DefaultConfig()
+	failoverCfg.AIReplyPrimaryProto = "gemini"
+	failoverCfg.AIReplyPrimaryURL = geoBlockedSrv.URL
+	failoverCfg.AIReplyPrimaryModel = "gemini-flash-lite-latest"
+	failoverCfg.AIReplyPrimaryKey = "gem-key"
+	failoverCfg.AIReplyFallbackEnabled = true
+	failoverCfg.AIReplyFallbackProto = "openai"
+	failoverCfg.AIReplyFallbackURL = fbVisionSrv.URL
+	failoverCfg.AIReplyFallbackModel = "glm-4v-flash"
+	failoverCfg.AIReplyFallbackKey = "fb-key"
+	failoverCfg.Normalize()
+
+	fbRes, err := GenerateAIReply(context.Background(), failoverCfg, AIReplyRequest{
+		ContactName: "测试客户",
+		Messages:    []ChatMessageContext{{Role: "customer", ContentType: 6, Text: "[图片消息]"}},
+		Images:      []AIImageAttachment{{MimeType: "image/png", DataBase64: base64.StdEncoding.EncodeToString(makeTestPNGBytes(120, 90))}},
+	})
+	if err != nil || !fbRes.VisionUsed || fbRes.UsedChannel != "fallback" || fbReceivedImages != 1 || fbRes.ImageCategory != "explain" {
+		t.Fatalf("expected geo-blocked Gemini to seamlessly fail over to fallback vision channel, got err=%v res=%+v imgs=%d", err, fbRes, fbReceivedImages)
+	}
+
+	// 5. Real Headless Chrome Full-Auto Multimodal E2E:
+	//    - Safe 3-image burst (explain) -> captures ALL 3 images and AUTO-SENDS reply into IM DOM!
+	//    - Financial receipt burst (financial_verify) -> captures image, populates VisionSummary, and BLOCKS auto-send (needs_human)!
+	pngRaw := makeTestPNGBytes(160, 120)
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngRaw)
+	}))
+	defer cdnSrv.Close()
+
+	var llmImgCounts []int
+	var llmMode string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content any `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		cnt := 0
+		for _, m := range body.Messages {
+			if arr, ok := m.Content.([]any); ok {
+				for _, p := range arr {
+					if mp, ok := p.(map[string]any); ok && mp["type"] == "image_url" {
+						cnt++
+					}
+				}
+			}
+		}
+		llmImgCounts = append(llmImgCounts, cnt)
+		w.Header().Set("Content-Type", "application/json")
+		if llmMode == "financial" {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"should_reply\":false,\"needs_human\":true,\"image_category\":\"financial_verify\",\"vision_summary\":\"银行转账 5000 元电子回执\",\"segments\":[],\"reason\":\"转账回执需人工核对入账\"}"}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"should_reply\":true,\"needs_human\":false,\"image_category\":\"explain\",\"vision_summary\":\"3张修改密码步骤截图：我的->安全中心->输入密码点确认\",\"segments\":[\"按这3张图一步步点就行：先点首页右下角我的，进安全中心点修改登录密码\",\"填当前密码、新密码和确认密码点确认就好\"],\"reason\":\"3图教程清晰直接解答\"}"}}]}`))
+	}))
+	defer llmSrv.Close()
+
+	imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body>
+<div id="app"></div>
+<div id="tioim-chat-list">
+  <div class="chat-col" data-chat-id="c_vis_ok" data-chatmode="1"><span class="chat-name">VIP-图解测试</span></div>
+  <div class="chat-col" data-chat-id="c_vis_fin" data-chatmode="1"><span class="chat-name">VIP-回执测试</span></div>
+</div>
+<div id="msgcontainer"></div>
+<div id="chat-editor" contenteditable="true" style="width:200px;height:40px;border:1px solid #ccc;"></div>
+<div class="chat-send-bot"><button class="primarybtn" onclick="window.__sentMsgs.push(document.getElementById('chat-editor').innerText.trim()); document.getElementById('chat-editor').innerText='';">发送</button></div>
+<script>
+window.__sentMsgs = [];
+sessionStorage.setItem('tiocomconfig', JSON.stringify({ res_server: %q }));
+const chats = {
+  c_vis_ok: [
+    { mid: 'img1', uid: 'u1', type: 2, ct: 6, bodyData: { url: '/step1.png' } },
+    { mid: 'img2', uid: 'u1', type: 2, ct: 6, bodyData: { url: '/step2.png' } },
+    { mid: 'img3', uid: 'u1', type: 2, ct: 6, bodyData: { url: '/step3.png' } }
+  ],
+  c_vis_fin: [
+    { mid: 'fin1', uid: 'u2', type: 2, ct: 6, bodyData: { url: '/receipt.png' } }
+  ]
+};
+const wsState = {
+  chatOn: '',
+  chatList: [
+    { id: 'c_vis_ok', name: 'VIP-图解测试', chatmode: 1, notreadcount: 3, lastmsgid: 'img3', lastmsguid: 'u1', msgresume: '[图片]' },
+    { id: 'c_vis_fin', name: 'VIP-回执测试', chatmode: 1, notreadcount: 1, lastmsgid: 'fin1', lastmsguid: 'u2', msgresume: '[图片]' }
+  ],
+  MessageList: [],
+  imgList: []
+};
+document.querySelector('#app').__vue__ = {
+  $store: { state: { User: { currUid: 'self_uid' }, Ws: wsState } },
+  $children: [{
+    chatList: wsState.chatList,
+    chatColClick(item) {
+      wsState.chatOn = item.id;
+      wsState.MessageList = chats[item.id] || [];
+    }
+  }]
+};
+</script></body></html>`, cdnSrv.URL)
+	}))
+	defer imSrv.Close()
+
+	e2eDir := t.TempDir()
+	e2eBot := NewBot(e2eDir, false)
+	defer e2eBot.CloseBrowser()
+
+	e2eCfg := DefaultConfig()
+	e2eCfg.URL = imSrv.URL
+	e2eCfg.AIReplyMode = "auto"
+	e2eCfg.AIReplyAutoVisionReply = true
+	e2eCfg.AIReplyAlertOnMedia = true
+	e2eCfg.AIReplyExitChatAfterReply = false
+	e2eCfg.AIReplyKeywords = "VIP"
+	e2eCfg.AIReplyPrimaryProto = "openai"
+	e2eCfg.AIReplyPrimaryURL = llmSrv.URL
+	e2eCfg.AIReplyPrimaryModel = "gpt-4o-mini"
+	e2eCfg.AIReplyPrimaryKey = "sk-vis-e2e"
+	e2eCfg.Normalize()
+
+	browserCtx, _, err := e2eBot.ensureBrowser(e2eCfg, false)
+	if err != nil {
+		t.Skipf("skipping live Chrome auto-vision E2E (Chrome unavailable): %v", err)
+	}
+	navCtx, cancel := context.WithTimeout(browserCtx, 10*time.Second)
+	defer cancel()
+	if _, err := chromedp.Run(navCtx, chromedp.Navigate(imSrv.URL)); err != nil {
+		t.Fatalf("navigate failed: %v", err)
+	}
+	if _, err := chromedp.Run(navCtx, chromedp.WaitReady("#tioim-chat-list")); err != nil {
+		t.Fatalf("wait chat list failed: %v", err)
+	}
+
+	// Sub-case A: 3 step images -> full-auto vision explains and AUTO-SENDS!
+	llmMode = "explain"
+	e2eBot.AutoReply.opMu.Lock()
+	resOK := e2eBot.AutoReply.processMatchedChatLocked(context.Background(), browserCtx, e2eCfg, UnreadChatItem{
+		ID: "c_vis_ok", Name: "VIP-图解测试", ChatMode: 1, NotReadCount: 3, LastMsgID: "img3", LastMsgUID: "u1",
+	}, "VIP", false, "")
+	e2eBot.AutoReply.opMu.Unlock()
+	if resOK.Status != "sent" || !resOK.VisionAnalyzed || resOK.VisionImageCount != 3 || resOK.ImageCategory != "explain" || resOK.VisionSummary == "" {
+		t.Fatalf("expected full-auto 3-image explain to auto-send, got %+v", resOK)
+	}
+	if len(llmImgCounts) < 1 || llmImgCounts[0] != 3 {
+		t.Fatalf("expected LLM to receive all 3 images in burst, got counts=%v", llmImgCounts)
+	}
+	chkCtx, chkCancel := context.WithTimeout(browserCtx, 5*time.Second)
+	sentMsgs, _ := chromedp.Run(chkCtx, chromedp.Evaluate[[]string](`window.__sentMsgs`))
+	chkCancel()
+	if len(sentMsgs) != 2 || !strings.Contains(sentMsgs[0], "安全中心") {
+		t.Fatalf("expected 2 auto-sent explanation bubbles in IM DOM, got %+v", sentMsgs)
+	}
+
+	// Sub-case B: financial_verify receipt -> full-auto MUST block auto-send and mark needs_human with VisionSummary!
+	llmMode = "financial"
+	e2eBot.AutoReply.opMu.Lock()
+	resFin := e2eBot.AutoReply.processMatchedChatLocked(context.Background(), browserCtx, e2eCfg, UnreadChatItem{
+		ID: "c_vis_fin", Name: "VIP-回执测试", ChatMode: 1, NotReadCount: 1, LastMsgID: "fin1", LastMsgUID: "u2",
+	}, "VIP", false, "")
+	e2eBot.AutoReply.opMu.Unlock()
+	if resFin.Status != "needs_human" || resFin.ImageCategory != "financial_verify" || !strings.Contains(resFin.VisionSummary, "5000") || len(resFin.Segments) != 0 {
+		t.Fatalf("expected financial_verify receipt to escalate to needs_human with summary, got %+v", resFin)
+	}
+	chkCtx2, chkCancel2 := context.WithTimeout(browserCtx, 5*time.Second)
+	sentMsgsAfter, _ := chromedp.Run(chkCtx2, chromedp.Evaluate[[]string](`window.__sentMsgs`))
+	chkCancel2()
+	if len(sentMsgsAfter) != 2 {
+		t.Fatalf("expected zero additional messages sent on financial_verify receipt, got %+v", sentMsgsAfter)
+	}
+}
+
 
 
 

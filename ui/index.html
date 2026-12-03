@@ -2147,7 +2147,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.6.0</span>
+      <span id="headerVersion" class="version-tag">v1.7.0</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2175,7 +2175,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.6.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.7.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -2864,9 +2864,13 @@
                   <input type="checkbox" id="ai_reply_private_only" checked />
                   <span>仅监控单聊私信（自动忽略群聊，绝不串群）</span>
                 </label>
+                <label class="check-item" style="color:#0e7490;font-weight:700;">
+                  <input type="checkbox" id="ai_reply_auto_vision_reply" checked />
+                  <span>🖼️ 自动识图并大白话解释图片内容（草稿自动预生成，全自动模式自动回复安全图解，单轮支持连发 4 张）</span>
+                </label>
                 <label class="check-item">
                   <input type="checkbox" id="ai_reply_alert_on_media" checked />
-                  <span>非文本防误发守卫（草稿模式支持多模态识图预生成草稿；全自动模式遇图片仍严格标黄）</span>
+                  <span>非文本与查账防误发守卫（语音/视频/文件/红包及转账查账凭证始终标黄转人工）</span>
                 </label>
                 <label class="check-item">
                   <input type="checkbox" id="ai_reply_auto_open_in_draft" checked />
@@ -3120,15 +3124,15 @@
                 <div id="aiMemTestResult" class="ai-mem-test-results hidden"></div>
               </div>
 
-              <!-- Local Screenshot Multimodal Vision Self-Check (v1.5.10) -->
+              <!-- Local Screenshot Multimodal Vision Self-Check (v1.7.0 · 1~4 images) -->
               <div class="ai-mem-test-box" style="margin-top:4px;border-color:rgba(8,145,178,0.28);background:rgba(8,145,178,0.04);">
                 <div class="ai-mem-test-head">
-                  <span>🖼️ 上传截图一键测多模态识图（不发消息 · 实测真模型）</span>
+                  <span>🖼️ 上传 1~4 张截图一键测自动识图解释（不发消息 · 实测真模型）</span>
                   <span id="aiVisionTestMeta" style="font-weight:600;color:#0e7490;"></span>
                 </div>
                 <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
-                  <input type="file" id="aiVisionTestFile" accept="image/*" style="flex:1;min-width:140px;font-size:11.5px;padding:3px;" />
-                  <input type="text" id="aiVisionTestQuery" style="flex:1;min-width:130px;font-size:12px;" placeholder="附言提问(选填，留空测纯图)" />
+                  <input type="file" id="aiVisionTestFile" accept="image/*" multiple style="flex:1;min-width:140px;font-size:11.5px;padding:3px;" />
+                  <input type="text" id="aiVisionTestQuery" style="flex:1;min-width:130px;font-size:12px;" placeholder="附言提问(选填，留空测纯图自动解释)" />
                   <button type="button" id="btnAIVisionTest" class="btn btn-primary btn-xs" onclick="runAIVisionSelfTest()">测试识图</button>
                 </div>
                 <div id="aiVisionTestResult" class="ai-mem-test-results hidden" style="margin-top:5px;"></div>
@@ -3548,7 +3552,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.6.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.7.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3628,7 +3632,7 @@ function doPost(e) {
     let serverRestartPollTimer = null;
     let currentTargetMode = 'group_id';
     let currentSidebarTab = 'script';
-    let currentVersion = '1.6.0';
+    let currentVersion = '1.7.0';
     let latestUpdateInfo = null;
     let lastAutoPromptedVersion = '';
     let isUpdating = false;
@@ -5624,6 +5628,7 @@ function doPost(e) {
         ai_reply_sensitive_keywords: strVal('ai_reply_sensitive_keywords'),
         ai_reply_private_only: chkVal('ai_reply_private_only', true),
         ai_reply_alert_on_media: chkVal('ai_reply_alert_on_media', true),
+        ai_reply_auto_vision_reply: chkVal('ai_reply_auto_vision_reply', true),
         ai_reply_auto_open_in_draft: chkVal('ai_reply_auto_open_in_draft', true),
         ai_reply_exit_chat_after_reply: chkVal('ai_reply_exit_chat_after_reply', true),
         ai_reply_split_segments: chkVal('ai_reply_split_segments', true),
@@ -5739,6 +5744,7 @@ function doPost(e) {
         setEl('ai_reply_sensitive_keywords', cfg.ai_reply_sensitive_keywords || '退本, 退款, 报警, 骗子, 反诈, 投诉, 银行卡, 冻结, 公安, 派出所, 律师');
         setChk('ai_reply_private_only', cfg.ai_reply_private_only !== false);
         setChk('ai_reply_alert_on_media', cfg.ai_reply_alert_on_media !== false);
+        setChk('ai_reply_auto_vision_reply', cfg.ai_reply_auto_vision_reply !== false);
         setChk('ai_reply_auto_open_in_draft', cfg.ai_reply_auto_open_in_draft !== false);
         setChk('ai_reply_exit_chat_after_reply', cfg.ai_reply_exit_chat_after_reply !== false);
         setChk('ai_reply_split_segments', cfg.ai_reply_split_segments !== false);
@@ -7138,7 +7144,16 @@ function doPost(e) {
         if (item.unread_count > 0) addTag('未读 ' + item.unread_count, 'amber');
         if (item.matched_profile) addTag('档案：' + item.matched_profile, 'violet');
         if (item.vision_analyzed) {
+          const catMap = {
+            explain: { txt: '📖 图解说明', cls: 'cyan' },
+            error_qa: { txt: '🛠️ 报错解答', cls: 'cyan' },
+            casual: { txt: '💬 生活互动', cls: 'emerald' },
+            financial_verify: { txt: '🧾 查账核实', cls: 'amber' }
+          };
           addTag('🖼️ 识图×' + (item.vision_image_count || 1), 'cyan');
+          if (item.image_category && catMap[item.image_category]) {
+            addTag(catMap[item.image_category].txt, catMap[item.image_category].cls);
+          }
         }
         if (Array.isArray(item.matched_sections) && item.matched_sections.length > 0) {
           addTag('🎯 命中情景：' + item.matched_sections.slice(0, 2).join(' · ') + (item.matched_sections.length > 2 ? (' +' + (item.matched_sections.length - 2)) : ''), 'cyan');
@@ -7151,9 +7166,13 @@ function doPost(e) {
         if (item.media_alert && item.vision_analyzed) {
           const al = document.createElement('div');
           al.className = 'ai-draft-reason';
-          al.style.color = '#0369a1';
+          const isFin = item.image_category === 'financial_verify' || item.status === 'needs_human';
+          al.style.color = isFin ? '#b45309' : '#0369a1';
           al.style.fontWeight = '700';
-          al.textContent = '🖼️ 草稿模式已完成多模态识图（共 ' + (item.vision_image_count || 1) + ' 张）并预生成草稿：请结合左屏原图核对后再点击确认发送（全自动模式仍严格标黄防误发）。';
+          const sumPart = item.vision_summary ? ('🔍 AI 识图摘要：' + item.vision_summary) : ('已完成多模态识图（共 ' + (item.vision_image_count || 1) + ' 张）');
+          al.textContent = isFin
+            ? ('🧾 ' + sumPart + '（属于转账回执/查账核验或模糊图片，已安全标黄待人工核实）')
+            : ('🖼️ ' + sumPart);
           card.appendChild(al);
         } else if (item.media_alert) {
           const al = document.createElement('div');
@@ -7913,31 +7932,37 @@ function doPost(e) {
       const metaEl = document.getElementById('aiVisionTestMeta');
       const resEl = document.getElementById('aiVisionTestResult');
       const btn = document.getElementById('btnAIVisionTest');
-      const file = fileEl && fileEl.files && fileEl.files[0];
-      if (!file) {
-        showToast('请先点左侧选择一张测试截图（PNG / JPG）');
+      const files = fileEl && fileEl.files ? Array.from(fileEl.files).slice(0, 4) : [];
+      if (files.length === 0) {
+        showToast('请先点左侧选择 1~4 张测试截图（PNG / JPG）');
         return;
       }
-      if (file.size > 10 * 1024 * 1024) {
-        showToast('截图文件不能超过 10MB');
-        return;
+      for (const f of files) {
+        if (f.size > 10 * 1024 * 1024) {
+          showToast('单张截图文件不能超过 10MB：' + f.name);
+          return;
+        }
       }
       const orig = btn ? btn.textContent : '测试识图';
       if (btn) { btn.disabled = true; btn.textContent = '识图中...'; }
-      if (metaEl) metaEl.textContent = '正在上传并调用多模态模型...';
+      if (metaEl) metaEl.textContent = '正在上传 ' + files.length + ' 张截图并调用多模态模型...';
       try {
-        const dataUrl = await new Promise((resolve, reject) => {
+        const readAsDataURL = (f) => new Promise((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
           reader.onerror = () => reject(new Error('读取本地截图失败'));
-          reader.readAsDataURL(file);
+          reader.readAsDataURL(f);
         });
+        const imagesPayload = [];
+        for (const f of files) {
+          const dataUrl = await readAsDataURL(f);
+          imagesPayload.push({ image_base64: dataUrl, mime_type: f.type || 'image/jpeg' });
+        }
         const resp = await fetch('/api/ai/vision/test', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            image_base64: dataUrl,
-            mime_type: file.type || 'image/jpeg',
+            images: imagesPayload,
             query: queryEl ? queryEl.value.trim() : '',
             contact_name: (document.getElementById('aiMemTestContact') ? document.getElementById('aiMemTestContact').value.trim() : '') || '测试客户'
           })
@@ -7949,7 +7974,7 @@ function doPost(e) {
           return;
         }
         const statusText = data.vision_used
-          ? ('✅ 识图成功 · ' + (data.used_model || '') + ' · ' + (data.latency_ms || 0) + 'ms')
+          ? ('✅ 识图成功×' + (data.image_count || files.length) + ' · ' + (data.used_model || '') + ' · ' + (data.latency_ms || 0) + 'ms')
           : ('⚠️ 模型降级纯文本（不支持识图）· ' + (data.used_model || ''));
         if (metaEl) metaEl.textContent = statusText;
         if (resEl) {
@@ -7962,9 +7987,17 @@ function doPost(e) {
           const tag1 = document.createElement('span');
           tag1.className = 'ai-tag ' + (data.vision_used ? 'cyan' : 'amber');
           tag1.textContent = data.vision_used ? ('🖼️ 真实识图 · ' + (data.image_info || '')) : '⚠️ 当前通道未启用识图';
+          const catLabels = {
+            explain: '📖 图解说明（可自动发）',
+            error_qa: '🛠️ 报错解答（可自动发）',
+            casual: '💬 生活互动（可自动发）',
+            financial_verify: '🧾 查账核实（标黄转人工）'
+          };
           const tag2 = document.createElement('span');
-          tag2.className = 'ai-tag ' + (data.needs_human ? 'amber' : 'violet');
-          tag2.textContent = data.needs_human ? '转人工标黄' : ('预生成 ' + (Array.isArray(data.segments) ? data.segments.length : 0) + ' 段草稿');
+          tag2.className = 'ai-tag ' + (data.needs_human || data.image_category === 'financial_verify' ? 'amber' : 'violet');
+          tag2.textContent = (data.image_category && catLabels[data.image_category])
+            ? catLabels[data.image_category]
+            : (data.needs_human ? '转人工标黄' : ('生成 ' + (Array.isArray(data.segments) ? data.segments.length : 0) + ' 段图解回复'));
           head.appendChild(tag1);
           head.appendChild(tag2);
           card.appendChild(head);
@@ -7972,10 +8005,11 @@ function doPost(e) {
           const body = document.createElement('div');
           body.className = 'ai-mem-hit-body';
           const lines = [];
-          if (data.intent_summary) lines.push('【识图意图】' + data.intent_summary);
+          if (data.vision_summary) lines.push('【🔍 AI 识图摘要】' + data.vision_summary);
+          if (data.intent_summary) lines.push('【客户意图】' + data.intent_summary);
           if (data.fallback_note) lines.push('【通道切换】' + data.fallback_note);
           if (Array.isArray(data.segments) && data.segments.length > 0) {
-            lines.push('【预生成草稿】\n' + data.segments.map((s, i) => (i + 1) + '. ' + s).join('\n'));
+            lines.push('【自动解释回复】\n' + data.segments.map((s, i) => (i + 1) + '. ' + s).join('\n'));
           } else {
             lines.push('【策略结果】留空标黄待人工核实（' + (data.reason || '需人工处理') + '）');
           }
@@ -8454,7 +8488,7 @@ function doPost(e) {
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        currentVersion = data.version || '1.6.0';
+        currentVersion = data.version || '1.7.0';
         document.title = '算力IM 自动登录发言助手 v' + currentVersion + ' · 作者：' + (data.author || '新一');
         document.getElementById('headerVersion').textContent = 'v' + currentVersion;
         document.getElementById('modalCurVer').textContent = 'v' + currentVersion;

@@ -111,7 +111,8 @@ type Config struct {
 	AIReplyIgnoreKeywords    string        `json:"ai_reply_ignore_keywords"`    // optional blacklist keywords to skip
 	AIReplySensitiveKeywords string        `json:"ai_reply_sensitive_keywords"` // force human review in auto mode when customer mentions any of these
 	AIReplyPrivateOnly       bool          `json:"ai_reply_private_only"`       // monitor private chats (chatmode==1) only
-	AIReplyAlertOnMedia      bool          `json:"ai_reply_alert_on_media"`     // flag image/mixed/voice/video/file/redpacket for human review
+	AIReplyAlertOnMedia      bool          `json:"ai_reply_alert_on_media"`     // flag non-image media (voice/video/file/redpacket) & financial receipts for human review
+	AIReplyAutoVisionReply   bool          `json:"ai_reply_auto_vision_reply"`  // auto-recognize & explain customer images in both draft and full-auto modes (default true)
 	AIReplyAutoOpenInDraft    bool          `json:"ai_reply_auto_open_in_draft"`  // true: auto-open & pre-generate draft; false: preserve red dot until manual click
 	AIReplyExitChatAfterReply bool          `json:"ai_reply_exit_chat_after_reply"` // auto-refresh to exit chat window after replying/drafting so Tio-IM restores red-dot alerts (default true)
 	AIReplySplitSegments      bool          `json:"ai_reply_split_segments"`      // send segmented short lines with natural 1.5~3.5s pause
@@ -226,6 +227,7 @@ func DefaultConfig() Config {
 		AIReplySensitiveKeywords: DefaultAIReplySensitiveKeywords,
 		AIReplyPrivateOnly:       true,
 		AIReplyAlertOnMedia:      true,
+		AIReplyAutoVisionReply:   true,
 		AIReplyAutoOpenInDraft:    true,
 		AIReplyExitChatAfterReply: true,
 		AIReplySplitSegments:      true,

@@ -181,6 +181,8 @@ type AIReplyResult struct {
 	ParseError       bool     `json:"parse_error,omitempty"`
 	VisionUsed       bool     `json:"vision_used,omitempty"`
 	VisionDowngraded bool     `json:"vision_downgraded,omitempty"`
+	ImageCategory    string   `json:"image_category,omitempty"` // "explain" | "error_qa" | "casual" | "financial_verify"
+	VisionSummary    string   `json:"vision_summary,omitempty"` // concise factual summary of what the vision model saw in the image(s)
 }
 
 type llmHTTPError struct {
@@ -189,7 +191,14 @@ type llmHTTPError struct {
 	Model      string
 }
 
+func (e *llmHTTPError) isGeoBlocked() bool {
+	return e.StatusCode == 400 && strings.Contains(strings.ToLower(e.Body), "user location is not supported")
+}
+
 func (e *llmHTTPError) Error() string {
+	if e.isGeoBlocked() {
+		return fmt.Sprintf("模型 %s 返回 HTTP 400（Google Gemini 拒绝了当前服务器/网络所在地区 IP）：请在支持地区节点使用、填写反代中转地址，或开启智谱免费备用通道（同 Key 自动切 glm-4v-flash 识图，国内/香港直连免翻墙）", e.Model)
+	}
 	return fmt.Sprintf("模型 %s 返回 HTTP %d: %s", e.Model, e.StatusCode, truncateRunes(e.Body, 220))
 }
 
@@ -198,7 +207,7 @@ func (e *llmHTTPError) isCascadeable() bool {
 }
 
 func (e *llmHTTPError) isFallbackable() bool {
-	return e.StatusCode == 402 || e.StatusCode == 403 || e.StatusCode == 404 || e.StatusCode == 429 || e.StatusCode >= 500
+	return e.isGeoBlocked() || e.StatusCode == 402 || e.StatusCode == 403 || e.StatusCode == 404 || e.StatusCode == 429 || e.StatusCode >= 500
 }
 
 // geminiCascadeModels builds the same-key resilience chain for Google Gemini free/preview endpoints.
@@ -922,11 +931,15 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	sys.WriteString("- ✅ 满分（复杂问题简洁直给动作+报销+时段）：[\"做市场起步就三步：先约信得过的朋友吃饭喝茶聊，提前报备聚餐费能报销；跑周边市场开车去，路费也能按规报销。\",\"线上每天固定四个时段滚动发圈，发新删旧保持朋友圈真实，朋友看得见成果自然会问。\",\"先想想最近方便约哪位朋友，定好了提前跟我说，我帮着一起聊。\"]\n")
 	sys.WriteString("7. 跨客户事实严格隔离 + 现实地址/承诺零编造 + 通用答疑 vs 人工核实精准分流：\n")
 	sys.WriteString("   - 档案中其他客户（不同姓名/对象条目）的城市、工作室名称、职业与家庭经历【仅属于那位对应客户】，严禁安到当前客户或我方本人头上（绝不能把其他伙伴的本地工作室说成“我方自己的工作室”或邀请对方“来某地工作室找我”）；涉及我方当前所在地严格以配置/档案明确写明的我方本人事实为准，未写明严禁编造！\n")
-	sys.WriteString("   - 【优先直答 · 常见操作报错与规则答疑】：如果客户遇到常见操作报错或规则疑问（包括附带截图中显示的常见提示，如跟单期间提现提示资金不足/可提现金额不足、结算时间点等），且【快捷标准 Q&A】或【命中档案原条】已给出明确原因与标准答复，必须按原条简短直给解答（should_reply=true, needs_human=false），绝不要误转人工！\n")
-	sys.WriteString("   - 【严格留空转人工】：如果客户索要本人照片/自拍、视频语音通话、私人微信/手机号、线下见面地址，或要求核查后台个人专属账单明细/单笔提现未到账异常排查、申请加仓/特批/报销审批、本人明确要求办理退本/退出结算、图片属于需后台核验的转账凭证或档案未覆盖细节，严禁编造或硬拐业务，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 reason 写明需人工核实的事项。\n")
+	sys.WriteString("   - 【优先直答 · 常见操作报错、页面截图与教程自动解释】：如果客户遇到常见操作报错、规则疑问，或发来 App 界面截图、功能菜单、红箭头/红框步骤教程图、公告文字图等，只要图片本身画面清晰或命中【快捷标准 Q&A】/【档案原条】，必须直接用接地气的大白话帮客户解释图片里的核心内容、重点和每一步怎么操作（should_reply=true, needs_human=false），绝不要无故推给人工！\n")
+	sys.WriteString("   - 【严格留空转人工】：仅当客户索要本人照片/自拍、视频语音通话、私人微信/手机号、线下见面地址，或要求核查后台个人专属账单明细/单笔提现未到账异常排查、申请加仓/特批/报销审批、本人明确要求办理退本/退出结算，或图片属于需后台查账核验的转账打款回执/个人账户余额异常明细/极度模糊看不清时，严禁编造或乱承诺“已到账/已核实”，必须输出 should_reply=false、needs_human=true 且 segments 为空数组 []，并在 vision_summary 和 reason 写明看到的内容与需人工核实的事项。\n")
 	sys.WriteString("8. 严禁出现“作为AI”“根据档案”“以下是回复建议”等机器人腔或括号舞台说明。\n")
 	sys.WriteString("9. 必须严格输出一个合法 JSON 对象（不要加多余解释），字段格式如下：\n")
-	sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简真人短气泡","第二条简洁直给重点"],"reason":"简短说明依据"}`)
+	if len(req.Images) > 0 {
+		sys.WriteString(`{"should_reply":true,"needs_human":false,"image_category":"explain","vision_summary":"一句话客观概括图片里的核心标题/步骤/报错内容","matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简大白话图解短气泡","第二条简洁直给步骤重点"],"reason":"简短说明依据"}`)
+	} else {
+		sys.WriteString(`{"should_reply":true,"needs_human":false,"matched_profile":"命中的档案对象名或未匹配","intent_summary":"一句话概括客户意图","segments":["第一条极简真人短气泡","第二条简洁直给重点"],"reason":"简短说明依据"}`)
+	}
 
 	var usr strings.Builder
 	if len(hardRedlineItems) > 0 || noUnpaidGroupActive || baseLockupActive {
@@ -978,11 +991,16 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 		usr.WriteString("\n========== 【精准命中原条结束（严禁违背硬性业务红线，严禁编造档案外地址/承诺，严禁尬演方言废话，严禁拖延画饼）】 ==========\n")
 	}
 	if len(req.Images) > 0 {
-		usr.WriteString(fmt.Sprintf("\n【🖼️ 本次附带客户发来的 %d 张聊天截图/图片（草稿模式多模态识图）】：\n", len(req.Images)))
-		usr.WriteString("请仔细识别图片中的页面标题、报错弹窗提示、操作时间、金额说明或照片画面，严格按以下 3 类精准分流：\n")
-		usr.WriteString("1) 【操作报错 / 规则页面疑问截图】（如弹窗提示资金不足、可提现金额不足、操作失败、按钮看不懂）：优先对照【快捷标准 Q&A】、【硬性业务红线】与【精准命中原条】，直接简短给出核心原因与解决办法（should_reply=true, needs_human=false）；\n")
-		usr.WriteString("2) 【日常/生活/美食/风景随手拍照片】：简短温暖地自然互动 1 句（10~35 字，绝不硬拐业务）；\n")
-		usr.WriteString("3) 【转账回执 / 个人账户余额明细 / 需查后台账单核验的凭证 / 模糊无法辨认或不确定原因的图】：严格输出 should_reply=false、needs_human=true 且 segments=[]，在 reason 写明需人工核对的事项，绝不瞎猜！\n")
+		usr.WriteString(fmt.Sprintf("\n【🖼️ 本次附带客户发来的 %d 张聊天截图/图片（按发送先后从第 1 张到第 %d 张排列 · 多模态自动识图并解释内容）】：\n", len(req.Images), len(req.Images)))
+		usr.WriteString("请先仔细完整阅读每一张图片中的标题、全部中文文字、红框/红箭头标注、步骤编号（如 01/02/03）、按钮名称与报错弹窗，将客观看到的核心内容简明写入 vision_summary，并严格按以下 4 类给 image_category 分类与作答：\n")
+		usr.WriteString("1) image_category=\"explain\"【App 页面截图 / 操作教程图 / 带红框红箭头指引 / 功能菜单 / 公告文字 / 行情或信息图】：\n")
+		usr.WriteString("   - 哪怕客户没打任何字，也要像真人朋友一样用极简大白话把图片里的核心内容、重点和每一步怎么操作讲明白（1~3 条短气泡，自动忽略图里无关广告/快讯/行情数字，有红框或红箭头就顺着箭头一步步说明点哪里、填什么），绝不要无故转人工！（should_reply=true, needs_human=false）\n")
+		usr.WriteString("2) image_category=\"error_qa\"【操作报错 / 提示弹窗 / 规则页面疑问截图】（如弹窗提示资金不足、可提现金额不足、操作失败等）：\n")
+		usr.WriteString("   - 精准读取报错弹窗文字，优先对照【快捷标准 Q&A】、【硬性业务红线】与【精准命中原条】，直接简短给出核心原因与解决办法！（should_reply=true, needs_human=false）\n")
+		usr.WriteString("3) image_category=\"casual\"【日常 / 生活 / 美食 / 风景 / 随手拍照片】：\n")
+		usr.WriteString("   - 简短温暖地自然互动 1 句（10~35 字，绝不硬拐业务）。（should_reply=true, needs_human=false）\n")
+		usr.WriteString("4) image_category=\"financial_verify\"【仅限：转账打款回执 / 银行卡收付款凭证 / 需查后台个人账单异常核验 / 极度模糊完全看不清文字的图】：\n")
+		usr.WriteString("   - 严禁编造“已到账/已核实”，必须在 vision_summary 客观写明图里看到的金额或信息，并输出 should_reply=false、needs_human=true、segments=[]，在 reason 写明需人工核对的事项！\n")
 		// Even on image-only messages (zero text tokens), surface up to 6 Quick Q&As directly so multimodal vision can match screenshot errors reliably!
 		alreadyHasQA := make(map[string]struct{}, len(retrieved))
 		for _, r := range retrieved {
@@ -1117,6 +1135,10 @@ func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryC
 // detectAIToneOrBloat catches heavy AI-sounding cringe dialect/filler slogans, excessive exclamation marks,
 // and wordy over-explanations on simple single-fact/URL/casual questions.
 func detectAIToneOrBloat(res AIReplyResult, messages []ChatMessageContext) (string, bool) {
+	return detectAIToneOrBloatWithOptions(res, messages, false)
+}
+
+func detectAIToneOrBloatWithOptions(res AIReplyResult, messages []ChatMessageContext, hasImages bool) (string, bool) {
 	if !res.ShouldReply || res.NeedsHuman || len(res.Segments) == 0 {
 		return "", false
 	}
@@ -1132,6 +1154,15 @@ func detectAIToneOrBloat(res AIReplyResult, messages []ChatMessageContext) (stri
 		return fmt.Sprintf("感叹号过多（共 %d 个）显得像打鸡血 AI，请收敛为平时随手打字的平实语气（整轮最多 0~1 个感叹号）", exclamCount), true
 	}
 	primaryQ, _ := ExtractPrimaryCustomerQuestion(messages)
+	if hasImages {
+		// Multimodal screenshot/tutorial explanations need room to walk through 2~4 visual steps clearly without being truncated.
+		nonURL := strings.TrimSpace(urlStripRe.ReplaceAllString(joined, ""))
+		nonURLRunes := len([]rune(nonURL))
+		if nonURLRunes > 160 {
+			return fmt.Sprintf("图片解释正文长达 %d 字偏啰嗦，请忽略图里无关广告/行情，用 1~3 条极简大白话短气泡把核心步骤或重点讲清（160 字以内）", nonURLRunes), true
+		}
+		return "", false
+	}
 	if !isComplexPlaybookQuestion(primaryQ) {
 		nonURL := strings.TrimSpace(urlStripRe.ReplaceAllString(joined, ""))
 		nonURLRunes := len([]rune(nonURL))
@@ -1304,7 +1335,7 @@ func detectReplyQualityIssues(res AIReplyResult, req AIReplyRequest, retrieved [
 			issues = append(issues, iss)
 		}
 	}
-	if iss, hit := detectAIToneOrBloat(res, req.Messages); hit {
+	if iss, hit := detectAIToneOrBloatWithOptions(res, req.Messages, len(req.Images) > 0); hit {
 		issues = append(issues, iss)
 	}
 	combinedRules := strings.TrimSpace(req.HardRedlines + "\n" + req.ExtraPrompt)
@@ -1330,6 +1361,8 @@ var (
 	needsHumanFieldRe    = regexp.MustCompile(`"needs_human"\s*:\s*(true|false)`)
 	matchedProfFieldRe   = regexp.MustCompile(`"matched_profile"\s*:\s*"([^"\\]{0,120})"`)
 	intentSummFieldRe    = regexp.MustCompile(`"intent_summary"\s*:\s*"([^"\\]{0,200})"`)
+	imageCatFieldRe      = regexp.MustCompile(`"image_category"\s*:\s*"([^"\\]{0,40})"`)
+	visionSummFieldRe    = regexp.MustCompile(`"vision_summary"\s*:\s*"([^"\\]{0,240})"`)
 	jsonKeyValLeakRe     = regexp.MustCompile(`"[a-z_]{3,24}"\s*:\s*(?:true|false|null|\[|"|\d)`)
 	jsonBareStructuralRe = regexp.MustCompile("^(\\{|\\}|\\[|\\]|\\},|\\],|```(?:json)?|json)$")
 	jsonLineKeyValRe     = regexp.MustCompile(`(?m)^\s*"[a-z_]{2,24}"\s*:`)
@@ -1352,8 +1385,10 @@ func looksLikeRawAIProtocolOrJSON(text string) bool {
 	// 2) Internal AI JSON schema field names & AI self-exposure phrases
 	for _, marker := range []string{
 		`"should_reply"`, `"needs_human"`, `"matched_profile"`, `"intent_summary"`,
+		`"image_category"`, `"vision_summary"`,
 		`"segments"`, `"reason":`, `"reason" :`, `"reply":`, `"reply" :`,
 		"should_reply", "needs_human", "matched_profile", "intent_summary",
+		"image_category", "vision_summary",
 		"```json",
 		"作为ai", "作为一个ai", "作为人工智能", "根据记忆档案", "以下是回复建议",
 		"精准命中的档案情景原条", "自动质检拦截", "【前置记忆",
@@ -1490,6 +1525,8 @@ func extractBalancedJSONArray(raw, key string) (string, bool) {
 type aiReplyJSONDTO struct {
 	ShouldReply    *bool    `json:"should_reply"`
 	NeedsHuman     *bool    `json:"needs_human"`
+	ImageCategory  string   `json:"image_category"`
+	VisionSummary  string   `json:"vision_summary"`
 	MatchedProfile string   `json:"matched_profile"`
 	IntentSummary  string   `json:"intent_summary"`
 	Segments       []string `json:"segments"`
@@ -1497,16 +1534,44 @@ type aiReplyJSONDTO struct {
 	Reason         string   `json:"reason"`
 }
 
+func normalizeImageCategory(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "explain", "tutorial", "ui", "guide", "info":
+		return "explain"
+	case "error_qa", "error", "qa", "bug":
+		return "error_qa"
+	case "casual", "life", "chat", "photo":
+		return "casual"
+	case "financial_verify", "financial", "receipt", "transfer", "verify", "blurry":
+		return "financial_verify"
+	default:
+		return ""
+	}
+}
+
 func finalizeAIReplyFromDTO(dto aiReplyJSONDTO, splitSegments bool) AIReplyResult {
+	imgCat := normalizeImageCategory(dto.ImageCategory)
 	res := AIReplyResult{
 		ShouldReply:    true,
 		NeedsHuman:     dto.NeedsHuman != nil && *dto.NeedsHuman,
+		ImageCategory:  imgCat,
+		VisionSummary:  strings.TrimSpace(dto.VisionSummary),
 		MatchedProfile: strings.TrimSpace(dto.MatchedProfile),
 		IntentSummary:  strings.TrimSpace(dto.IntentSummary),
 		Reason:         strings.TrimSpace(dto.Reason),
 	}
 	if dto.ShouldReply != nil {
 		res.ShouldReply = *dto.ShouldReply
+	}
+	// Safety invariant: financial receipts / personal account verification / unreadable images ALWAYS escalate to human.
+	if imgCat == "financial_verify" {
+		res.ShouldReply = false
+		res.NeedsHuman = true
+		res.Segments = []string{}
+		if res.Reason == "" {
+			res.Reason = "图片属于转账回执/个人查账核验或模糊无法辨认，已安全标黄待人工核实"
+		}
+		return res
 	}
 	if res.NeedsHuman || !res.ShouldReply {
 		res.ShouldReply = false
@@ -1526,11 +1591,13 @@ func finalizeAIReplyFromDTO(dto aiReplyJSONDTO, splitSegments bool) AIReplyResul
 	}
 	if err := validateOutboundChatSegments(res.Segments); err != nil {
 		return AIReplyResult{
-			ShouldReply: false,
-			NeedsHuman:  true,
-			ParseError:  true,
-			Segments:    []string{},
-			Reason:      err.Error(),
+			ShouldReply:   false,
+			NeedsHuman:    true,
+			ParseError:    true,
+			ImageCategory: imgCat,
+			VisionSummary: res.VisionSummary,
+			Segments:      []string{},
+			Reason:        err.Error(),
 		}
 	}
 	return res
@@ -1554,6 +1621,12 @@ func rescueAIReplyFromBrokenJSON(s string, splitSegments bool) (AIReplyResult, b
 	}
 	if m := intentSummFieldRe.FindStringSubmatch(s); len(m) == 2 {
 		dto.IntentSummary = m[1]
+	}
+	if m := imageCatFieldRe.FindStringSubmatch(s); len(m) == 2 {
+		dto.ImageCategory = m[1]
+	}
+	if m := visionSummFieldRe.FindStringSubmatch(s); len(m) == 2 {
+		dto.VisionSummary = m[1]
 	}
 
 	if arrRaw, ok := extractBalancedJSONArray(s, "segments"); ok {
@@ -1738,6 +1811,12 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 			if raw2, model2, vis2, err2 := invokeLLMChannel(ctx, ch, sysPrompt, rewritePrompt, true, req.Images...); err2 == nil {
 				res2 := ParseAIReplyOutput(raw2, req.SplitSegments)
 				if !res2.ParseError && res2.ShouldReply && !res2.NeedsHuman && len(res2.Segments) > 0 {
+					if res2.ImageCategory == "" {
+						res2.ImageCategory = res.ImageCategory
+					}
+					if res2.VisionSummary == "" {
+						res2.VisionSummary = res.VisionSummary
+					}
 					res = res2
 					res.GuardRewritten = true
 					if model2 != "" {
@@ -1761,6 +1840,9 @@ func GenerateAIReply(ctx context.Context, cfg Config, req AIReplyRequest) (AIRep
 		res.LatencyMs = time.Since(t0).Milliseconds()
 		res.VisionUsed = len(req.Images) > 0 && visionUsed
 		res.VisionDowngraded = len(req.Images) > 0 && !visionUsed
+		if res.VisionUsed && res.ImageCategory == "" && !res.NeedsHuman && res.ShouldReply {
+			res.ImageCategory = "explain"
+		}
 		return res, nil
 	}
 
