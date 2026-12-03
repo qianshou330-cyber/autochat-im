@@ -286,8 +286,23 @@ func main() {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		prevSyncURL := cfg.SyncServerURL
+		prevVaultRepo := cfg.AIReplyVaultRepo
 		cfg = newCfg
 		cfgMu.Unlock()
+		if bot.AutoReply != nil && bot.AutoReply.Vault != nil {
+			if strings.TrimSpace(newCfg.SyncServerURL) != strings.TrimSpace(prevSyncURL) ||
+				strings.TrimSpace(newCfg.AIReplyVaultRepo) != strings.TrimSpace(prevVaultRepo) {
+				bot.AutoReply.Vault.mu.Lock()
+				bot.AutoReply.Vault.initialBackfillDone = false
+				bot.AutoReply.Vault.mu.Unlock()
+				select {
+				case bot.AutoReply.Vault.flushNotify <- struct{}{}:
+				default:
+				}
+			}
+			bot.broadcast("ai_vault", bot.AutoReply.Vault.Snapshot(newCfg))
+		}
 		if !isRunning {
 			bot.SetStartAccountIndexDisplay(newCfg.StartAccountIndex)
 		}
@@ -2704,7 +2719,7 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "message": "Google 文档双向回写连通测试成功！"})
 	})
 
-	// ---- v2.0.0 Private GitHub Knowledge Vault & Probabilistic Playbook Bank APIs ----
+	// ---- v2.0.0 / v2.0.1 Private Knowledge Vault (Zero-Token Cloud Relay + SSH Deploy Key + Optional PAT) ----
 	mux.HandleFunc("/api/ai/vault/status", func(w http.ResponseWriter, r *http.Request) {
 		cfgMu.RLock()
 		c := cfg
@@ -2713,6 +2728,63 @@ func main() {
 			"ok":       true,
 			"vault":    bot.AutoReply.Vault.Snapshot(c),
 			"playbook": bot.AutoReply.Playbook.Snapshot(c),
+		})
+	})
+
+	mux.HandleFunc("/api/ai/vault/manifest", func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		files := bot.AutoReply.Vault.BuildLocalVaultManifest()
+		writeJSON(w, VaultManifestResponse{
+			Ok:    true,
+			Files: files,
+			Vault: bot.AutoReply.Vault.Snapshot(c),
+		})
+	})
+
+	mux.HandleFunc("/api/ai/vault/relay-push", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Files []VaultRelayFile `json:"files"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, vaultMaxRelayBatch+2*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, VaultRelayPushResponse{Ok: false, Error: err.Error()})
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		accepted, vSnap, pbSnap, err := bot.AutoReply.Vault.ReceiveRelayPush(r.Context(), c, bot.AutoReply.Playbook, req.Files)
+		if err != nil {
+			writeJSON(w, VaultRelayPushResponse{Ok: false, Accepted: accepted, Vault: vSnap, Playbook: pbSnap, Error: err.Error()})
+			return
+		}
+		writeJSON(w, VaultRelayPushResponse{Ok: true, Accepted: accepted, Vault: vSnap, Playbook: pbSnap})
+	})
+
+	mux.HandleFunc("/api/ai/vault/relay-pull", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Hashes map[string]string `json:"hashes"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024)).Decode(&req)
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		files := bot.AutoReply.Vault.BuildRelayPullFiles(req.Hashes)
+		writeJSON(w, VaultRelayPullResponse{
+			Ok:    true,
+			Files: files,
+			Vault: bot.AutoReply.Vault.Snapshot(c),
 		})
 	})
 
@@ -2742,12 +2814,37 @@ func main() {
 			c.AIReplyVaultToken = req.Token
 		}
 		c.Normalize()
-		okPriv, fullName, err := bot.AutoReply.Vault.VerifyPrivateRepo(r.Context(), c, true)
-		if err != nil {
-			writeJSON(w, map[string]any{"ok": false, "private": okPriv, "error": err.Error(), "vault": bot.AutoReply.Vault.Snapshot(c)})
-			return
+
+		mode := bot.AutoReply.Vault.ResolveTransportMode(c)
+		switch mode {
+		case "git_ssh":
+			okPriv, fullName, err := bot.AutoReply.Vault.VerifyNotPublicRepoAnonymous(r.Context(), c, true)
+			if err != nil {
+				writeJSON(w, map[string]any{"ok": false, "mode": mode, "private": okPriv, "error": err.Error(), "vault": bot.AutoReply.Vault.Snapshot(c)})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "mode": mode, "private": true, "repo": fullName, "message": "已绑定单库免密 SSH 密钥（永不过期），私有库安全校验通过！", "vault": bot.AutoReply.Vault.Snapshot(c)})
+		case "cloud_relay":
+			mResp, err := bot.AutoReply.Vault.fetchCloudRelayManifest(r.Context(), c)
+			if err != nil {
+				writeJSON(w, map[string]any{"ok": false, "mode": mode, "error": err.Error(), "vault": bot.AutoReply.Vault.Snapshot(c)})
+				return
+			}
+			msg := fmt.Sprintf("云端免口令私有仓库连通正常（云端已存档 %d 私聊 / %d 消息）！", mResp.Vault.ArchivedPrivateChats, mResp.Vault.ArchivedMessages)
+			if mResp.Vault.VerifiedPrivate || mResp.Vault.RemoteGitHubMirror {
+				msg += " 云端已打通 GitHub 私有库自动镜像同步！"
+			}
+			writeJSON(w, map[string]any{"ok": true, "mode": mode, "private": true, "repo": firstNonEmpty(mResp.Vault.Repo, mResp.Vault.RemoteGitHubRepo), "message": msg, "vault": bot.AutoReply.Vault.Snapshot(c)})
+		case "github_pat":
+			okPriv, fullName, err := bot.AutoReply.Vault.VerifyPrivateRepo(r.Context(), c, true)
+			if err != nil {
+				writeJSON(w, map[string]any{"ok": false, "mode": mode, "private": okPriv, "error": err.Error(), "vault": bot.AutoReply.Vault.Snapshot(c)})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "mode": mode, "private": okPriv, "repo": fullName, "message": "私有 GitHub 仓库（private: true）直连校验通过！", "vault": bot.AutoReply.Vault.Snapshot(c)})
+		default:
+			writeJSON(w, map[string]any{"ok": false, "mode": mode, "error": "尚未连接云端服务器（请在「日志设置 → 数据同步」填入你的云端地址即可免口令全自动上传；无云服务器也可展开高级设置填写 GitHub Token）", "vault": bot.AutoReply.Vault.Snapshot(c)})
 		}
-		writeJSON(w, map[string]any{"ok": true, "private": okPriv, "repo": fullName, "vault": bot.AutoReply.Vault.Snapshot(c)})
 	})
 
 	mux.HandleFunc("/api/ai/vault/sync", func(w http.ResponseWriter, r *http.Request) {

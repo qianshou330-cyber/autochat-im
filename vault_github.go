@@ -27,9 +27,13 @@ const (
 	vaultMaxRawFileBytes = 2 * 1024 * 1024
 )
 
-// VaultStatus summarizes the Private GitHub Knowledge Vault mirror and auto-upload queue.
+// VaultStatus summarizes the Private Knowledge Vault mirror, active zero-token transport, and auto-upload queue.
 type VaultStatus struct {
 	Configured           bool   `json:"configured"`
+	TransportMode        string `json:"transport_mode"` // "cloud_relay" | "git_ssh" | "github_pat" | "local_only"
+	CloudRelayURL        string `json:"cloud_relay_url,omitempty"`
+	RemoteGitHubMirror   bool   `json:"remote_github_mirror"`
+	RemoteGitHubRepo     string `json:"remote_github_repo,omitempty"`
 	AutoUpload           bool   `json:"auto_upload"`
 	Repo                 string `json:"repo"`
 	Branch               string `json:"branch"`
@@ -54,23 +58,28 @@ type VaultRawChatHit struct {
 }
 
 // VaultService manages the local offline-first mirror (data/vault_cache/) and automatic
-// background synchronization to the user's PRIVATE GitHub knowledge & chat vault.
+// background synchronization via zero-token cloud relay, single-repo SSH Deploy Key, or GitHub REST PAT.
 type VaultService struct {
-	bot        *Bot
-	appDir     string
-	apiBase    string
-	httpClient *http.Client
+	bot               *Bot
+	appDir            string
+	apiBase           string
+	gitRemoteOverride string
+	httpClient        *http.Client
 
-	mu              sync.Mutex
-	pendingPaths    map[string]string // relPath -> commit message
-	verifiedKey     string
-	verifiedPrivate bool
-	verifiedAt      time.Time
-	lastUploadAt    string
-	lastSyncAt      string
-	lastError       string
-	workerStarted   bool
-	flushNotify     chan struct{}
+	mu                  sync.Mutex
+	gitMu               sync.Mutex
+	pendingPaths        map[string]string // relPath -> commit message
+	verifiedKey         string
+	verifiedPrivate     bool
+	verifiedAt          time.Time
+	remoteGitHubMirror  bool
+	remoteGitHubRepo    string
+	initialBackfillDone bool
+	lastUploadAt        string
+	lastSyncAt          string
+	lastError           string
+	workerStarted       bool
+	flushNotify         chan struct{}
 }
 
 func NewVaultService(bot *Bot, appDir string) *VaultService {
@@ -96,27 +105,63 @@ func (v *VaultService) LocalPath(relPath string) string {
 }
 
 func (v *VaultService) IsConfigured(cfg Config) bool {
-	return strings.TrimSpace(cfg.AIReplyVaultRepo) != "" && strings.TrimSpace(cfg.AIReplyVaultToken) != ""
+	return v.ResolveTransportMode(cfg) != "local_only"
 }
 
 func (v *VaultService) Snapshot(cfg Config) VaultStatus {
 	privCnt, grpCnt, msgCnt := v.countLocalArchivedStats()
+	mode := v.ResolveTransportMode(cfg)
 	v.mu.Lock()
 	pending := len(v.pendingPaths)
 	verKey := v.verifiedKey
 	verPriv := v.verifiedPrivate
+	remGHMirror := v.remoteGitHubMirror
+	remGHRepo := v.remoteGitHubRepo
 	lastUp := v.lastUploadAt
 	lastSy := v.lastSyncAt
 	lastErr := v.lastError
 	v.mu.Unlock()
 
-	wantKey := v.repoVerifyCacheKey(cfg)
+	verified := false
+	switch mode {
+	case "git_ssh":
+		wantSSH := "ssh|" + strings.ToLower(strings.TrimSpace(cfg.AIReplyVaultRepo))
+		verified = verPriv && verKey == wantSSH
+		remGHMirror = verified || remGHMirror
+		if remGHRepo == "" {
+			remGHRepo = strings.TrimSpace(cfg.AIReplyVaultRepo)
+		}
+	case "cloud_relay":
+		wantCloud := "cloud|" + strings.TrimSpace(cfg.SyncServerURL)
+		verified = verPriv && verKey == wantCloud
+	case "github_pat":
+		wantKey := v.repoVerifyCacheKey(cfg)
+		verified = verPriv && verKey != "" && verKey == wantKey
+		remGHMirror = verified
+		if remGHRepo == "" {
+			remGHRepo = strings.TrimSpace(cfg.AIReplyVaultRepo)
+		}
+	}
+
+	cloudDisplay := ""
+	if mode == "cloud_relay" {
+		if u, err := normalizeRemoteServerURL(cfg.SyncServerURL); err == nil {
+			cloudDisplay = u
+		} else {
+			cloudDisplay = strings.TrimSpace(cfg.SyncServerURL)
+		}
+	}
+
 	return VaultStatus{
-		Configured:           v.IsConfigured(cfg),
+		Configured:           mode != "local_only",
+		TransportMode:        mode,
+		CloudRelayURL:        cloudDisplay,
+		RemoteGitHubMirror:   remGHMirror,
+		RemoteGitHubRepo:     remGHRepo,
 		AutoUpload:           cfg.AIReplyVaultAutoUpload,
 		Repo:                 cfg.AIReplyVaultRepo,
 		Branch:               cfg.AIReplyVaultBranch,
-		VerifiedPrivate:      verPriv && verKey != "" && verKey == wantKey,
+		VerifiedPrivate:      verified,
 		ArchivedPrivateChats: privCnt,
 		ArchivedGroupChats:   grpCnt,
 		ArchivedMessages:     msgCnt,
@@ -640,10 +685,17 @@ func (v *VaultService) UpsertVaultFile(
 	return nil, lastErr
 }
 
-// FlushPendingNow immediately uploads all queued local vault files to the private GitHub repository.
+// FlushPendingNow immediately uploads all queued local vault files via the active transport
+// (zero-token cloud_relay, passwordless single-repo git_ssh, or optional GitHub REST PAT).
 func (v *VaultService) FlushPendingNow(ctx context.Context, cfg Config, playbook *PlaybookBanditStore) (int, error) {
-	if !v.IsConfigured(cfg) {
+	switch v.ResolveTransportMode(cfg) {
+	case "local_only":
 		return 0, nil
+	case "git_ssh":
+		pushed, _, err := v.syncAllViaGitSSH(ctx, cfg, playbook)
+		return pushed, err
+	case "cloud_relay":
+		return v.flushViaCloudRelay(ctx, cfg, playbook)
 	}
 	v.mu.Lock()
 	if len(v.pendingPaths) == 0 {
@@ -712,13 +764,23 @@ func (v *VaultService) FlushPendingNow(ctx context.Context, cfg Config, playbook
 	}
 	if uploaded > 0 && v.bot != nil {
 		v.bot.Log("ok", "🏛️ 已自动同步 %d 份聊天/知识文件至私有 GitHub 仓库（%s）", uploaded, cfg.AIReplyVaultRepo)
+		v.bot.broadcast("ai_vault", v.Snapshot(cfg))
 	}
 	return uploaded, firstErr
 }
 
-// SyncAllWithGitHub performs a full bidirectional sync of playbook_bank/scenes.json, learned_memory.md,
-// and all queued raw chat transcripts with the private GitHub repository.
+// SyncAllWithGitHub performs a full bidirectional sync (including backfill of all local chats,
+// playbook_bank/scenes.json, and learned_memory.md) via the active transport mode.
 func (v *VaultService) SyncAllWithGitHub(ctx context.Context, cfg Config, playbook *PlaybookBanditStore) (pushed int, pulled int, err error) {
+	switch v.ResolveTransportMode(cfg) {
+	case "git_ssh":
+		return v.syncAllViaGitSSH(ctx, cfg, playbook)
+	case "cloud_relay":
+		return v.syncAllViaCloudRelay(ctx, cfg, playbook)
+	case "local_only":
+		return 0, 0, errors.New("尚未连接 AutoChat 云端服务器（请先在「日志设置 → 数据同步」填入你的云端地址即可免口令全自动上传；无云服务器也可展开下方高级设置填写 GitHub Token）")
+	}
+
 	if _, _, err := v.VerifyPrivateRepo(ctx, cfg, true); err != nil {
 		return 0, 0, err
 	}
@@ -748,6 +810,12 @@ func (v *VaultService) SyncAllWithGitHub(ctx context.Context, cfg Config, playbo
 	} else if localStr := strings.TrimSpace(LoadLearnedMemory(v.appDir)); localStr != "" {
 		_ = v.WriteLocalAndQueue("knowledge/learned_memory.md", []byte(localStr+"\n"), "sync(knowledge): upload learned_memory.md")
 	}
+	// 2.5 Enqueue all local raw_chats/* so any pre-existing offline transcripts are also synced!
+	for rel := range v.BuildLocalVaultManifest() {
+		if strings.HasPrefix(rel, "raw_chats/") {
+			v.EnqueueUpload(rel, "sync(chat): backfill "+rel)
+		}
+	}
 
 	// 3. Flush all pending files (including any un-uploaded raw_chats/*)
 	pushed, ferr := v.FlushPendingNow(ctx, cfg, playbook)
@@ -762,8 +830,8 @@ func (v *VaultService) SyncAllWithGitHub(ctx context.Context, cfg Config, playbo
 	return pushed, pulled, ferr
 }
 
-// StartAutoUploader starts the debounced background uploader so scanned chats & probability updates
-// are automatically uploaded to the private GitHub vault by default without blocking IM operations.
+// StartAutoUploader starts the debounced background uploader + 6-second startup backfill worker so
+// both newly scanned and previously archived offline chats auto-upload seamlessly without blocking IM.
 func (v *VaultService) StartAutoUploader(stopCh <-chan struct{}, cfgGetter func() Config, playbook *PlaybookBanditStore) {
 	v.mu.Lock()
 	if v.workerStarted {
@@ -774,15 +842,21 @@ func (v *VaultService) StartAutoUploader(stopCh <-chan struct{}, cfgGetter func(
 	v.mu.Unlock()
 
 	go func() {
+		// Brief startup grace window so server/config finish loading, then auto-backfill any local chats!
+		startupTimer := time.NewTimer(6 * time.Second)
+		defer startupTimer.Stop()
 		ticker := time.NewTicker(vaultFlushDebounce)
 		defer ticker.Stop()
 		for {
+			isStartupTick := false
 			select {
 			case <-stopCh:
 				return
+			case <-startupTimer.C:
+				isStartupTick = true
 			case <-ticker.C:
 			case <-v.flushNotify:
-				// Brief batching window so multiple updates coalesce into fewer GitHub API calls
+				// Brief batching window so multiple updates coalesce into fewer network calls
 				select {
 				case <-stopCh:
 					return
@@ -799,12 +873,21 @@ func (v *VaultService) StartAutoUploader(stopCh <-chan struct{}, cfgGetter func(
 			}
 			v.mu.Lock()
 			hasPending := len(v.pendingPaths) > 0
+			needBackfill := !v.initialBackfillDone
 			v.mu.Unlock()
-			if !hasPending {
+			if !hasPending && !needBackfill && !isStartupTick {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-			_, _ = v.FlushPendingNow(ctx, cfg, playbook)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			if needBackfill || isStartupTick {
+				if _, _, err := v.SyncAllWithGitHub(ctx, cfg, playbook); err == nil {
+					v.mu.Lock()
+					v.initialBackfillDone = true
+					v.mu.Unlock()
+				}
+			} else {
+				_, _ = v.FlushPendingNow(ctx, cfg, playbook)
+			}
 			cancel()
 		}
 	}()

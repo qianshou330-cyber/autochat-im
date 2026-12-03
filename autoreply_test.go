@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -4240,6 +4241,236 @@ document.getElementById("sendBtn").addEventListener("click", () => {
 		t.Fatalf("expected pulled playbook to contain merged cloud+local scenes, got %d", pulledPB.Snapshot(DefaultConfig()).TotalScenes)
 	}
 }
+
+func TestV201ZeroTokenCloudRelayBackfillAndSSHPrivateGuard(t *testing.T) {
+	// 1. Path traversal & whitelist guard + .vault_ssh_key MUST NEVER be exported in ZIP
+	for _, bad := range []string{
+		"", "../etc/passwd", "/etc/passwd", "raw_chats/private/../../evil.md",
+		".vault_ssh_key", "config.json", "raw_chats/private/sub/deep.md", "raw_chats/private/a.exe",
+	} {
+		if _, ok := isValidVaultRelPath(bad); ok {
+			t.Fatalf("isValidVaultRelPath MUST reject unsafe path %q", bad)
+		}
+	}
+	for _, good := range []string{
+		"raw_chats/private/chat_1.md",
+		"raw_chats/private/2026-12/chat_1.md",
+		"raw_chats/groups/grp_1.md",
+		"raw_chats/groups/2026-12/grp_1.md",
+		"playbook_bank/scenes.json",
+		"knowledge/learned_memory.md",
+	} {
+		if _, ok := isValidVaultRelPath(good); !ok {
+			t.Fatalf("isValidVaultRelPath should accept valid path %q", good)
+		}
+	}
+
+	sshLeakDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(sshLeakDir, vaultSSHKeyFileName), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nTOP_SECRET_SSH_KEY_NEVER_EXPORT\n-----END OPENSSH PRIVATE KEY-----\n"), 0600)
+	var zipBuf bytes.Buffer
+	if err := ExportSyncZip(&zipBuf, sshLeakDir, DefaultConfig()); err != nil {
+		t.Fatalf("ExportSyncZip failed: %v", err)
+	}
+	if bytes.Contains(zipBuf.Bytes(), []byte("TOP_SECRET_SSH_KEY_NEVER_EXPORT")) {
+		t.Fatalf("ExportSyncZip leaked .vault_ssh_key into backup archive!")
+	}
+
+	// 2. Cloud Server with passwordless SSH Deploy Key + Real Bare Git Repo + Anonymous Non-Public Guard
+	anonGHSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/demo-org/public-repo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": "demo-org/public-repo", "private": false})
+		case "/repos/demo-org/private-vault":
+			// GitHub hides private repositories behind HTTP 404 for anonymous requests!
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer anonGHSrv.Close()
+
+	bareRepoDir := filepath.Join(t.TempDir(), "remote_private_vault.git")
+	if out, err := exec.Command("git", "init", "--bare", bareRepoDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare failed: %s (%v)", string(out), err)
+	}
+
+	cloudDir := t.TempDir()
+	cloudVault := NewVaultService(nil, cloudDir)
+	cloudVault.apiBase = anonGHSrv.URL
+	cloudVault.gitRemoteOverride = bareRepoDir
+	cloudPB := NewPlaybookBanditStore(nil, cloudDir, cloudVault)
+
+	// Public repo MUST be strictly blocked even under git_ssh mode!
+	pubCloudCfg := DefaultConfig()
+	pubCloudCfg.AIReplyVaultRepo = "demo-org/public-repo"
+	pubCloudCfg.AIReplyVaultBranch = "main"
+	if cloudVault.ResolveTransportMode(pubCloudCfg) != "git_ssh" {
+		t.Fatalf("expected git_ssh transport mode on cloud server, got %q", cloudVault.ResolveTransportMode(pubCloudCfg))
+	}
+	if _, _, err := cloudVault.SyncAllWithGitHub(context.Background(), pubCloudCfg, cloudPB); err == nil || !strings.Contains(err.Error(), "公开") {
+		t.Fatalf("expected git_ssh mode to BLOCK public repository push, got err=%v", err)
+	}
+
+	cloudCfg := DefaultConfig()
+	cloudCfg.AIReplyVaultRepo = "demo-org/private-vault"
+	cloudCfg.AIReplyVaultBranch = "main"
+	cloudCfg.AIReplyVaultAutoUpload = true
+
+	// Spin up live mock AutoChat Cloud Server exposing /api/ai/vault/{manifest,relay-push,relay-pull}
+	const wantSyncTok = "cloud-sync-pass-xyz"
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(authTokenHeader) != wantSyncTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"unauthorized"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/api/ai/vault/manifest":
+			_ = json.NewEncoder(w).Encode(VaultManifestResponse{
+				Ok:    true,
+				Files: cloudVault.BuildLocalVaultManifest(),
+				Vault: cloudVault.Snapshot(cloudCfg),
+			})
+		case "/api/ai/vault/relay-push":
+			var req struct {
+				Files []VaultRelayFile `json:"files"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			acc, vSnap, pbSnap, err := cloudVault.ReceiveRelayPush(r.Context(), cloudCfg, cloudPB, req.Files)
+			if err != nil {
+				_ = json.NewEncoder(w).Encode(VaultRelayPushResponse{Ok: false, Error: err.Error()})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(VaultRelayPushResponse{Ok: true, Accepted: acc, Vault: vSnap, Playbook: pbSnap})
+		case "/api/ai/vault/relay-pull":
+			var req struct {
+				Hashes map[string]string `json:"hashes"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(VaultRelayPullResponse{
+				Ok:    true,
+				Files: cloudVault.BuildRelayPullFiles(req.Hashes),
+				Vault: cloudVault.Snapshot(cloudCfg),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	// 3. Desktop PC #1: ZERO GitHub Token! Has 5 pre-existing offline chats (simulating 51 accumulated chats!) + 1 playbook scene
+	desktop1Dir := t.TempDir()
+	desktop1Vault := NewVaultService(nil, desktop1Dir)
+	desktop1PB := NewPlaybookBanditStore(nil, desktop1Dir, desktop1Vault)
+	for i := 1; i <= 5; i++ {
+		_, _, err := desktop1Vault.AppendRawChatTranscript("private", fmt.Sprintf("c_%d", i), fmt.Sprintf("离线客户%d", i), []ChatMessageContext{
+			{Mid: fmt.Sprintf("m_%d_1", i), Role: "customer", Text: "请问提现怎么操作", Time: "10:00"},
+			{Mid: fmt.Sprintf("m_%d_2", i), Role: "self", Text: "满800在余额页点提现即可", Time: "10:01"},
+		})
+		if err != nil {
+			t.Fatalf("AppendRawChatTranscript %d failed: %v", i, err)
+		}
+	}
+	desktop1PB.RecordObservedHumanTurn("请问提现怎么操作", []string{"满800在余额页点提现即可"}, "c_1:m_1_2")
+	// Clear in-memory pendingPaths to simulate app restart after offline collection (just like user's 51 chats!)
+	desktop1Vault.mu.Lock()
+	desktop1Vault.pendingPaths = make(map[string]string)
+	desktop1Vault.mu.Unlock()
+
+	desktop1Cfg := DefaultConfig()
+	desktop1Cfg.SyncServerURL = cloudSrv.URL
+	desktop1Cfg.SyncToken = wantSyncTok
+	desktop1Cfg.AIReplyVaultToken = "" // ZERO GitHub Token!
+	desktop1Cfg.AIReplyVaultRepo = ""  // ZERO GitHub Repo required on desktop!
+	if mode := desktop1Vault.ResolveTransportMode(desktop1Cfg); mode != "cloud_relay" {
+		t.Fatalf("expected desktop zero-token mode cloud_relay, got %q", mode)
+	}
+	if !desktop1Vault.IsConfigured(desktop1Cfg) {
+		t.Fatalf("expected desktop VaultService.IsConfigured == true under cloud_relay")
+	}
+
+	// FlushPendingNow with empty pendingPaths MUST automatically backfill all 5 pre-existing offline chats + playbook!
+	uploaded, err := desktop1Vault.FlushPendingNow(context.Background(), desktop1Cfg, desktop1PB)
+	if err != nil || uploaded < 6 {
+		t.Fatalf("expected automatic zero-token backfill of 5 chats + playbook (>=6 files), got uploaded=%d err=%v", uploaded, err)
+	}
+	cloudStats := cloudVault.Snapshot(cloudCfg)
+	if cloudStats.ArchivedPrivateChats != 5 || cloudStats.ArchivedMessages != 10 {
+		t.Fatalf("expected cloud server to receive all 5 private chats (10 msgs), got %+v", cloudStats)
+	}
+	if cloudPB.Snapshot(cloudCfg).TotalScenes == 0 {
+		t.Fatalf("expected cloud PlaybookBanditStore to merge desktop scene")
+	}
+
+	// Re-sync immediately MUST be a no-op (0 redundant uploads!)
+	rePush, _, err := desktop1Vault.SyncAllWithGitHub(context.Background(), desktop1Cfg, desktop1PB)
+	if err != nil || rePush != 0 {
+		t.Fatalf("expected idempotent 0-push on unchanged re-sync, got rePush=%d err=%v", rePush, err)
+	}
+
+	// 4. Cloud Server automatically pushes all received files via passwordless git_ssh to bare Git repo!
+	gitPushed, _, err := cloudVault.SyncAllWithGitHub(context.Background(), cloudCfg, cloudPB)
+	if err != nil || gitPushed < 6 {
+		t.Fatalf("expected cloud git_ssh push of >=6 files to bare private repo, got pushed=%d err=%v", gitPushed, err)
+	}
+	// Verify remote bare repo actually received commits and chat content!
+	checkClone := filepath.Join(t.TempDir(), "verify_clone")
+	if out, err := exec.Command("git", "clone", "-b", "main", bareRepoDir, checkClone).CombinedOutput(); err != nil {
+		t.Fatalf("verify git clone from bare repo failed: %s (%v)", string(out), err)
+	}
+	var privRelPaths []string
+	_ = filepath.WalkDir(filepath.Join(checkClone, "raw_chats", "private"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+			return nil
+		}
+		if rel, rerr := filepath.Rel(checkClone, p); rerr == nil {
+			privRelPaths = append(privRelPaths, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if len(privRelPaths) != 5 {
+		t.Fatalf("expected 5 private chat markdown files committed in bare Git repo, got %d (%v)", len(privRelPaths), privRelPaths)
+	}
+
+	// Simulate concurrent remote commit on bare repo + new local cloud message -> lossless git_ssh merge!
+	sampleRel := privRelPaths[0]
+	remFilePath := filepath.Join(checkClone, filepath.FromSlash(sampleRel))
+	origBytes, _ := os.ReadFile(remFilePath)
+	_ = os.WriteFile(remFilePath, append(origBytes, []byte("- [10:05] **客户**：远端并行写入消息 <!-- mid:m_remote_git -->\n")...), 0600)
+	_, _ = exec.Command("git", "-C", checkClone, "config", "user.name", "Other").CombinedOutput()
+	_, _ = exec.Command("git", "-C", checkClone, "config", "user.email", "other@local").CombinedOutput()
+	_, _ = exec.Command("git", "-C", checkClone, "add", "-A").CombinedOutput()
+	_, _ = exec.Command("git", "-C", checkClone, "commit", "-m", "remote concurrent update").CombinedOutput()
+	if out, err := exec.Command("git", "-C", checkClone, "push", "origin", "main").CombinedOutput(); err != nil {
+		t.Fatalf("simulate remote push failed: %s (%v)", string(out), err)
+	}
+	locCloudFile := cloudVault.LocalPath(sampleRel)
+	locOrig, _ := os.ReadFile(locCloudFile)
+	_ = os.WriteFile(locCloudFile, append(locOrig, []byte("- [10:06] **人工(我方)**：本地并行写入消息 <!-- mid:m_local_git -->\n")...), 0600)
+
+	if _, _, err := cloudVault.SyncAllWithGitHub(context.Background(), cloudCfg, cloudPB); err != nil {
+		t.Fatalf("expected git_ssh concurrent merge push to succeed, got err=%v", err)
+	}
+	mergedLocal, _ := os.ReadFile(locCloudFile)
+	if !strings.Contains(string(mergedLocal), "m_remote_git") || !strings.Contains(string(mergedLocal), "m_local_git") {
+		t.Fatalf("expected lossless git_ssh merge retaining both remote and local mids, got:\n%s", string(mergedLocal))
+	}
+
+	// 5. Brand-new Desktop PC #2 (ZERO GitHub Token!) pulls all 5 private chats & playbook cleanly from Cloud!
+	desktop2Dir := t.TempDir()
+	desktop2Vault := NewVaultService(nil, desktop2Dir)
+	desktop2PB := NewPlaybookBanditStore(nil, desktop2Dir, desktop2Vault)
+	_, pulled2, err := desktop2Vault.SyncAllWithGitHub(context.Background(), desktop1Cfg, desktop2PB)
+	if err != nil || pulled2 < 6 {
+		t.Fatalf("expected new PC #2 zero-token relay pull to restore >=6 files, got pulled=%d err=%v", pulled2, err)
+	}
+	d2Snap := desktop2Vault.Snapshot(desktop1Cfg)
+	if d2Snap.ArchivedPrivateChats != 5 || !d2Snap.RemoteGitHubMirror || d2Snap.RemoteGitHubRepo != "demo-org/private-vault" {
+		t.Fatalf("expected desktop #2 to have 5 chats & reflect cloud GitHub mirror status, got %+v", d2Snap)
+	}
+}
+
 
 
 

@@ -2056,6 +2056,12 @@
       background: #ecfeff;
       border: 1px solid #a5f3fc;
       color: #155e75;
+      white-space: pre-line;
+    }
+    .ai-mem-banner.emerald {
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+      color: #065f46;
     }
     .ai-mem-banner.empty {
       background: #fffbeb;
@@ -3087,12 +3093,12 @@
             </div>
           </div>
 
-          <!-- Node 🏛️: Private GitHub Knowledge Vault & Probabilistic Playbook Bank (v2.0.0) -->
+          <!-- Node 🏛️: Private Knowledge Vault & Probabilistic Playbook Bank (v2.0.1 Zero-Token Auto-Upload) -->
           <div id="node-ai-vault" class="m-node collapsed" data-node-id="node-ai-vault" style="--nc:var(--c-emerald);">
             <div class="m-node-head" onclick="toggleMindNode('node-ai-vault')">
               <div class="m-node-head-l">
                 <span class="m-step-ico" style="font-size:11px;">🏛️</span>
-                <span class="m-node-title">私有 GitHub 知识仓库 &amp; 概率话术库</span>
+                <span class="m-node-title">私有知识仓库 &amp; 概率话术库（免口令全自动）</span>
               </div>
               <div class="m-node-head-r">
                 <span id="sumAIVault" class="mini-badge">0 场景 · 0 已毕业</span>
@@ -3101,24 +3107,12 @@
             </div>
             <div class="m-node-body">
               <div id="aiVaultStatusBanner" class="ai-mem-banner empty">
-                未配置私有 GitHub 仓库（仍会完整保存在本机镜像 data/vault_cache/；填写私有仓库与 Token 后默认全自动后台上传完整聊天记录与人工概率库，严禁上传公开仓库）。
+                正在检测自动上传通道...（完整聊天始终自动保存在本机私有镜像 data/vault_cache/）
               </div>
-              <div class="row-2" style="grid-template-columns:1fr 82px;align-items:end;">
-                <div>
-                  <label class="field-label">私有 GitHub 仓库（严格校验 private: true）</label>
-                  <input type="text" id="ai_reply_vault_repo" placeholder="例如：owner/private-chat-vault" />
-                </div>
-                <div>
-                  <label class="field-label">分支</label>
-                  <input type="text" id="ai_reply_vault_branch" value="main" placeholder="main" />
-                </div>
-              </div>
-              <div class="field">
-                <label class="field-label">GitHub Token（仅需该私有库 Contents 读写权限 · 本机 0600 私有保存）</label>
-                <div class="ai-account-pw-wrap">
-                  <input type="password" id="ai_reply_vault_token" autocomplete="off" placeholder="github_pat_...（导出 .zip 备份自动剥离清零）" />
-                  <button type="button" class="btn btn-outline btn-xs" style="padding:0 7px;flex-shrink:0;" onclick="toggleSecretInput('ai_reply_vault_token', this)">显示</button>
-                </div>
+              <div class="ai-sub-actions" style="flex-wrap:wrap;">
+                <button type="button" id="btnAIVaultSync" class="btn btn-primary btn-xs" onclick="syncAIVaultNow()">☁️ 立即全量同步（含积压记录）</button>
+                <button type="button" id="btnAIVaultTest" class="btn btn-soft-primary btn-xs" onclick="testAIVaultConnection()">🔒 检测同步通道</button>
+                <button type="button" id="btnAIVaultJumpCloud" class="btn btn-outline btn-xs hidden" onclick="switchSidebarTab('logs');setTimeout(()=>jumpToMindNode('node-logs-sync'),60);">🔗 连接云端(免填口令)</button>
               </div>
               <div style="display:flex;flex-direction:column;gap:3px;">
                 <label class="check-item" style="color:#065f46;font-weight:700;">
@@ -3148,10 +3142,31 @@
                   <input type="number" id="ai_reply_prob_auto_min_score" min="0.55" max="0.95" step="0.01" value="0.72" />
                 </div>
               </div>
-              <div class="ai-sub-actions">
-                <button type="button" id="btnAIVaultTest" class="btn btn-soft-primary btn-xs" onclick="testAIVaultConnection()">🔒 校验私有库权限</button>
-                <button type="button" id="btnAIVaultSync" class="btn btn-primary btn-xs" onclick="syncAIVaultNow()">☁️ 立即双向同步仓库</button>
-              </div>
+              <details id="aiVaultAdvancedGitHub" class="source-cfg" style="margin-top:2px;">
+                <summary>🔧 高级设置：无云服务器时直连 GitHub 私有仓库（已连云端可免填）</summary>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                  <div style="font-size:11px;color:var(--muted);line-height:1.45;">
+                    桌面端已连接 AutoChat 云端服务器时，会自动通过云端免口令全自动上传并镜像到你的私有 GitHub 仓库，以下 3 项无需填写。仅在没有云端服务器、希望本机直连 GitHub 时才需要填写：
+                  </div>
+                  <div class="row-2" style="grid-template-columns:1fr 82px;align-items:end;">
+                    <div>
+                      <label class="field-label">私有 GitHub 仓库（严格校验 private: true）</label>
+                      <input type="text" id="ai_reply_vault_repo" placeholder="例如：owner/private-chat-vault" />
+                    </div>
+                    <div>
+                      <label class="field-label">分支</label>
+                      <input type="text" id="ai_reply_vault_branch" value="main" placeholder="main" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label class="field-label">GitHub Token（可选 · 仅无云服务器直连时需要，导出 .zip 自动清零）</label>
+                    <div class="ai-account-pw-wrap">
+                      <input type="password" id="ai_reply_vault_token" autocomplete="off" placeholder="已连云端可留空；直连时填 github_pat_..." />
+                      <button type="button" class="btn btn-outline btn-xs" style="padding:0 7px;flex-shrink:0;" onclick="toggleSecretInput('ai_reply_vault_token', this)">显示</button>
+                    </div>
+                  </div>
+                </div>
+              </details>
 
               <!-- Sub-2ms 3-Tier Lookup Simulator -->
               <div class="ai-mem-test-box" style="margin-top:4px;border-color:rgba(16,185,129,0.28);background:rgba(16,185,129,0.04);">
@@ -4103,7 +4118,12 @@ function doPost(e) {
       const pbTotal = (aiPlaybookCache && typeof aiPlaybookCache.total_scenes === 'number') ? aiPlaybookCache.total_scenes : 0;
       const pbGrad = (aiPlaybookCache && typeof aiPlaybookCache.graduated_scenes === 'number') ? aiPlaybookCache.graduated_scenes : 0;
       const vPending = (aiVaultCache && typeof aiVaultCache.pending_uploads === 'number') ? aiVaultCache.pending_uploads : 0;
-      const vSuffix = vPending > 0 ? (' · 待传 ' + vPending) : ((aiVaultCache && aiVaultCache.verified_private) ? ' · 私有库✓' : '');
+      const vMode = (aiVaultCache && aiVaultCache.transport_mode) || '';
+      const vSuffix = vPending > 0
+        ? (' · 待传 ' + vPending)
+        : (vMode === 'cloud_relay'
+            ? ' · 免密云端✓'
+            : (vMode === 'git_ssh' ? ' · 私有库免密✓' : ((aiVaultCache && aiVaultCache.verified_private) ? ' · 私有库✓' : '')));
       setBadge('sumAIVault', pbTotal + ' 场景 · ' + pbGrad + ' 已毕业' + vSuffix);
       const fuAutoOn = !!(document.getElementById('ai_reply_followup_auto_enabled') && document.getElementById('ai_reply_followup_auto_enabled').checked);
       const fuCap = parseInt((document.getElementById('ai_reply_followup_daily_cap') && document.getElementById('ai_reply_followup_daily_cap').value) || '15', 10) || 15;
@@ -8018,23 +8038,41 @@ function doPost(e) {
       if (!vault) return;
       aiVaultCache = vault;
       const banner = document.getElementById('aiVaultStatusBanner');
+      const jumpBtn = document.getElementById('btnAIVaultJumpCloud');
+      const mode = vault.transport_mode || (vault.configured ? 'github_pat' : 'local_only');
+      if (jumpBtn) {
+        jumpBtn.classList.toggle('hidden', mode !== 'local_only');
+      }
       if (banner) {
         const stats = '本机镜像：私聊 ' + (vault.archived_private_chats || 0) + ' 个 · 群聊 ' + (vault.archived_group_chats || 0) + ' 个 · 消息 ' + (vault.archived_messages || 0) + ' 条';
-        const pend = vault.pending_uploads > 0 ? (' · 待上传队列 ' + vault.pending_uploads + ' 个文件') : ' · 已全部同步';
-        if (vault.configured && vault.verified_private) {
-          banner.className = 'ai-mem-banner';
-          let txt = '🔒 已校验私有仓库：' + (vault.repo || '-') + '（分支 ' + (vault.branch || 'main') + ' · private: true · ' + (vault.auto_upload ? '全自动上传已开启' : '仅手动同步') + '）\n' + stats + pend;
-          if (vault.last_upload_at) txt += ' · 最近上传 ' + vault.last_upload_at;
+        const pend = vault.pending_uploads > 0 ? (' · 待传 ' + vault.pending_uploads + ' 个文件') : ' · 已全部同步';
+        const lastT = vault.last_upload_at ? (' · 最近上传 ' + vault.last_upload_at) : (vault.last_sync_at ? (' · 最近同步 ' + vault.last_sync_at) : '');
+        if (mode === 'cloud_relay') {
+          banner.className = 'ai-mem-banner emerald';
+          const mirrorTxt = vault.remote_github_mirror
+            ? ('（云端已自动镜像 GitHub 私有库' + (vault.remote_github_repo ? (' ' + vault.remote_github_repo) : '') + ' ✓）')
+            : '（复用你的云端连接 · 无需填 GitHub Token）';
+          let txt = '☁️ 已开启免口令云端全自动上传' + mirrorTxt + '\n' + stats + pend + lastT;
+          if (vault.last_error) txt += '\n提示：' + vault.last_error;
+          banner.textContent = txt;
+        } else if (mode === 'git_ssh') {
+          banner.className = 'ai-mem-banner emerald';
+          let txt = '🔒 已绑定私有库免密密钥（SSH Deploy Key · 永不过期 · 全自动同步）：' + (vault.repo || '-') + '（分支 ' + (vault.branch || 'main') + '）\n' + stats + pend + lastT;
+          if (vault.last_error) txt += '\n提示：' + vault.last_error;
+          banner.textContent = txt;
+        } else if (vault.configured && vault.verified_private) {
+          banner.className = 'ai-mem-banner emerald';
+          let txt = '🔒 已校验私有 GitHub 仓库：' + (vault.repo || '-') + '（分支 ' + (vault.branch || 'main') + ' · private: true · ' + (vault.auto_upload ? '全自动上传已开启' : '仅手动同步') + '）\n' + stats + pend + lastT;
           if (vault.last_error) txt += '\n最近异常：' + vault.last_error;
           banner.textContent = txt;
         } else if (vault.configured) {
           banner.className = 'ai-mem-banner empty';
-          let txt = '已填写私有仓库 ' + (vault.repo || '-') + '（等待首次私有校验/上传）\n' + stats + pend;
+          let txt = '已填写私有仓库 ' + (vault.repo || '-') + '（等待首次校验/同步）\n' + stats + pend;
           if (vault.last_error) txt += '\n提示：' + vault.last_error;
           banner.textContent = txt;
         } else {
           banner.className = 'ai-mem-banner empty';
-          let txt = '未配置 GitHub Token（完整聊天仍自动存入本机私有镜像 data/vault_cache/；填写私有库与 Token 后默认全自动后台上传，严禁上传公开仓库）。\n' + stats;
+          let txt = '当前仅存本机私有镜像（未连接云端，无需填 GitHub 口令——点下方「🔗 连接云端(免填口令)」填一次你的云端地址即可全自动上传本机全部积压记录！）。\n' + stats;
           if (vault.last_error) txt += '\n提示：' + vault.last_error;
           banner.textContent = txt;
         }
@@ -8212,9 +8250,9 @@ function doPost(e) {
         const data = await res.json();
         if (data.vault) renderAIVaultState(data.vault);
         if (data.ok) {
-          showToast('🔒 校验通过！' + (data.repo || cfg.ai_reply_vault_repo) + ' 确认为私有仓库（private: true），可安全自动上传！');
+          showToast('✅ ' + (data.message || ('校验通过！' + (data.repo || cfg.ai_reply_vault_repo) + ' 可安全自动上传！')));
         } else {
-          showToast('校验拦截：' + (data.error || '未知错误'));
+          showToast('检测提示：' + (data.error || '未知错误'));
         }
       } catch (e) {
         showToast('校验异常：' + e.message);
