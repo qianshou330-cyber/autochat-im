@@ -16,11 +16,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 )
+
+var memoryNowFunc = func() time.Time { return time.Now().In(chinaFixedLoc) }
 
 const (
 	memoryArchiveFileName = "memory_archive.md"
@@ -194,19 +197,20 @@ func recordMemorySyncError(appDir, errMsg string) MemoryMeta {
 	return meta
 }
 
-// NormalizeGoogleDocsSyncURL turns standard Google Docs share/edit links into plain-text export URLs
-// while keeping Google Apps Script Web App links and direct Markdown/TXT URLs intact.
+// NormalizeGoogleDocsSyncURL turns standard Google Docs share/edit links into Markdown export URLs
+// (preserving headings, tables, and bold scenario bullets for precision retrieval) while keeping
+// explicit export formats, Google Apps Script Web App links, and direct HTTPS URLs intact.
 func NormalizeGoogleDocsSyncURL(rawURL string) string {
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
 		return ""
 	}
 	if m := googleDocIDRe.FindStringSubmatch(u); len(m) == 2 {
-		// Already an export URL with format specified? Keep it.
+		// Already an export URL with format specified? Keep it as authored.
 		if strings.Contains(u, "/export") && strings.Contains(u, "format=") {
 			return u
 		}
-		return "https://docs.google.com/document/d/" + m[1] + "/export?format=txt"
+		return "https://docs.google.com/document/d/" + m[1] + "/export?format=md"
 	}
 	if m := driveFileIDRe.FindStringSubmatch(u); len(m) == 2 {
 		return "https://drive.google.com/uc?export=download&id=" + m[1]
@@ -214,7 +218,32 @@ func NormalizeGoogleDocsSyncURL(rawURL string) string {
 	return u
 }
 
-// SyncMemoryFromURL fetches the latest memory document from Google Docs export URL,
+func fetchRemoteMemoryBytes(ctx context.Context, fetchURL string) ([]byte, int, string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fetchURL, nil)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "text/markdown, text/plain, application/json;q=0.8, */*;q=0.5")
+
+	client := &http.Client{Timeout: 25 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMemorySyncBytes+1))
+	if err != nil {
+		return nil, resp.StatusCode, resp.Header.Get("Content-Type"), err
+	}
+	return body, resp.StatusCode, resp.Header.Get("Content-Type"), nil
+}
+
+// SyncMemoryFromURL fetches the latest memory document from Google Docs export URL (default Markdown),
 // private Google Apps Script Web App URL, or raw HTTPS URL, rejecting HTML login pages.
 func SyncMemoryFromURL(ctx context.Context, appDir, rawURL string) (MemoryMeta, bool, error) {
 	fetchURL := NormalizeGoogleDocsSyncURL(rawURL)
@@ -226,31 +255,20 @@ func SyncMemoryFromURL(ctx context.Context, appDir, rawURL string) (MemoryMeta, 
 		return MemoryMeta{}, false, errors.New("同步链接格式无效，仅支持 http:// 或 https:// 地址")
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fetchURL, nil)
-	if err != nil {
-		return MemoryMeta{}, false, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "text/plain, text/markdown, application/json;q=0.8, */*;q=0.5")
-
-	client := &http.Client{Timeout: 25 * time.Second}
-	resp, err := client.Do(req)
+	body, statusCode, contentType, err := fetchRemoteMemoryBytes(ctx, fetchURL)
 	if err != nil {
 		meta := recordMemorySyncError(appDir, "网络拉取失败: "+err.Error())
 		return meta, false, fmt.Errorf("拉取云端记忆档案失败: %w", err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMemorySyncBytes+1))
-	if err != nil {
-		meta := recordMemorySyncError(appDir, "读取响应失败: "+err.Error())
-		return meta, false, fmt.Errorf("读取云端档案失败: %w", err)
+	// If Google Docs Markdown export ever returns a non-2xx error, transparently retry plain-text export once.
+	if (statusCode < 200 || statusCode >= 300) && strings.Contains(fetchURL, "/export?format=md") {
+		txtURL := strings.Replace(fetchURL, "/export?format=md", "/export?format=txt", 1)
+		if fbBody, fbCode, fbCT, fbErr := fetchRemoteMemoryBytes(ctx, txtURL); fbErr == nil && fbCode >= 200 && fbCode < 300 {
+			body, statusCode, contentType = fbBody, fbCode, fbCT
+		}
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := fmt.Sprintf("远端返回 HTTP %d（若为 Google 文档请检查是否开启「知道链接的人可查看」，或使用私有 Apps Script 同步地址）", resp.StatusCode)
+	if statusCode < 200 || statusCode >= 300 {
+		msg := fmt.Sprintf("远端返回 HTTP %d（若为 Google 文档请检查是否开启「知道链接的人可查看」，或使用私有 Apps Script 同步地址）", statusCode)
 		meta := recordMemorySyncError(appDir, msg)
 		return meta, false, errors.New(msg)
 	}
@@ -285,7 +303,7 @@ func SyncMemoryFromURL(ctx context.Context, appDir, rawURL string) (MemoryMeta, 
 	}
 
 	// Reject Google Sign-In / HTML error pages so existing local memory is never wiped!
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	ct := strings.ToLower(contentType)
 	if strings.Contains(ct, "text/html") || htmlTagCheckRe.MatchString(trimmed) ||
 		strings.Contains(strings.ToLower(trimmed), "accounts.google.com/servicelogin") ||
 		strings.Contains(strings.ToLower(trimmed), "<title>google docs") {
@@ -302,27 +320,182 @@ func SyncMemoryFromURL(ctx context.Context, appDir, rawURL string) (MemoryMeta, 
 	return SaveMemoryArchive(appDir, trimmed, "remote_url", rawURL)
 }
 
-// BuildEffectiveMemoryPrompt prepares the memory archive for the LLM system prompt.
-// Normal archives (< 48,000 runes) are injected 100% verbatim; huge archives are smartly budgeted.
-func BuildEffectiveMemoryPrompt(fullText, contactName string, maxRunes int) string {
+// BuildFocusedMemoryPromptDetailed eliminates context rot and 48k hard truncation on growing archives (v1.8.0+):
+// - Preserves 100% of persona/goals, core rules, playbooks, daily briefings, Quick Q&As, and learned addenda.
+// - Keeps ONLY the profile chunk(s) matching contactName, filtering out unrelated customers' histories and routine changelog boilerplate.
+// - Falls back to verbatim injection for tiny or plain-text archives so small fixtures remain untouched.
+func BuildFocusedMemoryPromptDetailed(fullText, contactName string, maxRunes int) (string, int, int, int, int) {
 	text := strings.TrimSpace(fullText)
 	if text == "" {
-		return ""
+		return "", 0, 0, 0, 0
 	}
 	if maxRunes <= 0 {
 		maxRunes = 48000
 	}
-	runes := []rune(text)
-	if len(runes) <= maxRunes {
-		return text
+	rawRunes := []rune(text)
+	rawChars := len(rawRunes)
+
+	chunks := SplitMemoryArchiveChunks(text)
+	profileCount := 0
+	logCount := 0
+	for _, ch := range chunks {
+		switch ch.Kind {
+		case "profile":
+			profileCount++
+		case "log":
+			logCount++
+		}
 	}
-	// Preserve opening (role & profiles) and closing (style & core playbook) when oversized.
-	headLen := maxRunes * 6 / 10
-	tailLen := maxRunes - headLen - 40
-	if tailLen < 1000 {
-		return string(runes[:maxRunes])
+
+	// Small/plain archives without multi-profile or changelog noise stay verbatim.
+	if len(chunks) < 3 || (rawChars <= 4000 && profileCount < 2 && logCount == 0) {
+		if rawChars <= maxRunes {
+			return text, rawChars, rawChars, 0, 0
+		}
+		headLen := maxRunes * 6 / 10
+		tailLen := maxRunes - headLen - 40
+		if tailLen < 1000 {
+			out := string(rawRunes[:maxRunes])
+			return out, rawChars, len([]rune(out)), 0, 0
+		}
+		out := string(rawRunes[:headLen]) + "\n\n...(档案过长，已自动保留首尾核心规则与风格部分)...\n\n" + string(rawRunes[rawChars-tailLen:])
+		return out, rawChars, len([]rune(out)), 0, 0
 	}
-	return string(runes[:headLen]) + "\n\n...(档案过长，已自动保留首尾核心规则与风格部分)...\n\n" + string(runes[len(runes)-tailLen:])
+
+	contactKeys := extractContactNameKeys(contactName)
+	matchesContact := func(ch MemoryChunk) bool {
+		if len(contactKeys) == 0 {
+			return false
+		}
+		headLow := strings.ToLower(ch.SectionPath + " " + ch.Title)
+		bodyLow := strings.ToLower(ch.Content)
+		for _, ck := range contactKeys {
+			if strings.Contains(headLow, ck) || strings.Contains(bodyLow, ck) {
+				return true
+			}
+		}
+		return false
+	}
+
+	kept := make([]MemoryChunk, 0, len(chunks))
+	skippedProfiles := 0
+	skippedLogs := 0
+	for _, ch := range chunks {
+		switch ch.Kind {
+		case "profile":
+			if matchesContact(ch) {
+				kept = append(kept, ch)
+			} else {
+				skippedProfiles++
+			}
+		case "log":
+			skippedLogs++
+		default:
+			kept = append(kept, ch)
+		}
+	}
+
+	// Safety net: never drop everything if a document happened to be categorized purely as profile/log.
+	if len(kept) == 0 {
+		if rawChars <= maxRunes {
+			return text, rawChars, rawChars, 0, 0
+		}
+		out := string(rawRunes[:maxRunes])
+		return out, rawChars, len([]rune(out)), 0, 0
+	}
+
+	renderChunks := func(list []MemoryChunk) string {
+		var sb strings.Builder
+		if skippedProfiles > 0 || skippedLogs > 0 {
+			sb.WriteString(fmt.Sprintf("（智能聚焦模式：已 100%% 保留角色设定、核心规则、实战话术、每日讲话、快捷问答及当前客户档案，自动过滤 %d 位无关客户私聊档案与 %d 条旧建档日志，杜绝串客与漏读）\n\n", skippedProfiles, skippedLogs))
+		}
+		lastHead := ""
+		for _, ch := range list {
+			sec := strings.TrimSpace(ch.SectionPath)
+			if sec != "" && sec != lastHead {
+				sb.WriteString("### " + sec + "\n")
+				lastHead = sec
+			}
+			sb.WriteString(strings.TrimSpace(ch.Content))
+			sb.WriteString("\n\n")
+		}
+		return strings.TrimSpace(sb.String())
+	}
+
+	focused := renderChunks(kept)
+	focusedChars := len([]rune(focused))
+	if focusedChars <= maxRunes {
+		return focused, rawChars, focusedChars, skippedProfiles, skippedLogs
+	}
+
+	// If even the denoised core exceeds maxRunes, retain highest-priority chunks first without losing rules/briefings/QAs.
+	kindRank := func(k string) int {
+		switch k {
+		case "briefing":
+			return 0
+		case "quick_qa":
+			return 1
+		case "learned":
+			return 2
+		case "profile":
+			return 3
+		case "rule":
+			return 4
+		case "general":
+			return 5
+		case "playbook":
+			return 6
+		default:
+			return 7
+		}
+	}
+	type rankedChunk struct {
+		origIdx int
+		rank    int
+		runes   int
+		ch      MemoryChunk
+	}
+	ranked := make([]rankedChunk, len(kept))
+	for i, ch := range kept {
+		ranked[i] = rankedChunk{
+			origIdx: i,
+			rank:    kindRank(ch.Kind),
+			runes:   len([]rune(ch.SectionPath)) + len([]rune(ch.Content)) + 8,
+			ch:      ch,
+		}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].rank != ranked[j].rank {
+			return ranked[i].rank < ranked[j].rank
+		}
+		return ranked[i].origIdx < ranked[j].origIdx
+	})
+	selected := make([]rankedChunk, 0, len(ranked))
+	budget := maxRunes - 120
+	used := 0
+	for _, rc := range ranked {
+		if used+rc.runes > budget && len(selected) > 0 {
+			continue
+		}
+		selected = append(selected, rc)
+		used += rc.runes
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i].origIdx < selected[j].origIdx })
+	finalList := make([]MemoryChunk, len(selected))
+	for i, rc := range selected {
+		finalList[i] = rc.ch
+	}
+	focused = renderChunks(finalList)
+	if fr := []rune(focused); len(fr) > maxRunes {
+		focused = string(fr[:maxRunes])
+	}
+	return focused, rawChars, len([]rune(focused)), skippedProfiles, skippedLogs
+}
+
+// BuildEffectiveMemoryPrompt prepares a focused, denoised memory prompt for the LLM system instruction.
+func BuildEffectiveMemoryPrompt(fullText, contactName string, maxRunes int) string {
+	focused, _, _, _, _ := BuildFocusedMemoryPromptDetailed(fullText, contactName, maxRunes)
+	return focused
 }
 
 // LoadLearnedMemory reads the human-approved incremental learning archive (memory_learned.md).
@@ -433,6 +606,217 @@ func MergeMemoryWithQuickQAs(base string, qas []QuickQAItem) string {
 func LoadCombinedMemoryArchiveWithQuickQAs(appDir string, qas []QuickQAItem) (string, MemoryMeta) {
 	combined, meta := LoadCombinedMemoryArchive(appDir)
 	merged := MergeMemoryWithQuickQAs(combined, qas)
+	if strings.TrimSpace(merged) != "" {
+		meta.HasContent = true
+	}
+	return merged, meta
+}
+
+func formatBriefingDateAliases(dateStr string) (string, string) {
+	s := strings.TrimSpace(dateStr)
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		m := int(t.Month())
+		d := t.Day()
+		zh := fmt.Sprintf("%d月%d日", m, d)
+		aliases := fmt.Sprintf("%04d-%02d-%02d / %02d-%02d / %d月%d日 / %d月%d号 / %d.%d",
+			t.Year(), m, d, m, d, m, d, m, d, m, d)
+		return zh, aliases
+	}
+	return s, s
+}
+
+func relativeChineseDayLabel(dateStr string, now time.Time) string {
+	t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(dateStr), chinaFixedLoc)
+	if err != nil {
+		return ""
+	}
+	nowDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, chinaFixedLoc)
+	diffDays := int(math.Round(nowDay.Sub(t).Hours() / 24.0))
+	switch diffDays {
+	case 0:
+		return "今天"
+	case 1:
+		return "昨天"
+	case 2:
+		return "前天"
+	default:
+		return ""
+	}
+}
+
+func splitBriefingPointTopic(kp string) (string, string) {
+	s := strings.TrimSpace(kp)
+	if strings.HasPrefix(s, "[") {
+		if end := strings.Index(s, "]"); end > 1 && end <= 48 {
+			return strings.TrimSpace(s[1:end]), strings.TrimSpace(s[end+1:])
+		}
+	}
+	if strings.HasPrefix(s, "【") {
+		if end := strings.Index(s, "】"); end > len("【") && end <= 72 {
+			return strings.TrimSpace(s[len("【"):end]), strings.TrimSpace(s[end+len("】"):])
+		}
+	}
+	for _, sep := range []string{"：", ":"} {
+		if idx := strings.Index(s, sep); idx > 0 && idx <= 42 {
+			return strings.TrimSpace(s[:idx]), strings.TrimSpace(s[idx+len(sep):])
+		}
+	}
+	return truncateRunes(s, 18), s
+}
+
+// FormatDailyBriefingsMarkdown renders dated group speeches / daily announcements with dual indexing:
+// 1) One dated overview chunk per speech (for date queries like "12月2日/昨天讲了什么");
+// 2) One atomic topic chunk per KeyPoint (for single-topic precision recall without length dilution);
+// 3) One compact verbatim excerpt chunk when RawText contains additional phrasing/quotes.
+func FormatDailyBriefingsMarkdown(items []DailyBriefingItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 【每日讲话 / 群公告永久记忆库（最高优先级）】\n\n")
+	written := 0
+	for _, b := range items {
+		dateStr := strings.TrimSpace(b.Date)
+		title := strings.TrimSpace(b.Title)
+		if title == "" && len(b.KeyPoints) == 0 && strings.TrimSpace(b.RawText) == "" {
+			continue
+		}
+		written++
+		zhDate, aliases := formatBriefingDateAliases(dateStr)
+		if title == "" {
+			if zhDate != "" {
+				title = zhDate + "大群讲话重点"
+			} else {
+				title = "大群讲话重点"
+			}
+		}
+		dateTag := dateStr
+		if zhDate != "" && zhDate != dateStr {
+			dateTag = fmt.Sprintf("%s（%s）", dateStr, zhDate)
+		}
+
+		// 1) Dated overview chunk
+		sb.WriteString(fmt.Sprintf("### 每日讲话总览 · %s：%s\n", dateTag, title))
+		if aliases != "" {
+			sb.WriteString("讲话日期：" + aliases + "\n")
+		}
+		if strings.TrimSpace(b.Speaker) != "" {
+			sb.WriteString("主讲人：" + strings.TrimSpace(b.Speaker) + "\n")
+		}
+		if len(b.KeyPoints) > 0 {
+			sb.WriteString("核心重点：\n")
+			for i, kp := range b.KeyPoints {
+				sb.WriteString(fmt.Sprintf("%d. %s\n", i+1, strings.TrimSpace(kp)))
+			}
+		} else if strings.TrimSpace(b.RawText) != "" {
+			sb.WriteString("讲话要点：" + truncateRunes(b.RawText, 500) + "\n")
+		}
+		sb.WriteString("\n")
+
+		// 2) Atomic topic-tagged knowledge-point chunks for razor-sharp single-question retrieval
+		for _, kp := range b.KeyPoints {
+			kp = strings.TrimSpace(kp)
+			if kp == "" {
+				continue
+			}
+			topic, body := splitBriefingPointTopic(kp)
+			if body == "" {
+				body = kp
+			}
+			sb.WriteString(fmt.Sprintf("#### 每日讲话知识点（%s）· %s\n", dateTag, topic))
+			sb.WriteString(fmt.Sprintf("出处：%s %s\n", aliases, title))
+			sb.WriteString("知识点：" + kp + "\n\n")
+		}
+
+		// 3) Compact verbatim transcript reference chunk for exact quotes/analogies
+		if raw := strings.TrimSpace(b.RawText); raw != "" {
+			sb.WriteString(fmt.Sprintf("#### 每日讲话原话节录（%s）· %s\n", dateTag, truncateRunes(title, 26)))
+			sb.WriteString(truncateRunes(raw, 1400) + "\n\n")
+		}
+	}
+	if written == 0 {
+		return ""
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// FormatRecentBriefingsAlwaysOn produces a compact always-on summary of the latest N daily briefings
+// (tagged with Beijing relative-day labels like 今天/昨天/前天 + M月D日) for top-of-prompt injection.
+func FormatRecentBriefingsAlwaysOn(items []DailyBriefingItem, now time.Time, maxItems int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	if maxItems <= 0 {
+		maxItems = 5
+	}
+	var sb strings.Builder
+	usedRunes := 0
+	const maxTotalRunes = 1800
+	count := 0
+	for _, b := range items {
+		if count >= maxItems || usedRunes >= maxTotalRunes {
+			break
+		}
+		dateStr := strings.TrimSpace(b.Date)
+		zhDate, _ := formatBriefingDateAliases(dateStr)
+		rel := relativeChineseDayLabel(dateStr, now)
+		header := dateStr
+		if zhDate != "" && zhDate != dateStr {
+			header = fmt.Sprintf("%s（%s", dateStr, zhDate)
+			if rel != "" {
+				header += " · " + rel
+			}
+			header += "）"
+		} else if rel != "" {
+			header = fmt.Sprintf("%s（%s）", dateStr, rel)
+		}
+		title := strings.TrimSpace(b.Title)
+		if title == "" {
+			title = "大群讲话"
+		}
+		var block strings.Builder
+		block.WriteString(fmt.Sprintf("【%s｜%s】\n", header, title))
+		if len(b.KeyPoints) > 0 {
+			for _, kp := range b.KeyPoints {
+				kp = strings.TrimSpace(kp)
+				if kp == "" {
+					continue
+				}
+				block.WriteString("· " + truncateRunes(kp, 120) + "\n")
+			}
+		} else if raw := strings.TrimSpace(b.RawText); raw != "" {
+			block.WriteString("· " + truncateRunes(raw, 220) + "\n")
+		}
+		block.WriteString("\n")
+		bStr := block.String()
+		bRunes := len([]rune(bStr))
+		if count > 0 && usedRunes+bRunes > maxTotalRunes {
+			break
+		}
+		sb.WriteString(bStr)
+		usedRunes += bRunes
+		count++
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// MergeMemoryWithBriefings appends formatted Daily Briefings to an existing memory archive string.
+func MergeMemoryWithBriefings(base string, briefings []DailyBriefingItem) string {
+	brMd := FormatDailyBriefingsMarkdown(briefings)
+	base = strings.TrimSpace(base)
+	if brMd == "" {
+		return base
+	}
+	if base == "" {
+		return brMd
+	}
+	return base + "\n\n" + brMd
+}
+
+// LoadCombinedMemoryArchiveAll merges base memory + approved learned addenda + Quick Q&As + Daily Briefings.
+func LoadCombinedMemoryArchiveAll(appDir string, qas []QuickQAItem, briefings []DailyBriefingItem) (string, MemoryMeta) {
+	merged, meta := LoadCombinedMemoryArchiveWithQuickQAs(appDir, qas)
+	merged = MergeMemoryWithBriefings(merged, briefings)
 	if strings.TrimSpace(merged) != "" {
 		meta.HasContent = true
 	}
@@ -717,20 +1101,49 @@ func buildChunkSectionPath(headings [4]string, leafTitle string) string {
 	return strings.Join(parts, " > ")
 }
 
+func isProfileSubFieldTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	return containsAnySubstr(t, "画像", "背景", "进展", "应对", "跟进策略", "跟进要点", "沟通记录", "沟通要点", "备注", "偏好", "联系方式", "家庭", "历史节点", "核心动力", "近期节点")
+}
+
+func isGlobalKnowledgeTitle(title string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	if t == "" {
+		return false
+	}
+	return containsAnySubstr(t,
+		"演讲", "讲话", "每日讲话", "大群会议", "群聊开会", "会议纪要", "群公告",
+		"规则", "制度", "原图", "红线", "口径纠正", "门槛", "锁仓", "底仓", "提现限制", "增值单",
+		"所在地纠正", "称呼", "规范", "微调", "话术", "破冰", "反驳", "时间节点", "入档", "口吻",
+	)
+}
+
 func classifyMemoryChunkKind(sectionPath, title, content string) string {
 	head := strings.ToLower(sectionPath + " " + title)
+	titleLow := strings.ToLower(strings.TrimSpace(title))
 	switch {
 	case containsAnySubstr(head, "快捷标准 q&a", "快捷问答", "标准问答库"):
 		return "quick_qa"
+	case containsAnySubstr(head, "每日讲话", "大群讲话", "大群演讲", "群聊讲话", "群公告", "会议纪要") ||
+		(containsAnySubstr(titleLow, "演讲", "讲话", "大群会议记录") && !containsAnySubstr(titleLow, "建档")):
+		return "briefing"
 	case containsAnySubstr(head, "人工审核", "学习增量", "实战学习", "审核归档"):
 		return "learned"
+	case containsAnySubstr(titleLow, "建档") && !containsAnySubstr(titleLow, "话术", "规则", "演讲", "讲话"):
+		return "log"
+	case mdProfileItemHeadRe.MatchString(titleLow) ||
+		(containsAnySubstr(head, "对象档案", "跟进对象", "客户档案", "重点跟进", "重点对象", "个人档案", "联系人档案", "客户画像", "单客") &&
+			!isGlobalKnowledgeTitle(titleLow) && !containsAnySubstr(head, "话术", "方法", "模板")):
+		return "profile"
+	case containsAnySubstr(titleLow, "规则", "制度", "原图", "红线", "口径纠正", "门槛", "锁仓", "底仓", "提现限制", "增值单", "所在地纠正", "称呼", "规范", "时间节点", "入档"):
+		return "rule"
+	case containsAnySubstr(titleLow, "话术", "反驳", "破冰", "口吻", "微调", "语气库"):
+		return "playbook"
 	case containsAnySubstr(head, "更新记录", "协作与更新", "版本记录", "修改日志", "修订记录", "变更记录", "交接记录", "待办清单", "更新日志"):
 		return "log"
-	case mdProfileItemHeadRe.MatchString(head) || containsAnySubstr(head, "对象档案", "跟进对象", "客户档案", "重点跟进", "重点对象", "个人档案", "联系人档案", "客户画像", "单客"):
-		if !containsAnySubstr(head, "话术", "方法", "模板") {
-			return "profile"
-		}
-		return "playbook"
 	case containsAnySubstr(head, "话术", "方法", "实战", "应对", "异议", "质疑", "反驳", "拓展", "沟通", "技巧", "模板", "示例", "问答", "faq", "场景", "破冰", "激励", "分享", "发圈", "带团队"):
 		return "playbook"
 	case containsAnySubstr(head, "规则", "制度", "奖励", "报销", "补贴", "补助", "分润", "返佣", "提现", "充值", "流程", "标准", "政策", "阶梯", "机制", "条件", "待遇", "扶持", "支持", "表"):
@@ -751,8 +1164,8 @@ func containsAnySubstr(s string, subs ...string) bool {
 	return false
 }
 
-// SplitMemoryArchiveChunks parses a Markdown memory archive (including learned addenda)
-// into fine-grained scenario, rule, table, and profile chunks with hierarchical breadcrumbs.
+// SplitMemoryArchiveChunks parses a Markdown memory archive (including learned addenda, Quick Q&As,
+// and Daily Briefings) into fine-grained scenario, rule, table, briefing, and profile chunks.
 func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
 	text := strings.TrimSpace(strings.ReplaceAll(fullText, "\r\n", "\n"))
 	if text == "" {
@@ -764,6 +1177,7 @@ func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
 	var chunks []MemoryChunk
 
 	curLeaf := ""
+	inProfileLeaf := false
 	var buf []string
 
 	flush := func() {
@@ -771,10 +1185,12 @@ func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
 		buf = nil
 		if body == "" || mdDividerOnlyRe.MatchString(body) {
 			curLeaf = ""
+			inProfileLeaf = false
 			return
 		}
 		if len([]rune(body)) < 8 {
 			curLeaf = ""
+			inProfileLeaf = false
 			return
 		}
 		title := curLeaf
@@ -795,6 +1211,7 @@ func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
 			Kind:        kind,
 		})
 		curLeaf = ""
+		inProfileLeaf = false
 	}
 
 	isTableRow := func(trimmed string) bool {
@@ -863,13 +1280,20 @@ func SplitMemoryArchiveChunks(fullText string) []MemoryChunk {
 			continue
 		}
 
-		// 4) Top-level bold scenario/item bullet (no leading indentation):
-		// e.g. "- **市场拓展方法**：..." or "1. **常见质疑反驳**：..."
+		// 4) Top-level or 2-space-indented bold scenario/item bullet (handles Google Docs Markdown exports):
+		// - Keep genuine profile sub-fields ("背景与进展", "应对要点") merged inside their parent customer profile.
+		// - Break out into a fresh independent chunk whenever a 2-space bold bullet is a standalone rule/speech/record!
 		leadingSpaces := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
-		if leadingSpaces <= 1 {
+		if leadingSpaces <= 2 {
 			if m := mdBoldBulletRe.FindStringSubmatch(trimmed); len(m) == 3 {
+				candidateLeaf := cleanMarkdownHeading(m[1])
+				if leadingSpaces >= 2 && inProfileLeaf && isProfileSubFieldTitle(candidateLeaf) {
+					buf = append(buf, rawLine)
+					continue
+				}
 				flush()
-				curLeaf = cleanMarkdownHeading(m[1])
+				curLeaf = candidateLeaf
+				inProfileLeaf = mdProfileItemHeadRe.MatchString(curLeaf)
 				buf = append(buf, rawLine)
 				continue
 			}
@@ -895,14 +1319,14 @@ var commonChineseStopBigrams = map[string]struct{}{
 	"咱们": {}, "自己": {}, "现在": {}, "就是": {}, "还是": {}, "已经": {}, "因为": {},
 	"所以": {}, "如果": {}, "但是": {}, "然后": {}, "没有": {}, "不是": {}, "一个": {},
 	"一些": {}, "比较": {}, "非常": {}, "有点": {}, "真的": {}, "确实": {}, "其实": {},
-	"应该": {}, "知道": {}, "觉得": {}, "感觉": {}, "今天": {}, "明天": {}, "最近": {},
+	"应该": {}, "知道": {}, "觉得": {}, "感觉": {}, "明天": {},
 	"这边": {}, "那边": {}, "哈哈": {}, "好的": {}, "嗯嗯": {}, "谢谢": {}, "您好": {},
 	"你好": {}, "请问": {}, "一下吧": {}, "有没有": {}, "能不能": {}, "是不是": {},
 }
 
 // Universal generic Chinese sales/customer-service synonym clusters (zero private terms).
 // When a customer's query matches any cue in a cluster, companion concepts are added as
-// retrieval expansion tokens so natural phrasing reliably hits formal playbook headings.
+// retrieval expansion tokens so natural phrasing reliably hits formal playbook & briefing chunks.
 var universalScenarioSynonymClusters = [][]string{
 	{
 		"做市场", "搞市场", "跑市场", "发展市场", "发展团队", "市场", "拓客", "拓展", "推广", "拉人", "招人", "拉新",
@@ -912,20 +1336,20 @@ var universalScenarioSynonymClusters = [][]string{
 	{
 		"收益", "赚钱", "赚多少", "盈利", "利润", "回报", "复利", "分红", "利息", "奖励",
 		"提成", "佣金", "返佣", "分润", "补助", "补贴", "工资", "底薪", "收入", "待遇",
-		"政策", "阶梯", "级别", "升级", "业绩",
+		"政策", "阶梯", "级别", "升级", "业绩", "绩效奖", "绩效",
 	},
 	{
 		"报销", "吃饭", "请客", "聚餐", "餐补", "团建", "饭钱", "路费", "油费", "差旅",
-		"车费", "开车", "补贴", "费用", "扶持", "活动", "经费",
+		"车费", "开车", "补贴", "费用", "扶持", "活动", "经费", "工作室", "物资",
 	},
 	{
 		"骗人", "骗子", "骗局", "传销", "资金盘", "跑路", "合法", "合规", "靠谱", "安全",
 		"真假", "质疑", "怀疑", "反驳", "担心", "怕亏", "亏了", "赔了", "亏损", "包赔",
-		"保障", "风控", "稳不稳", "风险", "背书", "信任",
+		"保障", "风控", "稳不稳", "风险", "背书", "信任", "执照", "平安保险", "抖音", "网红带货", "流量",
 	},
 	{
 		"充值", "入金", "打款", "转账", "提现", "提款", "出金", "到账", "手续费", "额度",
-		"加仓", "本金", "钱包", "账户", "绑卡",
+		"加仓", "升仓", "本金", "钱包", "账户", "绑卡",
 	},
 	{
 		"资金不足", "余额不足", "金额不足", "可提现金额不足", "可提金额不足", "提现失败",
@@ -944,6 +1368,30 @@ var universalScenarioSynonymClusters = [][]string{
 		"密码怎么改", "密码在哪改", "怎么改密码", "安全中心", "当前密码", "新密码", "确认密码",
 	},
 	{
+		"讲了什么", "讲啥", "讲了啥", "说了什么", "说了啥", "讲话", "演讲", "开会", "会议",
+		"群里讲", "大群讲", "通知", "公告", "重点", "纪要", "总结", "总览",
+	},
+	{
+		"亏损", "亏了", "赔了", "兜底", "包赔", "补偿", "补亏", "登记损失", "找客服登记",
+		"当天申请", "当天补偿", "过时不候", "隔天", "第二天", "忘了登记", "还能补吗",
+	},
+	{
+		"手续费", "提款手续费", "提现手续费", "手续费高", "扣这么多", "扣得多", "抽成",
+		"为什么收手续费", "兜底", "包赔", "实盘",
+	},
+	{
+		"不分享", "不想分享", "不拉人", "不发展", "不做团队", "会被开除", "会被踢", "强制", "强迫",
+		"投资理念", "合作共赢", "交易为辅", "团队为主", "无本投资", "本金一倍", "提款展示", "保底收入",
+	},
+	{
+		"清退", "退本清退", "冻结", "封号", "虚假报餐", "假报餐", "报假餐", "开小号", "一拖五",
+		"套取福利", "吵闹", "为难客服", "蛮横", "红线", "严肃处理",
+	},
+	{
+		"实盘", "实盘交易", "有亏有赚", "浮动", "月回报", "月收益", "静态收益", "静态",
+		"不能随便加仓", "加仓有要求", "复利升仓", "红利期", "空白市场", "新板块", "官网更新", "官网地址",
+	},
+	{
 		"新人", "新手", "小白", "不会", "没经验", "培训", "学习", "带教", "指导", "开会",
 		"听课", "教程", "步骤", "流程", "操作", "上手", "成长",
 	},
@@ -951,6 +1399,57 @@ var universalScenarioSynonymClusters = [][]string{
 		"没时间", "太忙", "怕被拒绝", "拉不下脸", "不好意思", "没人脉", "朋友不信",
 		"家人反对", "犹豫", "观望", "再看看", "没信心", "坚持", "心态", "鼓励",
 	},
+}
+
+var (
+	dateYMDRe        = regexp.MustCompile(`(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:[日号])?`)
+	dateZhMDRe       = regexp.MustCompile(`(\d{1,2})月(\d{1,2})(?:[日号])?`)
+	dateDashMDRe     = regexp.MustCompile(`(?:^|[^0-9])(0?[1-9]|1[0-2])[-](0?[1-9]|[12]\d|3[01])(?:$|[^0-9])`)
+	briefingAskCueRe = regexp.MustCompile(`讲了什么|讲啥|讲了啥|说了什么|说了啥|讲话|演讲|开会|会议|群里讲|大群讲|重点|纪要|总结|公告|通知`)
+)
+
+// extractCanonicalDateTags extracts normalized "dMMDD" tags (e.g. "d1202") from explicit calendar dates,
+// and optionally expands Beijing relative day words (今天/昨天/昨晚/前天) when expandRelative is true.
+func extractCanonicalDateTags(raw string, now time.Time, expandRelative bool) (map[string]bool, bool) {
+	tags := make(map[string]bool)
+	hasExplicit := false
+	addMD := func(m, d int, explicit bool) {
+		if m >= 1 && m <= 12 && d >= 1 && d <= 31 {
+			tags[fmt.Sprintf("d%02d%02d", m, d)] = true
+			if explicit {
+				hasExplicit = true
+			}
+		}
+	}
+	for _, m := range dateYMDRe.FindAllStringSubmatch(raw, -1) {
+		mo, _ := strconv.Atoi(m[2])
+		dy, _ := strconv.Atoi(m[3])
+		addMD(mo, dy, true)
+	}
+	for _, m := range dateZhMDRe.FindAllStringSubmatch(raw, -1) {
+		mo, _ := strconv.Atoi(m[1])
+		dy, _ := strconv.Atoi(m[2])
+		addMD(mo, dy, true)
+	}
+	for _, m := range dateDashMDRe.FindAllStringSubmatch(raw, -1) {
+		mo, _ := strconv.Atoi(m[1])
+		dy, _ := strconv.Atoi(m[2])
+		addMD(mo, dy, true)
+	}
+	if expandRelative {
+		if containsAnySubstr(raw, "今天", "今日", "今晚") {
+			addMD(int(now.Month()), now.Day(), false)
+		}
+		if containsAnySubstr(raw, "昨天", "昨日", "昨晚", "昨儿") {
+			y := now.AddDate(0, 0, -1)
+			addMD(int(y.Month()), y.Day(), false)
+		}
+		if containsAnySubstr(raw, "前天", "前日", "前晚") {
+			b := now.AddDate(0, 0, -2)
+			addMD(int(b.Month()), b.Day(), false)
+		}
+	}
+	return tags, hasExplicit
 }
 
 func normalizeRetrievalText(s string) string {
@@ -1098,7 +1597,7 @@ func isLowSignalCustomerText(text string) bool {
 	}
 	if len([]rune(core)) <= 2 {
 		// Short 2-char domain terms like "报销"/"提现"/"发圈"/"市场" still carry real intent.
-		if containsAnySubstr(core, "市场", "报销", "提现", "提款", "发圈", "骗人", "收益", "复利", "加仓", "团队", "拓展", "推广", "奖励", "补助", "亏损", "包赔") {
+		if containsAnySubstr(core, "市场", "报销", "提现", "提款", "发圈", "骗人", "收益", "复利", "加仓", "团队", "拓展", "推广", "奖励", "补助", "亏损", "包赔", "开会", "讲话") {
 			return false
 		}
 		return true
@@ -1181,6 +1680,8 @@ func extractRetrievalQueryText(messages []ChatMessageContext) (string, string) {
 
 func chunkKindMultiplier(kind string) float64 {
 	switch kind {
+	case "briefing":
+		return 1.70
 	case "quick_qa":
 		return 1.65
 	case "learned":
@@ -1198,6 +1699,8 @@ func chunkKindMultiplier(kind string) float64 {
 
 func chunkKindDisplayName(kind string) string {
 	switch kind {
+	case "briefing":
+		return "每日讲话永久记忆"
 	case "quick_qa":
 		return "快捷标准 Q&A"
 	case "learned":
@@ -1216,7 +1719,7 @@ func chunkKindDisplayName(kind string) string {
 }
 
 // RetrieveRelevantMemoryChunks runs sub-millisecond local hybrid retrieval over a Markdown
-// memory archive, returning the highest-signal scenario, playbook, rule, and contact-profile
+// memory archive, returning the highest-signal scenario, briefing, playbook, rule, and contact-profile
 // chunks for the current customer conversation.
 func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatMessageContext, maxChunks int) []RetrievedMemoryChunk {
 	chunks := SplitMemoryArchiveChunks(fullText)
@@ -1227,13 +1730,16 @@ func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatM
 		maxChunks = 6
 	}
 
+	nowCN := memoryNowFunc()
 	latestBurst, recentCtx := extractRetrievalQueryText(messages)
 	queryTokens := make(map[string]float64, 64)
 	extractWeightedQueryTokens(latestBurst, 3.0, queryTokens)
 	extractWeightedQueryTokens(recentCtx, 1.0, queryTokens)
+	queryDateTags, hasExplicitDate := extractCanonicalDateTags(latestBurst, nowCN, true)
+	isBriefingAsk := briefingAskCueRe.MatchString(latestBurst)
 	contactKeys := extractContactNameKeys(contactName)
 
-	if len(queryTokens) == 0 && len(contactKeys) == 0 {
+	if len(queryTokens) == 0 && len(queryDateTags) == 0 && len(contactKeys) == 0 {
 		return nil
 	}
 
@@ -1265,6 +1771,35 @@ func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatM
 			}
 		}
 
+		// Canonical Chinese calendar date & relative day matching (e.g. "12月2日" / "昨天" <-> "2026-12-02")
+		if len(queryDateTags) > 0 {
+			headDates, _ := extractCanonicalDateTags(ch.SectionPath+" "+ch.Title, nowCN, false)
+			bodyDates, _ := extractCanonicalDateTags(ch.Content, nowCN, false)
+			titleDateHit := false
+			bodyDateHit := false
+			for dTag := range queryDateTags {
+				if headDates[dTag] {
+					titleDateHit = true
+				}
+				if bodyDates[dTag] {
+					bodyDateHit = true
+				}
+			}
+			if titleDateHit {
+				score += 24.0
+				if ch.Kind == "briefing" && isBriefingAsk && strings.Contains(ch.Title, "每日讲话总览") {
+					score += 18.0
+				}
+			} else if bodyDateHit {
+				score += 10.0
+			} else if ch.Kind == "briefing" && len(headDates) > 0 && (hasExplicitDate || isBriefingAsk) {
+				// Disambiguate different dates when customer explicitly asks about one day's briefing
+				score *= 0.45
+			}
+		} else if ch.Kind == "briefing" && isBriefingAsk && strings.Contains(ch.Title, "每日讲话总览") {
+			score += 8.0
+		}
+
 		// Contact-name专属档案匹配 & 防止其他客户档案串联干扰
 		contactHit := false
 		for _, ck := range contactKeys {
@@ -1284,10 +1819,10 @@ func RetrieveRelevantMemoryChunks(fullText, contactName string, messages []ChatM
 			score *= 0.18
 		}
 
-		// Kind weighting (boosts learned/playbook/rule, strongly down-weights historical logs)
+		// Kind weighting (boosts briefing/quick_qa/learned/playbook/rule, strongly down-weights routine logs)
 		score *= chunkKindMultiplier(ch.Kind)
 
-		// Mild length normalization so concise scenario cards aren't drowned out by huge blocks
+		// Mild length normalization so concise scenario & atomic briefing cards aren't drowned out by huge blocks
 		runeLen := len([]rune(ch.Content))
 		if runeLen > 0 {
 			score /= 1.0 + 0.12*math.Log1p(float64(runeLen)/180.0)

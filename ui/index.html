@@ -2147,7 +2147,7 @@
     <div class="header-left">
       <img src="/avatar.png" alt="作者头像" class="author-avatar" />
       <span class="brand-title">算力IM 助手</span>
-      <span id="headerVersion" class="version-tag">v1.7.0</span>
+      <span id="headerVersion" class="version-tag">v1.8.0</span>
       <span id="serverModeBadge" class="version-tag hidden" style="background:#dcfce7;color:#15803d;border-color:#86efac;">云端 24×7</span>
       <span class="author-tag">作者：新一</span>
     </div>
@@ -2175,7 +2175,7 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.7.0</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v1.8.0</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -3083,12 +3083,12 @@
               </div>
               <div class="row-2" style="grid-template-columns:1fr 78px;align-items:end;">
                 <div>
-                  <label class="field-label">Google Docs 同步链接或私有 Apps Script URL</label>
-                  <input type="text" id="ai_reply_memory_sync_url" placeholder="粘贴文档链接 /export?format=txt 或 Apps Script 地址" />
+                  <label class="field-label">Google Docs 同步链接或私有 Apps Script URL（自动 Markdown 保鲜）</label>
+                  <input type="text" id="ai_reply_memory_sync_url" placeholder="直接粘贴 Google 文档链接（自动按 Markdown 保留标题同步，后台每 10 分钟保鲜）" />
                 </div>
                 <div>
                   <label class="field-label">刷新(分)</label>
-                  <input type="number" id="ai_reply_memory_sync_min" min="0" max="1440" value="10" title="0 表示仅手动刷新" />
+                  <input type="number" id="ai_reply_memory_sync_min" min="0" max="1440" value="10" title="0 表示仅手动刷新；默认每 10 分钟后台自动拉取最新文档" />
                 </div>
               </div>
               <div class="field">
@@ -3110,14 +3110,37 @@
                 </div>
               </div>
 
-              <!-- Local Sub-Millisecond Scenario Retrieval Self-Check (v1.5.8) -->
+              <!-- Daily Group Briefings / Announcements Permanent Memory (v1.8.0) -->
+              <div class="ai-mem-test-box" style="margin-top:4px;border-color:rgba(124,58,237,0.30);background:rgba(124,58,237,0.04);">
+                <div class="ai-mem-test-head">
+                  <span style="color:#6d28d9;font-weight:800;">📢 每日讲话 / 群公告永久记忆（防遗忘常驻 · 拆点短答）</span>
+                  <span id="aiBriefingCount" class="mini-badge" style="background:rgba(124,58,237,0.12);color:#6d28d9;">0 场</span>
+                </div>
+                <div style="font-size:11.5px;color:#64748b;margin-bottom:5px;line-height:1.45;">
+                  把群里每天的讲话/通知整段粘贴进来，系统会自动清洗时间头、拆解为原子知识点并常驻 Prompt 顶部；客户问到其中单个细点时灵活短答，问某天讲了啥也能精准答出。
+                </div>
+                <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-bottom:5px;">
+                  <input type="text" id="aiBriefingDateInput" style="width:118px;font-size:12px;" placeholder="日期(自动识别)" title="留空自动从聊天记录里的 昨天 / 12-01 / 2026-12-02 识别" />
+                  <button type="button" class="btn btn-outline btn-xs" onclick="setAIBriefingQuickDate(0)">今天</button>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="setAIBriefingQuickDate(-1)">昨天</button>
+                  <input type="text" id="aiBriefingTitleInput" style="flex:1;min-width:130px;font-size:12px;" placeholder="主题标题(选填，留空自动概括)" />
+                </div>
+                <textarea id="aiBriefingRawText" rows="4" style="width:100%;min-height:76px;font-size:12px;margin-bottom:5px;" placeholder="直接整段粘贴群聊讲话内容（支持带 昨天 19:00 / 12-01 18:58 时间戳与发言人昵称，会自动清洗去重并拆成原子知识点）"></textarea>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span style="font-size:11px;color:#64748b;">仅存本机/云端私有配置 · 绝不上传 GitHub</span>
+                  <button type="button" id="btnAIIngestBriefing" class="btn btn-primary btn-xs" onclick="ingestAIDailyBriefing()">✨ 一键拆点并永久记住</button>
+                </div>
+                <div id="aiBriefingsList" style="display:flex;flex-direction:column;gap:6px;margin-top:7px;"></div>
+              </div>
+
+              <!-- Local Sub-Millisecond Scenario Retrieval Self-Check (v1.5.8 / v1.8.0 focused diagnostics) -->
               <div class="ai-mem-test-box">
                 <div class="ai-mem-test-head">
-                  <span>🎯 档案情景命中测试（毫秒级本地自检 · 0 消耗）</span>
+                  <span>🎯 档案情景与每日讲话命中测试（毫秒级本地自检 · 0 消耗）</span>
                   <span id="aiMemTestMeta" style="font-weight:600;color:#64748b;"></span>
                 </div>
                 <div class="ai-mem-test-row">
-                  <input type="text" id="aiMemTestQuery" placeholder="输入客户模拟提问，如：我想做市场怎么拓展" onkeydown="if(event.key==='Enter'){event.preventDefault();testMemoryScenarioRetrieve();}" />
+                  <input type="text" id="aiMemTestQuery" placeholder="如：昨天讲了什么 / 提款手续费为什么高 / 我想做市场怎么拓展" onkeydown="if(event.key==='Enter'){event.preventDefault();testMemoryScenarioRetrieve();}" />
                   <input type="text" id="aiMemTestContact" placeholder="备注名(选填)" onkeydown="if(event.key==='Enter'){event.preventDefault();testMemoryScenarioRetrieve();}" />
                   <button type="button" id="btnAIMemTestRetrieve" class="btn btn-soft-primary btn-xs" onclick="testMemoryScenarioRetrieve()">测试命中</button>
                 </div>
@@ -3552,7 +3575,7 @@ function doPost(e) {
         <div class="ver-compare">
           <div>
             <div style="font-size:11.5px;color:#64748b;">当前版本</div>
-            <div id="modalCurVer" class="ver-pill">v1.7.0</div>
+            <div id="modalCurVer" class="ver-pill">v1.8.0</div>
           </div>
           <div style="color:#94a3b8;font-weight:700;">→</div>
           <div style="text-align:right;">
@@ -3664,6 +3687,7 @@ function doPost(e) {
     const aiFollowUpSelected = new Set();
     let aiPresetsCache = [];
     let aiQuickQAs = [];
+    let aiDailyBriefings = [];
     let editingQuickQAId = '';
     let currentAIDraftFilter = 'pending';
     const aiDraftEditBuffers = new Map();
@@ -5649,6 +5673,15 @@ function doPost(e) {
           answer: String(x.answer || ''),
           updated_at: String(x.updated_at || '')
         })) : [],
+        ai_reply_daily_briefings: Array.isArray(aiDailyBriefings) ? aiDailyBriefings.map(x => ({
+          id: String(x.id || ''),
+          date: String(x.date || ''),
+          title: String(x.title || ''),
+          speaker: String(x.speaker || ''),
+          key_points: Array.isArray(x.key_points) ? x.key_points.map(k => String(k || '')).filter(Boolean) : [],
+          raw_text: String(x.raw_text || ''),
+          updated_at: String(x.updated_at || '')
+        })) : [],
         ai_reply_extra_prompt: (document.getElementById('ai_reply_extra_prompt') ? document.getElementById('ai_reply_extra_prompt').value : ''),
         ai_reply_temperature: floatVal('ai_reply_temperature', 0.55, 0, 1.2),
         ai_reply_primary_preset: strVal('ai_reply_primary_preset', 'gemini_free'),
@@ -5765,6 +5798,15 @@ function doPost(e) {
           answer: String(x.answer || ''),
           updated_at: String(x.updated_at || '')
         })) : [];
+        aiDailyBriefings = Array.isArray(cfg.ai_reply_daily_briefings) ? cfg.ai_reply_daily_briefings.map(x => ({
+          id: String(x.id || ''),
+          date: String(x.date || ''),
+          title: String(x.title || ''),
+          speaker: String(x.speaker || ''),
+          key_points: Array.isArray(x.key_points) ? x.key_points.map(k => String(k || '')).filter(Boolean) : [],
+          raw_text: String(x.raw_text || ''),
+          updated_at: String(x.updated_at || '')
+        })) : [];
         setEl('ai_reply_extra_prompt', cfg.ai_reply_extra_prompt || '');
         setEl('ai_reply_temperature', (typeof cfg.ai_reply_temperature === 'number') ? cfg.ai_reply_temperature : 0.55);
         setEl('ai_reply_primary_preset', cfg.ai_reply_primary_preset || 'gemini_free');
@@ -5793,6 +5835,7 @@ function doPost(e) {
         updateAIPresetMetaDisplay('primary', cfg.ai_reply_primary_preset || 'gemini_free');
         updateAIRedlineCount();
         renderAIQuickQAList();
+        renderAIDailyBriefingsList();
         if (typeof updateAIFollowUpRuntimePill === 'function') updateAIFollowUpRuntimePill();
         setTargetMode(cfg.target_mode || 'group_id');
         updateAccountCount();
@@ -7855,6 +7898,163 @@ function doPost(e) {
       }
     }
 
+    function setAIBriefingQuickDate(offsetDays) {
+      const el = document.getElementById('aiBriefingDateInput');
+      if (!el) return;
+      // Compute Beijing (UTC+8) date string YYYY-MM-DD
+      const bjMs = Date.now() + 8 * 3600 * 1000 + (offsetDays || 0) * 86400 * 1000;
+      const d = new Date(bjMs);
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const day = String(d.getUTCDate()).padStart(2, '0');
+      el.value = y + '-' + m + '-' + day;
+    }
+
+    function renderAIDailyBriefingsList() {
+      const listEl = document.getElementById('aiBriefingsList');
+      const badge = document.getElementById('aiBriefingCount');
+      const items = Array.isArray(aiDailyBriefings) ? aiDailyBriefings : [];
+      if (badge) badge.textContent = items.length + ' 场';
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      if (items.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:11.5px;color:#64748b;padding:4px 2px;';
+        empty.textContent = '暂无每日讲话记忆：把大群讲话整段粘贴到上方点「一键拆点并永久记住」，AI 将常驻记住并灵活短答。';
+        listEl.appendChild(empty);
+        return;
+      }
+      items.forEach((b) => {
+        const card = document.createElement('div');
+        card.style.cssText = 'border:1px solid rgba(124,58,237,0.22);border-radius:8px;padding:7px 9px;background:var(--surface, #fff);display:flex;flex-direction:column;gap:4px;';
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;';
+        const left = document.createElement('div');
+        left.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+        const dateTag = document.createElement('span');
+        dateTag.className = 'ai-tag';
+        dateTag.style.cssText = 'background:rgba(124,58,237,0.12);color:#6d28d9;font-weight:700;';
+        dateTag.textContent = '📅 ' + (b.date || '未标日期');
+        const titleEl = document.createElement('strong');
+        titleEl.style.cssText = 'font-size:12px;color:var(--text);';
+        titleEl.textContent = b.title || '大群讲话重点';
+        const kpBadge = document.createElement('span');
+        kpBadge.style.cssText = 'font-size:11px;color:#64748b;';
+        kpBadge.textContent = '(' + (Array.isArray(b.key_points) ? b.key_points.length : 0) + ' 条知识点)';
+        left.appendChild(dateTag);
+        left.appendChild(titleEl);
+        left.appendChild(kpBadge);
+
+        const acts = document.createElement('div');
+        acts.style.cssText = 'display:flex;gap:4px;';
+        const testBtn = document.createElement('button');
+        testBtn.type = 'button';
+        testBtn.className = 'btn btn-soft-primary btn-xs';
+        testBtn.textContent = '🔎 测记住没';
+        testBtn.onclick = () => testAIBriefingRecall(b.date || '');
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-outline btn-xs';
+        delBtn.textContent = '删除';
+        delBtn.onclick = () => deleteAIDailyBriefing(b.id);
+        acts.appendChild(testBtn);
+        acts.appendChild(delBtn);
+
+        head.appendChild(left);
+        head.appendChild(acts);
+        card.appendChild(head);
+
+        if (Array.isArray(b.key_points) && b.key_points.length > 0) {
+          const ul = document.createElement('div');
+          ul.style.cssText = 'display:flex;flex-direction:column;gap:2px;font-size:11.5px;color:var(--text-muted, #475569);line-height:1.45;';
+          b.key_points.forEach((kp) => {
+            const line = document.createElement('div');
+            line.textContent = '· ' + kp;
+            ul.appendChild(line);
+          });
+          card.appendChild(ul);
+        }
+        listEl.appendChild(card);
+      });
+    }
+
+    async function ingestAIDailyBriefing() {
+      const rawEl = document.getElementById('aiBriefingRawText');
+      const dateEl = document.getElementById('aiBriefingDateInput');
+      const titleEl = document.getElementById('aiBriefingTitleInput');
+      const btn = document.getElementById('btnAIIngestBriefing');
+      const rawText = rawEl ? rawEl.value.trim() : '';
+      if (!rawText) {
+        showToast('请先粘贴大群讲话或通知内容');
+        if (rawEl) rawEl.focus();
+        return;
+      }
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '拆点入库中...'; }
+      try {
+        const res = await fetch('/api/ai/briefings/ingest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            raw_text: rawText,
+            date: dateEl ? dateEl.value.trim() : '',
+            title: titleEl ? titleEl.value.trim() : '',
+            use_ai: true
+          })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast('入库失败：' + (data.error || '未知错误'));
+          return;
+        }
+        if (Array.isArray(data.items)) {
+          aiDailyBriefings = data.items;
+          renderAIDailyBriefingsList();
+        }
+        if (rawEl) rawEl.value = '';
+        if (titleEl) titleEl.value = '';
+        const it = data.item || {};
+        showToast('已永久记住 ' + (it.date || '') + ' 讲话（拆出 ' + (data.kp_count || 0) + ' 条原子知识点，立即生效）');
+      } catch (e) {
+        showToast('入库异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
+    async function deleteAIDailyBriefing(id) {
+      if (!id) return;
+      try {
+        const res = await fetch('/api/ai/briefings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', id })
+        });
+        const data = await res.json();
+        if (data.ok && Array.isArray(data.items)) {
+          aiDailyBriefings = data.items;
+          renderAIDailyBriefingsList();
+          showToast('已删除该场每日讲话记忆');
+        } else {
+          showToast('删除失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('删除异常：' + e.message);
+      }
+    }
+
+    function testAIBriefingRecall(dateStr) {
+      const qEl = document.getElementById('aiMemTestQuery');
+      if (!qEl) return;
+      let q = '昨天群里讲了什么';
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr || '').trim());
+      if (m) {
+        q = parseInt(m[2], 10) + '月' + parseInt(m[3], 10) + '日讲了什么';
+      }
+      qEl.value = q;
+      testMemoryScenarioRetrieve();
+    }
+
     async function testMemoryScenarioRetrieve() {
       const qEl = document.getElementById('aiMemTestQuery');
       const cEl = document.getElementById('aiMemTestContact');
@@ -7885,7 +8085,10 @@ function doPost(e) {
         const us = Number(data.elapsed_us || 0);
         const timeStr = us < 1000 ? (us + 'µs') : ((us / 1000).toFixed(1) + 'ms');
         if (metaEl) {
-          metaEl.textContent = '共切块 ' + (data.total_chunks || 0) + ' 条 · 命中 ' + chunks.length + ' 条 · ' + timeStr;
+          const focusPart = (data.raw_chars && data.focused_chars && data.focused_chars < data.raw_chars)
+            ? (' · 去噪 ' + data.raw_chars + '→' + data.focused_chars + '字')
+            : '';
+          metaEl.textContent = '共切块 ' + (data.total_chunks || 0) + ' 条 · 命中 ' + chunks.length + ' 条' + focusPart + ' · ' + timeStr;
         }
         if (resEl) {
           resEl.classList.remove('hidden');

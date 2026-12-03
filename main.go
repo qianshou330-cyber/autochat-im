@@ -1813,13 +1813,15 @@ func main() {
 		t0 := time.Now()
 		cfgMu.RLock()
 		quickQAs := append([]QuickQAItem(nil), cfg.AIReplyQuickQAs...)
+		briefings := append([]DailyBriefingItem(nil), cfg.AIReplyDailyBriefings...)
 		cfgMu.RUnlock()
-		memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(appDir, quickQAs)
+		memText, _ := LoadCombinedMemoryArchiveAll(appDir, quickQAs, briefings)
 		if strings.TrimSpace(memText) == "" {
-			writeJSON(w, map[string]any{"ok": false, "error": "当前尚未导入记忆档案或添加快捷标准 Q&A"})
+			writeJSON(w, map[string]any{"ok": false, "error": "当前尚未导入记忆档案、每日讲话或快捷标准 Q&A"})
 			return
 		}
 		allChunks := SplitMemoryArchiveChunks(memText)
+		_, rawChars, focusedChars, skippedProfiles, skippedLogs := BuildFocusedMemoryPromptDetailed(memText, contact, 48000)
 		var msgs []ChatMessageContext
 		if q != "" {
 			msgs = []ChatMessageContext{{Role: "customer", Text: q}}
@@ -1842,11 +1844,152 @@ func main() {
 			})
 		}
 		writeJSON(w, map[string]any{
-			"ok":           true,
-			"total_chunks": len(allChunks),
-			"elapsed_us":   time.Since(t0).Microseconds(),
-			"labels":       RetrievedChunkLabels(hits),
-			"chunks":       items,
+			"ok":               true,
+			"total_chunks":     len(allChunks),
+			"raw_chars":        rawChars,
+			"focused_chars":    focusedChars,
+			"skipped_profiles": skippedProfiles,
+			"skipped_logs":     skippedLogs,
+			"briefings_count":  len(briefings),
+			"elapsed_us":       time.Since(t0).Microseconds(),
+			"labels":           RetrievedChunkLabels(hits),
+			"chunks":           items,
+		})
+	})
+
+	mux.HandleFunc("/api/ai/briefings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			cfgMu.RLock()
+			list := append([]DailyBriefingItem(nil), cfg.AIReplyDailyBriefings...)
+			cfgMu.RUnlock()
+			writeJSON(w, map[string]any{"ok": true, "items": list})
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Action string              `json:"action"` // "upsert" | "delete" | "replace"
+			Item   DailyBriefingItem   `json:"item"`
+			ID     string              `json:"id"`
+			Items  []DailyBriefingItem `json:"items"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "解析请求失败: " + err.Error()})
+			return
+		}
+		nowStr := memoryNowFunc().Format("2006-01-02 15:04:05")
+		cfgMu.Lock()
+		switch strings.ToLower(strings.TrimSpace(req.Action)) {
+		case "delete":
+			delID := strings.TrimSpace(req.ID)
+			if delID == "" {
+				delID = strings.TrimSpace(req.Item.ID)
+			}
+			kept := make([]DailyBriefingItem, 0, len(cfg.AIReplyDailyBriefings))
+			for _, it := range cfg.AIReplyDailyBriefings {
+				if it.ID != delID {
+					kept = append(kept, it)
+				}
+			}
+			cfg.AIReplyDailyBriefings = kept
+		case "replace":
+			cfg.AIReplyDailyBriefings = req.Items
+		default:
+			it := req.Item
+			it.Date = normalizeBriefingDateString(it.Date, memoryNowFunc())
+			if it.Date == "" {
+				it.Date = memoryNowFunc().Format("2006-01-02")
+			}
+			it.UpdatedAt = nowStr
+			replaced := false
+			if strings.TrimSpace(it.ID) != "" {
+				for i := range cfg.AIReplyDailyBriefings {
+					if cfg.AIReplyDailyBriefings[i].ID == it.ID {
+						cfg.AIReplyDailyBriefings[i] = it
+						replaced = true
+						break
+					}
+				}
+			}
+			if !replaced {
+				cfg.AIReplyDailyBriefings = append([]DailyBriefingItem{it}, cfg.AIReplyDailyBriefings...)
+			}
+		}
+		cfg.Normalize()
+		if err := SaveConfig(cfgPath, cfg); err != nil {
+			cfgMu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
+			return
+		}
+		savedList := append([]DailyBriefingItem(nil), cfg.AIReplyDailyBriefings...)
+		cfgMu.Unlock()
+
+		bot.Log("ok", "📢 已更新每日讲话永久记忆库（当前共 %d 场）", len(savedList))
+		writeJSON(w, map[string]any{"ok": true, "items": savedList})
+	})
+
+	mux.HandleFunc("/api/ai/briefings/ingest", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			RawText string `json:"raw_text"`
+			Date    string `json:"date"`
+			Title   string `json:"title"`
+			Speaker string `json:"speaker"`
+			UseAI   *bool  `json:"use_ai"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "解析请求失败: " + err.Error()})
+			return
+		}
+		useAI := true
+		if req.UseAI != nil {
+			useAI = *req.UseAI
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+
+		item, modeNote, err := IngestDailyBriefingTranscript(r.Context(), c, req.RawText, req.Date, req.Title, req.Speaker, useAI)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+
+		cfgMu.Lock()
+		// Upsert if same ID already exists; otherwise prepend newest briefing
+		replaced := false
+		for i := range cfg.AIReplyDailyBriefings {
+			if cfg.AIReplyDailyBriefings[i].ID == item.ID {
+				cfg.AIReplyDailyBriefings[i] = item
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			cfg.AIReplyDailyBriefings = append([]DailyBriefingItem{item}, cfg.AIReplyDailyBriefings...)
+		}
+		cfg.Normalize()
+		if err := SaveConfig(cfgPath, cfg); err != nil {
+			cfgMu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": "保存每日讲话失败: " + err.Error()})
+			return
+		}
+		savedList := append([]DailyBriefingItem(nil), cfg.AIReplyDailyBriefings...)
+		cfgMu.Unlock()
+
+		bot.Log("ok", "📢 已永久记住每日讲话「%s」（日期 %s · 拆出 %d 条原子知识点 · 模式 %s）", item.Title, item.Date, len(item.KeyPoints), modeNote)
+		writeJSON(w, map[string]any{
+			"ok":        true,
+			"item":      item,
+			"mode":      modeNote,
+			"items":     savedList,
+			"count":     len(savedList),
+			"kp_count":  len(item.KeyPoints),
 		})
 	})
 
@@ -1937,7 +2080,7 @@ func main() {
 			return
 		}
 
-		memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(appDir, c.AIReplyQuickQAs)
+		memText, _ := LoadCombinedMemoryArchiveAll(appDir, c.AIReplyQuickQAs, c.AIReplyDailyBriefings)
 		qText := strings.TrimSpace(req.Query)
 		msgCT := 6
 		msgText := "[图片消息]"
@@ -1950,14 +2093,15 @@ func main() {
 			contact = "测试客户"
 		}
 		aiRes, aiErr := GenerateAIReply(r.Context(), c, AIReplyRequest{
-			ContactName:   contact,
-			Messages:      []ChatMessageContext{{Role: "customer", ContentType: msgCT, Text: msgText}},
-			Images:        atts,
-			MemoryArchive: memText,
-			QuickQAs:      c.AIReplyQuickQAs,
-			HardRedlines:  c.AIReplyHardRedlines,
-			ExtraPrompt:   c.AIReplyExtraPrompt,
-			SplitSegments: c.AIReplySplitSegments,
+			ContactName:    contact,
+			Messages:       []ChatMessageContext{{Role: "customer", ContentType: msgCT, Text: msgText}},
+			Images:         atts,
+			MemoryArchive:  memText,
+			QuickQAs:       c.AIReplyQuickQAs,
+			DailyBriefings: c.AIReplyDailyBriefings,
+			HardRedlines:   c.AIReplyHardRedlines,
+			ExtraPrompt:    c.AIReplyExtraPrompt,
+			SplitSegments:  c.AIReplySplitSegments,
 		})
 		if aiErr != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": aiErr.Error()})
@@ -2193,13 +2337,20 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "ai_reply": bot.AutoReply.Snapshot()})
 	})
 
-	// ---- Hourly Manual-Reply Learning & Human-Approved Archive Upload APIs (v1.5.0) ----
-	bot.AutoReply.Learning.StartScheduler(quitCh, func() Config {
+	// ---- Hourly Manual-Reply Learning & Independent Remote Memory Sync Daemon (v1.5.0 / v1.8.0) ----
+	memSyncCtx, memSyncCancel := context.WithCancel(context.Background())
+	go func() {
+		<-quitCh
+		memSyncCancel()
+	}()
+	getCfgSnapshot := func() Config {
 		cfgMu.RLock()
 		c := cfg
 		cfgMu.RUnlock()
 		return c
-	})
+	}
+	bot.AutoReply.Learning.StartScheduler(quitCh, getCfgSnapshot)
+	bot.AutoReply.StartMemorySyncDaemon(memSyncCtx, getCfgSnapshot)
 
 	mux.HandleFunc("/api/ai/learning/digest-now", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

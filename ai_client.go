@@ -155,6 +155,7 @@ type AIReplyRequest struct {
 	ContactNotes       []ContactNoteEntry
 	MemoryArchive      string
 	QuickQAs           []QuickQAItem
+	DailyBriefings     []DailyBriefingItem
 	HardRedlines       string
 	ExtraPrompt        string
 	RegenerateHint     string
@@ -885,6 +886,9 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	if len(req.QuickQAs) > 0 && !strings.Contains(effectiveArchive, "【快捷标准 Q&A") {
 		effectiveArchive = MergeMemoryWithQuickQAs(effectiveArchive, req.QuickQAs)
 	}
+	if len(req.DailyBriefings) > 0 && !strings.Contains(effectiveArchive, "【每日讲话 / 群公告永久记忆库") {
+		effectiveArchive = MergeMemoryWithBriefings(effectiveArchive, req.DailyBriefings)
+	}
 	retrieved := RetrieveRelevantMemoryChunks(effectiveArchive, req.ContactName, req.Messages, 6)
 	matchedLabels := RetrievedChunkLabels(retrieved)
 	primaryQ, carriedFromEarlier := ExtractPrimaryCustomerQuestion(req.Messages)
@@ -892,9 +896,10 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 	hardRedlineItems := parseHardRedlineItems(req.HardRedlines)
 	noUnpaidGroupActive := hasNoUnpaidGroupEntryRule(req.HardRedlines, req.ExtraPrompt, effectiveArchive)
 	baseLockupActive := hasBasePositionLockupRule(req.HardRedlines, req.ExtraPrompt, effectiveArchive)
+	nowCN := memoryNowFunc()
 
 	var sys strings.Builder
-	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🚫 硬性业务红线】和【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
+	sys.WriteString("你现在必须严格遵守下方【前置记忆与话术标准档案】以及对话中【🚫 硬性业务红线】、【📢 近期每日讲话核心知识点】和【🎯 本次对话精准命中的档案情景原条】中的角色设定、实战方法、事实规则、客户档案与沟通风格，代表我方回复 1 对 1 私聊客户。\n\n")
 	if mem := BuildEffectiveMemoryPrompt(effectiveArchive, req.ContactName, 48000); mem != "" {
 		sys.WriteString("========== 【前置记忆与话术标准档案】 ==========\n")
 		sys.WriteString(mem)
@@ -955,7 +960,14 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 		}
 		usr.WriteString("========== 【硬性业务红线结束】 ==========\n\n")
 	}
-	usr.WriteString(fmt.Sprintf("【今日真实日期】：%s（涉及“本月/今天/最近”节点严禁直接照搬档案里已过期的旧月份日期！）\n", time.Now().Format("2006-01-02")))
+	usr.WriteString(fmt.Sprintf("【今日真实日期】：%s（北京时间 · 昨天=%s，前天=%s；涉及“今天/昨天/本月”严禁照搬过期日期！）\n",
+		nowCN.Format("2006-01-02"), nowCN.AddDate(0, 0, -1).Format("2006-01-02"), nowCN.AddDate(0, 0, -2).Format("2006-01-02")))
+	if recentBriefings := FormatRecentBriefingsAlwaysOn(req.DailyBriefings, nowCN, 5); recentBriefings != "" {
+		usr.WriteString("\n========== 📢 【近期每日讲话 / 群公告核心知识点（最高优先级 · 严禁遗忘 · 灵活拆点短答）】 ==========\n")
+		usr.WriteString("使用铁律：① 客户问到其中某个具体问题（如提款手续费、不分享会不会被踢、传销/资金盘质疑、月回报/加仓限制、当天亏损补单时限、红线清退冻结、官网更新等）时，只灵活抽取对应的 1~2 条核心知识点，用接地气大白话做 1~2 句简短回复（约 25~65 字），严禁把整场讲话流水账全背出来！② 只有客户明确问「昨天/某月某日群里讲了什么重点」时，才对照对应日期用 2~3 条简短气泡条理概括当天最核心的 3~5 个要点（不串日期）。\n\n")
+		usr.WriteString(recentBriefings)
+		usr.WriteString("\n========== 【近期每日讲话结束】 ==========\n\n")
+	}
 	usr.WriteString(fmt.Sprintf("【⚠️ 当前唯一对话客户备注名（严禁把档案中其他客户的城市、工作室或经历张冠李戴到本对话）】：%s\n", strings.TrimSpace(req.ContactName)))
 	switch addrPolicy.Tier {
 	case "senior":
@@ -1074,8 +1086,8 @@ func buildReplyPromptsDetailed(req AIReplyRequest) (string, string, []string, []
 var (
 	stallingDeferRe   = regexp.MustCompile(`(?:回头|改天|明天|后天|晚点|过两天|过几天|有空|等有空|精神了|养好|休息好|歇好了|好点了|方便了|后面|待会|稍后|下回|之后|一步步).{0,18}(?:发你|给你|教你|细说|细聊|再聊|再讲|讲给你|整理|展开|实招|方法|干货|表格)`)
 	stallingReverseRe = regexp.MustCompile(`(?:方法|实招|干货|技巧|步骤|细节|表格).{0,12}(?:回头|改天|明天|晚点|过两天|有空|精神了|休息好|后面|待会|稍后).{0,8}(?:发|给|教|讲|聊)`)
-	concreteDetailRe  = regexp.MustCompile(`(?:https?://\S+|\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|随时退|到账|复利|手续费|实盘|三方|正式成员|进群|底仓|锁仓|案例|执照)`)
-	complexPlaybookRe = regexp.MustCompile(`怎么|如何|方法|拓展|发展|步骤|明细|算一下|算算|多少奖励|报销|为什么|骗|资金盘|传销|政策|规则|制度|条件|奖励|晋升|仓位|复利|反诈|预警|锁仓|底仓|退出|退本`)
+	concreteDetailRe  = regexp.MustCompile(`(?:https?://\S+|\d{1,2}[:：]\d{2}|\d{1,2}点(?:\d{1,2}|半)|\d+\s*[%％元块天倍人单万]|报销|路费|餐补|团建|聚餐|吃饭|开车|发新删旧|时间点|时段|提前报备|包赔|兜底|过时不候|当天|随时退|到账|复利|手续费|实盘|三方|正式成员|进群|底仓|锁仓|案例|执照|清退|冻结|无本|加仓|平安保险|抖音)`)
+	complexPlaybookRe = regexp.MustCompile(`怎么|如何|方法|拓展|发展|步骤|明细|算一下|算算|多少奖励|报销|为什么|骗|资金盘|传销|政策|规则|制度|条件|奖励|晋升|仓位|复利|反诈|预警|锁仓|底仓|退出|退本|讲了什么|讲啥|讲了啥|说了啥|说了什么|讲话|演讲|开会|会议|公告|通知|亏损|补偿|过时不候|清退|冻结|报餐|小号|加仓|无本|手续费|不分享|不拉人|会被开除|会被踢`)
 	aiCringeToneRe    = regexp.MustCompile(`整安逸|搞快点|一直都在这摆着|各种板块|清清楚楚的|保准你|身子骨|笑眯眯|把人带起来|把直推拉起来|安排上|冲一波|虚头巴脑|把我们的底牌亮出来`)
 	urlStripRe        = regexp.MustCompile(`https?://[\w\-._~:/?#@!$&'()*+,;=%]+`)
 )
@@ -1089,7 +1101,7 @@ func isComplexPlaybookQuestion(primaryQ string) bool {
 }
 
 // detectStallingOrHollowReply runs a sub-millisecond deterministic quality check after the
-// LLM's first reply. When a high-signal playbook/rule archive chunk matched, it catches
+// LLM's first reply. When a high-signal playbook/rule/briefing archive chunk matched, it catches
 // disguised time-deferral ("等明天精神了再教你") and hollow heading-only teasers so GenerateAIReply
 // can trigger one silent corrective rewrite.
 func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryChunk, messages []ChatMessageContext) (string, bool) {
@@ -1099,7 +1111,7 @@ func detectStallingOrHollowReply(res AIReplyResult, retrieved []RetrievedMemoryC
 	var topActionable *RetrievedMemoryChunk
 	for i := range retrieved {
 		k := retrieved[i].Chunk.Kind
-		if (k == "quick_qa" || k == "playbook" || k == "rule" || k == "learned") && retrieved[i].Score >= 15.0 {
+		if (k == "briefing" || k == "quick_qa" || k == "playbook" || k == "rule" || k == "learned") && retrieved[i].Score >= 15.0 {
 			topActionable = &retrieved[i]
 			break
 		}
@@ -2007,3 +2019,277 @@ func parseLearningDigestOutput(raw string) LearningDigestResult {
 		Markdown: cleaned,
 	}
 }
+
+var (
+	briefingTSLineRe  = regexp.MustCompile(`^(?:(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}[日号]?\s+\d{1,2}:\d{2}(?::\d{2})?|(?:今天|昨天|昨日|前天|昨晚|今晚)\s*\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)$`)
+	briefingSysMsgRe  = regexp.MustCompile(`(?:将["“].+["”]移除了群聊|邀请["“].+["”]加入了群聊|撤回了一条消息|修改群名为|开启了群禁言|关闭了群禁言)`)
+	briefingYMDHintRe = regexp.MustCompile(`(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})`)
+	briefingMDHintRe  = regexp.MustCompile(`(?:^|\D)(\d{1,2})[-/.月](\d{1,2})(?:[日号]|\s|\D|$)`)
+)
+
+func normalizeBriefingDateString(hint string, nowCN time.Time) string {
+	s := strings.TrimSpace(hint)
+	if s == "" {
+		return ""
+	}
+	if m := briefingYMDHintRe.FindStringSubmatch(s); len(m) == 4 {
+		yr, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[2])
+		dy, _ := strconv.Atoi(m[3])
+		if yr >= 2020 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 {
+			return fmt.Sprintf("%04d-%02d-%02d", yr, mo, dy)
+		}
+	}
+	if containsAnySubstr(s, "今天", "今日", "今晚") {
+		return nowCN.Format("2006-01-02")
+	}
+	if containsAnySubstr(s, "昨天", "昨日", "昨晚") {
+		return nowCN.AddDate(0, 0, -1).Format("2006-01-02")
+	}
+	if containsAnySubstr(s, "前天", "前日", "前晚") {
+		return nowCN.AddDate(0, 0, -2).Format("2006-01-02")
+	}
+	if m := briefingMDHintRe.FindStringSubmatch(s); len(m) == 3 {
+		mo, _ := strconv.Atoi(m[1])
+		dy, _ := strconv.Atoi(m[2])
+		if mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 {
+			yr := nowCN.Year()
+			cand := time.Date(yr, time.Month(mo), dy, 0, 0, 0, 0, chinaFixedLoc)
+			if cand.After(nowCN.AddDate(0, 1, 0)) {
+				yr--
+			}
+			return fmt.Sprintf("%04d-%02d-%02d", yr, mo, dy)
+		}
+	}
+	return ""
+}
+
+// CleanGroupBriefingTranscript parses raw copy-pasted IM/group chat transcripts, strips repeated speaker/timestamp
+// headers, removes system kick/recall lines, deduplicates adjacent lines, and infers date & speaker automatically.
+func CleanGroupBriefingTranscript(rawText, dateHint, speakerHint string, nowCN time.Time) (cleanedLines []string, inferredDate string, inferredSpeaker string) {
+	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
+	inferredDate = normalizeBriefingDateString(dateHint, nowCN)
+	inferredSpeaker = strings.TrimSpace(speakerHint)
+
+	// Pass 1: Detect lines immediately preceding timestamp lines as speaker header lines
+	isSpeakerLine := make([]bool, len(lines))
+	speakerCounts := make(map[string]int)
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" {
+			continue
+		}
+		if briefingTSLineRe.MatchString(t) {
+			if inferredDate == "" {
+				if d := normalizeBriefingDateString(t, nowCN); d != "" {
+					inferredDate = d
+				}
+			}
+			// Look back 1 non-empty line for speaker label (<= 36 runes, no sentence punctuation)
+			for j := i - 1; j >= 0; j-- {
+				prev := strings.TrimSpace(lines[j])
+				if prev == "" {
+					continue
+				}
+				if !briefingTSLineRe.MatchString(prev) && len([]rune(prev)) <= 36 && !strings.ContainsAny(prev, "。！？，,?!http") {
+					isSpeakerLine[j] = true
+					speakerCounts[prev]++
+				}
+				break
+			}
+		}
+	}
+	if inferredSpeaker == "" {
+		bestCnt := 0
+		for sp, cnt := range speakerCounts {
+			if cnt > bestCnt {
+				bestCnt = cnt
+				inferredSpeaker = sp
+			}
+		}
+	}
+	if inferredDate == "" {
+		inferredDate = nowCN.Format("2006-01-02")
+	}
+
+	// Pass 2: Filter headers, timestamps, system notices, and consecutive duplicates
+	lastKept := ""
+	for i, raw := range lines {
+		t := strings.TrimSpace(raw)
+		if t == "" || isSpeakerLine[i] || briefingTSLineRe.MatchString(t) || briefingSysMsgRe.MatchString(t) {
+			continue
+		}
+		if inferredSpeaker != "" && t == inferredSpeaker {
+			continue
+		}
+		if t == lastKept {
+			continue
+		}
+		lastKept = t
+		cleanedLines = append(cleanedLines, t)
+	}
+	return cleanedLines, inferredDate, inferredSpeaker
+}
+
+func inferBriefingPointTopicLabel(line string) string {
+	switch {
+	case containsAnySubstr(line, "资金盘", "零和", "贵金属", "一直复利", "提款记录", "必须提款"):
+		return "反驳资金盘质疑"
+	case containsAnySubstr(line, "传销", "平安保险", "抖音", "网红带货", "限制大家人身自由", "限制人身自由"):
+		return "反驳传销质疑"
+	case containsAnySubstr(line, "手续费", "抽取"):
+		return "提款手续费与兜底逻辑"
+	case containsAnySubstr(line, "虚假报餐", "开小号", "冻结", "清退", "蛮横", "红线", "为难客服", "庙小"):
+		return "合规红线与清退冻结"
+	case containsAnySubstr(line, "亏损", "登记损失", "过时不候", "兜底", "包赔"):
+		return "当天亏损登记与补偿时限"
+	case containsAnySubstr(line, "加仓", "升仓", "静态收益"):
+		return "加仓门槛与复利升仓"
+	case containsAnySubstr(line, "绩效奖", "层层复制"):
+		return "绩效奖与层层复制"
+	case containsAnySubstr(line, "工作室", "报销", "路费", "物资"):
+		return "市场与工作室费用支持"
+	case containsAnySubstr(line, "执照", "红利期", "空白"):
+		return "合规执照与市场红利"
+	case containsAnySubstr(line, "投资理念", "无本投资", "不强制分享", "合作共赢", "随时退出", "不强迫"):
+		return "无本投资理念与不强制分享"
+	case containsAnySubstr(line, "月回报", "浮动", "实盘交易", "保底收入"):
+		return "实盘浮动与月回报预期"
+	case containsAnySubstr(line, "官网", "http://", "https://", "新板块", "其他板块"):
+		return "官网更新与未来板块规划"
+	default:
+		return truncateRunes(line, 14)
+	}
+}
+
+func extractLocalBriefingKeyPoints(cleanedLines []string) []string {
+	type topicGroup struct {
+		label string
+		parts []string
+	}
+	var groups []*topicGroup
+	byLabel := make(map[string]*topicGroup)
+	for _, line := range cleanedLines {
+		l := strings.TrimSpace(line)
+		if len([]rune(l)) < 8 && !strings.Contains(l, "http") {
+			continue
+		}
+		if containsAnySubstr(l, "今天就简单分享到这里", "今天就分享到这里", "大家忙去吧", "大家去忙吧", "今天讲点比较基础的") {
+			continue
+		}
+		lbl := inferBriefingPointTopicLabel(l)
+		// Group consecutive or same-topic rules cleanly while preserving every critical fact/URL/number
+		if g, ok := byLabel[lbl]; ok {
+			if len(g.parts) < 4 {
+				g.parts = append(g.parts, l)
+			}
+			continue
+		}
+		g := &topicGroup{label: lbl, parts: []string{l}}
+		byLabel[lbl] = g
+		groups = append(groups, g)
+		if len(groups) >= 12 {
+			break
+		}
+	}
+	out := make([]string, 0, len(groups))
+	for _, g := range groups {
+		joined := strings.Join(g.parts, "；")
+		out = append(out, fmt.Sprintf("[%s] %s", g.label, truncateRunes(joined, 130)))
+	}
+	return out
+}
+
+// IngestDailyBriefingTranscript turns a raw pasted group speech / announcement into a structured
+// DailyBriefingItem with atomic topic-tagged KeyPoints + cleaned verbatim transcript.
+// Uses configured LLM when available and seamlessly falls back to deterministic local extraction on error.
+func IngestDailyBriefingTranscript(ctx context.Context, cfg Config, rawText, dateHint, titleHint, speakerHint string, useAI bool) (DailyBriefingItem, string, error) {
+	nowCN := memoryNowFunc()
+	cleanedLines, inferredDate, inferredSpeaker := CleanGroupBriefingTranscript(rawText, dateHint, speakerHint, nowCN)
+	if len(cleanedLines) == 0 {
+		return DailyBriefingItem{}, "", errors.New("粘贴内容中没有可识别的有效文字")
+	}
+	cleanedRaw := strings.Join(cleanedLines, "\n")
+	zhDate, _ := formatBriefingDateAliases(inferredDate)
+	title := strings.TrimSpace(titleHint)
+	if title == "" {
+		if zhDate != "" {
+			title = zhDate + "大群讲话核心要点"
+		} else {
+			title = "大群讲话核心要点"
+		}
+	}
+
+	var keyPoints []string
+	modeNote := "local_deterministic"
+
+	if useAI && (strings.TrimSpace(cfg.AIReplyPrimaryKey) != "" || (cfg.AIReplyFallbackEnabled && strings.TrimSpace(cfg.AIReplyFallbackKey) != "")) {
+		sysP := "你是专业业务知识整理助手。请把用户粘贴的大群讲话记录拆解提炼为 5~10 条高度精炼、可单独复用回答客户提问的原子知识点，严格保留所有数字、金额、比例、时间限制、红线处置、案例类比和网址链接。每条格式必须为「[简洁主题词] 精炼大白话结论（30~95字）」。严禁编造原文没有的内容，严格输出合法 JSON：{\"title\":\"12~26字主题概括\",\"key_points\":[\"[主题1] ...\",\"[主题2] ...\"]}"
+		usrP := fmt.Sprintf("讲话日期：%s\n原话整理：\n%s", inferredDate, truncateRunes(cleanedRaw, 4500))
+		cfg.Normalize()
+		primaryCh := LLMChannelConfig{
+			Name:        "primary",
+			Proto:       cfg.AIReplyPrimaryProto,
+			BaseURL:     cfg.AIReplyPrimaryURL,
+			Model:       cfg.AIReplyPrimaryModel,
+			APIKey:      cfg.AIReplyPrimaryKey,
+			Temperature: 0.25,
+		}
+		rawOut, usedModel, _, err := invokeLLMChannel(ctx, primaryCh, sysP, usrP, true)
+		if err != nil && cfg.AIReplyFallbackEnabled && strings.TrimSpace(cfg.AIReplyFallbackKey) != "" {
+			fbCh := LLMChannelConfig{
+				Name:        "fallback",
+				Proto:       cfg.AIReplyFallbackProto,
+				BaseURL:     cfg.AIReplyFallbackURL,
+				Model:       cfg.AIReplyFallbackModel,
+				APIKey:      cfg.AIReplyFallbackKey,
+				Temperature: 0.25,
+			}
+			if fbOut, fbModel, _, fbErr := invokeLLMChannel(ctx, fbCh, sysP, usrP, true); fbErr == nil {
+				rawOut, usedModel, err = fbOut, fbModel, nil
+			}
+		}
+		if err == nil && strings.TrimSpace(rawOut) != "" {
+			jsonText := strings.TrimSpace(rawOut)
+			if m := jsonFenceRe.FindStringSubmatch(jsonText); len(m) == 2 {
+				jsonText = strings.TrimSpace(m[1])
+			} else if st := strings.Index(jsonText, "{"); st >= 0 {
+				if ed := strings.LastIndex(jsonText, "}"); ed > st {
+					jsonText = strings.TrimSpace(jsonText[st : ed+1])
+				}
+			}
+			var dto struct {
+				Title     string   `json:"title"`
+				KeyPoints []string `json:"key_points"`
+			}
+			if json.Unmarshal([]byte(jsonText), &dto) == nil && len(dto.KeyPoints) > 0 {
+				if strings.TrimSpace(titleHint) == "" && strings.TrimSpace(dto.Title) != "" {
+					title = strings.TrimSpace(dto.Title)
+				}
+				for _, kp := range dto.KeyPoints {
+					if s := strings.TrimSpace(kp); s != "" {
+						keyPoints = append(keyPoints, s)
+					}
+				}
+				modeNote = "ai:" + usedModel
+			}
+		}
+	}
+
+	if len(keyPoints) == 0 {
+		keyPoints = extractLocalBriefingKeyPoints(cleanedLines)
+		modeNote = "local_deterministic"
+	}
+
+	item := DailyBriefingItem{
+		ID:        "br_" + strings.ReplaceAll(inferredDate, "-", "") + "_" + shortSHA256([]byte(inferredDate+"|"+cleanedRaw))[:6],
+		Date:      inferredDate,
+		Title:     title,
+		Speaker:   inferredSpeaker,
+		KeyPoints: keyPoints,
+		RawText:   cleanedRaw,
+		UpdatedAt: nowCN.Format("2006-01-02 15:04:05"),
+	}
+	return item, modeNote, nil
+}
+

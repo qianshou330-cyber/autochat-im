@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -39,6 +40,17 @@ type QuickQAItem struct {
 	Question  string `json:"question"`
 	Answer    string `json:"answer"`
 	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// DailyBriefingItem stores one dated group speech / daily announcement in private local/cloud Config (v1.8.0+).
+type DailyBriefingItem struct {
+	ID        string   `json:"id"`
+	Date      string   `json:"date"`                 // normalized YYYY-MM-DD (e.g. "2026-12-02")
+	Title     string   `json:"title"`                // concise theme headline
+	Speaker   string   `json:"speaker,omitempty"`    // optional speaker label
+	KeyPoints []string `json:"key_points,omitempty"` // atomic topic-tagged points: "[主题] 精炼结论"
+	RawText   string   `json:"raw_text,omitempty"`   // cleaned verbatim transcript
+	UpdatedAt string   `json:"updated_at,omitempty"`
 }
 
 // Config holds all user-editable settings persisted ONLY locally in config.json next to AutoChat.exe.
@@ -127,7 +139,8 @@ type Config struct {
 	AIReplyLearnEnabled      bool          `json:"ai_reply_learn_enabled"`      // capture manual human replies and distill learning proposals
 	AIReplyLearnIntervalMin  int           `json:"ai_reply_learn_interval_min"` // hourly learning digest cadence in minutes (15~1440, default 60)
 	AIReplyHardRedlines      string        `json:"ai_reply_hard_redlines"`      // highest-priority per-line business redlines & fact overrides (hot-reloaded & cloud-synced)
-	AIReplyQuickQAs          []QuickQAItem `json:"ai_reply_quick_qas,omitempty"` // highest-priority structured Q&A entries (1-click CRUD + cloud-synced)
+	AIReplyQuickQAs          []QuickQAItem       `json:"ai_reply_quick_qas,omitempty"`       // highest-priority structured Q&A entries (1-click CRUD + cloud-synced)
+	AIReplyDailyBriefings    []DailyBriefingItem `json:"ai_reply_daily_briefings,omitempty"` // dated group speeches & announcements with atomic key points (always-on + high-priority recall)
 	AIReplyExtraPrompt       string        `json:"ai_reply_extra_prompt"`       // optional user custom instructions appended to system prompt
 	AIReplyTemperature       float64       `json:"ai_reply_temperature"`        // model temperature (0.0~1.2, default 0.55)
 	AIReplyPrimaryPreset     string        `json:"ai_reply_primary_preset"`     // e.g. "gemini_free", "zhipu_free", "deepseek", ...
@@ -512,6 +525,68 @@ func (c *Config) Normalize() {
 		}
 	}
 	c.AIReplyQuickQAs = cleanQAs
+	cleanBriefings := make([]DailyBriefingItem, 0, len(c.AIReplyDailyBriefings))
+	seenBriefIDs := make(map[string]struct{}, len(c.AIReplyDailyBriefings))
+	for _, b := range c.AIReplyDailyBriefings {
+		dateStr := strings.TrimSpace(b.Date)
+		title := strings.TrimSpace(strings.ReplaceAll(b.Title, "\r\n", "\n"))
+		speaker := strings.TrimSpace(b.Speaker)
+		rawText := strings.TrimSpace(strings.ReplaceAll(b.RawText, "\r\n", "\n"))
+		pts := make([]string, 0, len(b.KeyPoints))
+		seenPts := make(map[string]struct{}, len(b.KeyPoints))
+		for _, kp := range b.KeyPoints {
+			kp = strings.TrimSpace(strings.ReplaceAll(kp, "\r\n", " "))
+			kp = strings.Join(strings.Fields(kp), " ")
+			if kp == "" {
+				continue
+			}
+			if _, ok := seenPts[kp]; ok {
+				continue
+			}
+			seenPts[kp] = struct{}{}
+			pts = append(pts, kp)
+			if len(pts) >= 20 {
+				break
+			}
+		}
+		if len(pts) == 0 && rawText == "" && title == "" {
+			continue
+		}
+		if title == "" {
+			if dateStr != "" {
+				title = dateStr + " 大群讲话要点"
+			} else {
+				title = "大群讲话要点"
+			}
+		}
+		id := strings.TrimSpace(b.ID)
+		if id == "" {
+			id = "br_" + shortSHA256([]byte(dateStr+"|"+title+"|"+rawText))[:10]
+		}
+		if _, dup := seenBriefIDs[id]; dup {
+			id = "br_" + shortSHA256([]byte(id+":"+strconv.Itoa(len(cleanBriefings))+":"+title))[:10]
+		}
+		seenBriefIDs[id] = struct{}{}
+		cleanBriefings = append(cleanBriefings, DailyBriefingItem{
+			ID:        id,
+			Date:      dateStr,
+			Title:     title,
+			Speaker:   speaker,
+			KeyPoints: pts,
+			RawText:   rawText,
+			UpdatedAt: strings.TrimSpace(b.UpdatedAt),
+		})
+	}
+	sort.SliceStable(cleanBriefings, func(i, j int) bool {
+		if cleanBriefings[i].Date != cleanBriefings[j].Date {
+			return cleanBriefings[i].Date > cleanBriefings[j].Date
+		}
+		return cleanBriefings[i].UpdatedAt > cleanBriefings[j].UpdatedAt
+	})
+	if len(cleanBriefings) > 30 {
+		cleanBriefings = cleanBriefings[:30]
+	}
+	c.AIReplyDailyBriefings = cleanBriefings
 	c.AIReplyExtraPrompt = strings.TrimSpace(c.AIReplyExtraPrompt)
 	if c.AIReplyTemperature < 0 || c.AIReplyTemperature > 1.2 || math.IsNaN(c.AIReplyTemperature) {
 		c.AIReplyTemperature = 0.55

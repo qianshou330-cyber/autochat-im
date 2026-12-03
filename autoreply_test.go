@@ -40,11 +40,15 @@ func TestKeywordParsingAndMatch(t *testing.T) {
 func TestMemoryStoreGoogleDocsURLAndHTMLRejection(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	// 1. Google Docs URL normalization
+	// 1. Google Docs URL normalization (defaults to Markdown to preserve headings/tables, preserves explicit format)
 	norm := NormalizeGoogleDocsSyncURL("https://docs.google.com/document/d/1abcDEF_123456/edit?usp=sharing")
-	want := "https://docs.google.com/document/d/1abcDEF_123456/export?format=txt"
+	want := "https://docs.google.com/document/d/1abcDEF_123456/export?format=md"
 	if norm != want {
 		t.Fatalf("NormalizeGoogleDocsSyncURL = %q, want %q", norm, want)
+	}
+	explicitTxt := "https://docs.google.com/document/d/1abcDEF_123456/export?format=txt"
+	if got := NormalizeGoogleDocsSyncURL(explicitTxt); got != explicitTxt {
+		t.Fatalf("expected explicit format=txt URL to stay unchanged, got %q", got)
 	}
 
 	// 2. HTML sign-in page MUST be rejected without overwriting existing archive
@@ -2846,6 +2850,182 @@ document.querySelector('#app').__vue__ = {
 		t.Fatalf("expected zero additional messages sent on financial_verify receipt, got %+v", sentMsgsAfter)
 	}
 }
+
+func TestV180DailyBriefingsFocusedMemoryAndDateRecall(t *testing.T) {
+	// Freeze Beijing clock at 2026-12-03 10:00 so "昨天"=2026-12-02 and "前天"=2026-12-01 deterministically.
+	origNow := memoryNowFunc
+	memoryNowFunc = func() time.Time {
+		return time.Date(2026, 12, 3, 10, 0, 0, 0, chinaFixedLoc)
+	}
+	defer func() { memoryNowFunc = origNow }()
+
+	// 1. 2-space indented global rules appended right after a customer profile MUST escape profile scope!
+	docWithIndentedTail := strings.Join([]string{
+		"# 示例业务与沟通记忆档案",
+		"## 1. 角色与沟通目标",
+		"- **我方设定**：温和踏实、短句直答、严禁长篇大论。",
+		"## 2. 当前跟进对象档案",
+		"- **对象一：甲客户（北京，测试档位一）**",
+		"  - **背景与进展**：" + strings.Repeat("甲客户个人生活细节与历史跟进内容，", 45),
+		"  - **应对要点**：保持简洁沟通。",
+		"- **对象二：乙客户（上海，测试档位二）**",
+		"  - **背景与进展**：" + strings.Repeat("乙客户个人生活细节与历史跟进内容，", 45),
+		"  - **应对要点**：温和鼓励为主。",
+		"- **对象三：丙客户（广州，测试档位三）**",
+		"  - **背景与进展**：" + strings.Repeat("丙客户个人生活细节与历史跟进内容，", 45),
+		"  - **应对要点**：多听少催。",
+		"## 3. 核心业务规则（速查）",
+		"- **标准报销与合规规则**：聚餐与路费提前报备按规报销，严禁违规套取福利。",
+		"## 4. 协作与更新记录",
+		"  - **甲客户建档与记录归档（2026-12-01）**：完成甲客户初次建档流水记录。",
+		"  - **19:00 大群演讲语气与硬性底线吸收（2026-12-02）**：当天订单亏损必须当天申请补偿，过时不候；虚假报餐与开小号直接冻结。",
+		"## 5. 高频话术与近期补充",
+		"- **对象四：丁客户（成都，测试档位四）**",
+		"  - **背景与进展**：" + strings.Repeat("丁客户本地门店经营细节与个人家庭背景，", 45),
+		"  - **应对要点**：顺着节奏聊。",
+		"  - **丁客户建档记录（2026-12-02）**：录入丁客户初始建档流水。",
+		"  - **跟单/增值单期间提现限制规则入档（2026-12-02）**：参与增值单期间资金流入市场，需等 20:10 结算后才可提现。",
+	}, "\n")
+
+	chunks := SplitMemoryArchiveChunks(docWithIndentedTail)
+	foundEscapedSpeech := false
+	foundEscapedWithdraw := false
+	for _, ch := range chunks {
+		if strings.Contains(ch.Title, "19:00 大群演讲") {
+			foundEscapedSpeech = true
+			if ch.Kind != "briefing" {
+				t.Fatalf("expected 19:00 speech bullet to be promoted to kind=briefing (not log/profile), got kind=%q path=%q", ch.Kind, ch.SectionPath)
+			}
+		}
+		if strings.Contains(ch.Title, "提现限制规则入档") {
+			foundEscapedWithdraw = true
+			if ch.Kind != "rule" {
+				t.Fatalf("expected 2-space indented withdraw rule after profile to escape into kind=rule (not profile), got kind=%q path=%q", ch.Kind, ch.SectionPath)
+			}
+		}
+	}
+	if !foundEscapedSpeech || !foundEscapedWithdraw {
+		t.Fatalf("expected both 2-space indented global items to be split cleanly: speech=%v withdraw=%v", foundEscapedSpeech, foundEscapedWithdraw)
+	}
+
+	// 2. BuildFocusedMemoryPromptDetailed MUST filter unrelated profiles & routine logs while keeping 100% of core rules & matched customer!
+	focused, rawChars, focusedChars, skippedProfiles, skippedLogs := BuildFocusedMemoryPromptDetailed(docWithIndentedTail, "VIP-乙客户", 48000)
+	if skippedProfiles != 3 || skippedLogs < 2 {
+		t.Fatalf("expected 3 unrelated profiles and >=2 routine logs filtered, got skippedProfiles=%d skippedLogs=%d", skippedProfiles, skippedLogs)
+	}
+	if focusedChars >= rawChars {
+		t.Fatalf("expected focused memory to shrink noise significantly: raw=%d focused=%d", rawChars, focusedChars)
+	}
+	if !strings.Contains(focused, "乙客户个人生活细节") {
+		t.Fatalf("expected matched customer's profile to be preserved 100%%")
+	}
+	if strings.Contains(focused, "甲客户个人生活细节") || strings.Contains(focused, "丁客户本地门店经营细节") {
+		t.Fatalf("expected unrelated customer profiles to be stripped from focused memory")
+	}
+	if !strings.Contains(focused, "20:10 结算后才可提现") || !strings.Contains(focused, "过时不候") {
+		t.Fatalf("expected escaped global rules and speech updates to be preserved 100%% in focused memory")
+	}
+
+	// 3. IngestDailyBriefingTranscript: cleans speaker/timestamps/system kick messages/duplicate lines & infers exact dates offline!
+	rawDec2 := strings.Join([]string{
+		"区域负责人-张总",
+		"昨天 19:00",
+		"今天讲点比较基础的",
+		"区域负责人-张总",
+		"昨天 19:01",
+		"我们是实盘交易，有亏有赚是常态，不承诺单期收益，看月回报率，投12000每月实际回报在2500-4000浮动，复利赚得更多",
+		"区域负责人-张总",
+		"昨天 19:02",
+		"静态收益就是这么多，不能随便加仓，加仓有要求，做的好的团队长可以复利升仓",
+		"区域负责人-张总",
+		"昨天 19:05",
+		"当天订单亏损第一时间联系客服登记兜底，补偿只能当天申请，过时不候，隔天来找公司不负责",
+		"区域负责人-张总",
+		"昨天 19:09",
+		"蛮横吵闹为难客服的退本清退，虚假报餐和开小号套取福利发现直接冻结处理",
+		"区域负责人-张总",
+		"昨天 19:15",
+		"https://example.com/",
+		"公司官网有更新，大家可以去看一下，未来也在规划其他新板块",
+	}, "\n")
+
+	rawDec1 := strings.Join([]string{
+		"区域负责人-张总",
+		"12-01 19:14",
+		"有人问是不是传销，传销限制人身自由画大饼，我们不限自由、随时退本、提现到账；就像平安保险口口相传和抖音网红带货，每个行业都需要流量",
+		"12-01 19:19",
+		`"客服-小助手"将"违规号A、违规号B"移除了群聊`,
+		"区域负责人-张总",
+		"12-01 19:21",
+		"有人问是不是资金盘，我们加仓需申请不让乱充、提现从不限制还催大家必须提款，贵金属实盘进出自由",
+		"有人问是不是资金盘，我们加仓需申请不让乱充、提现从不限制还催大家必须提款，贵金属实盘进出自由",
+		"区域负责人-张总",
+		"12-01 19:23",
+		"实盘交易有亏有赚，公司收取提款手续费赚到钱，才有实力给大家亏损兜底包赔",
+		"区域负责人-张总",
+		"12-01 19:25",
+		"投资理念是交易为辅、团队为主、合作共赢、良性发展，贯行无本投资，不强制分享也不会开除，不合适随时退出",
+	}, "\n")
+
+	brDec2, mode2, err := IngestDailyBriefingTranscript(context.Background(), DefaultConfig(), rawDec2, "", "", "", false)
+	if err != nil || brDec2.Date != "2026-12-02" || len(brDec2.KeyPoints) < 4 || mode2 != "local_deterministic" {
+		t.Fatalf("unexpected Dec2 ingest: err=%v mode=%q item=%+v", err, mode2, brDec2)
+	}
+	brDec1, _, err := IngestDailyBriefingTranscript(context.Background(), DefaultConfig(), rawDec1, "", "", "", false)
+	if err != nil || brDec1.Date != "2026-12-01" || len(brDec1.KeyPoints) < 4 {
+		t.Fatalf("unexpected Dec1 ingest: err=%v item=%+v", err, brDec1)
+	}
+	if strings.Contains(brDec1.RawText, "移除了群聊") {
+		t.Fatalf("system kick notice should have been stripped from cleaned RawText")
+	}
+	if strings.Count(brDec1.RawText, "贵金属实盘进出自由") != 1 {
+		t.Fatalf("consecutive duplicate line should have been deduplicated, got RawText=%q", brDec1.RawText)
+	}
+
+	// 4. Dual-indexed retrieval MUST hit Top-1 accurately for date queries, relative-day queries, AND single-topic queries!
+	combined := MergeMemoryWithBriefings(docWithIndentedTail, []DailyBriefingItem{brDec2, brDec1})
+	cases := []struct {
+		query    string
+		wantSub  string
+		wantKind string
+	}{
+		{"12月2日讲了什么", "2026-12-02", "briefing"},
+		{"昨天群里开会说了啥重点", "2026-12-02", "briefing"},
+		{"12月1日讲了什么", "2026-12-01", "briefing"},
+		{"为什么提款手续费这么高", "手续费", "briefing"},
+		{"我不爱拉人不想分享，会被开除吗", "不强制分享", "briefing"},
+		{"朋友问我们这是不是传销怎么办", "传销", "briefing"},
+		{"昨天订单亏了我忘了登记，今天还能找客服补吗", "过时不候", "briefing"},
+		{"如果有人虚假报餐或者开小号会怎么样", "冻结", "briefing"},
+	}
+	for _, tc := range cases {
+		hits := RetrieveRelevantMemoryChunks(combined, "普通客户", []ChatMessageContext{{Role: "customer", Text: tc.query}}, 5)
+		if len(hits) == 0 {
+			t.Fatalf("query %q returned 0 hits", tc.query)
+		}
+		top := hits[0]
+		if top.Chunk.Kind != tc.wantKind || (!strings.Contains(top.Chunk.Title+" "+top.Chunk.SectionPath+" "+top.Chunk.Content, tc.wantSub)) {
+			t.Fatalf("query %q Top-1 mismatch: got kind=%q title=%q score=%.1f content=%q, want kind=%q sub=%q",
+				tc.query, top.Chunk.Kind, top.Chunk.Title, top.Score, truncateRunes(top.Chunk.Content, 100), tc.wantKind, tc.wantSub)
+		}
+	}
+
+	// 5. buildReplyPromptsDetailed MUST inject always-on recent briefings with relative day tags & flexible short-reply rule!
+	sysP, usrP, _, _ := buildReplyPromptsDetailed(AIReplyRequest{
+		ContactName:    "VIP-乙客户",
+		Messages:       []ChatMessageContext{{Role: "customer", Text: "为什么提款手续费这么高？"}},
+		MemoryArchive:  docWithIndentedTail,
+		DailyBriefings: []DailyBriefingItem{brDec2, brDec1},
+		SplitSegments:  true,
+	})
+	if !strings.Contains(usrP, "近期每日讲话") || !strings.Contains(usrP, "昨天") || !strings.Contains(usrP, "前天") || !strings.Contains(usrP, "灵活抽取对应的 1~2 条核心知识点") {
+		t.Fatalf("expected always-on recent briefings with relative-day labels & flexible short-reply instruction in userPrompt, got:\n%s", truncateRunes(usrP, 600))
+	}
+	if strings.Contains(sysP, "甲客户个人生活细节") || !strings.Contains(sysP, "乙客户个人生活细节") {
+		t.Fatalf("expected systemPrompt to apply focused denoised memory (keep current contact, drop unrelated profiles)")
+	}
+}
+
 
 
 

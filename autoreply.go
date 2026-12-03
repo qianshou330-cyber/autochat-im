@@ -579,22 +579,90 @@ func (s *AutoReplyService) Stop() {
 	s.broadcastUpdate()
 }
 
+// StartMemorySyncDaemon runs an independent background memory-archive refresher so remote Google Docs
+// (Markdown) stay fresh at process startup and every AIReplyMemorySyncMin minutes even before the red-dot
+// watcher is started manually.
+func (s *AutoReplyService) StartMemorySyncDaemon(ctx context.Context, getCfg func() Config) {
+	if s == nil || getCfg == nil {
+		return
+	}
+	syncOnce := func(isStartup bool) {
+		cfg := getCfg()
+		syncURL := strings.TrimSpace(cfg.AIReplyMemorySyncURL)
+		if syncURL == "" {
+			return
+		}
+		if !isStartup {
+			if cfg.AIReplyMemorySyncMin <= 0 {
+				return
+			}
+			s.mu.Lock()
+			due := s.lastMemAt.IsZero() || time.Since(s.lastMemAt) >= time.Duration(cfg.AIReplyMemorySyncMin)*time.Minute
+			if due {
+				s.lastMemAt = time.Now()
+			}
+			s.mu.Unlock()
+			if !due {
+				return
+			}
+		} else {
+			s.mu.Lock()
+			s.lastMemAt = time.Now()
+			s.mu.Unlock()
+		}
+		if meta, changed, err := SyncMemoryFromURL(ctx, s.appDir, syncURL); err == nil {
+			if isStartup || changed {
+				s.bot.Log("ok", "📘 后台保鲜同步记忆档案成功（共 %d 字，变更=%v）", meta.CharCount, changed)
+			}
+			s.bot.broadcast("ai_memory_update", meta)
+		} else if ctx.Err() == nil {
+			s.bot.Log("warn", "📘 后台保鲜同步记忆档案异常（继续沿用本地缓存）: %v", err)
+		}
+	}
+
+	go func() {
+		// Brief 2s delay on boot so HTTP server starts instantaneously
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+		syncOnce(true)
+
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				syncOnce(false)
+			}
+		}
+	}()
+}
+
 func (s *AutoReplyService) runPollLoop(runCtx context.Context, runDone chan struct{}, initialCfg Config) {
 	defer close(runDone)
 
-	// Optional initial remote memory sync if URL configured and local archive is empty
+	// Optional initial remote memory sync if URL configured and stale/empty
 	if strings.TrimSpace(initialCfg.AIReplyMemorySyncURL) != "" {
-		if text, _ := LoadMemoryArchive(s.appDir); text == "" {
-			if meta, _, err := SyncMemoryFromURL(runCtx, s.appDir, initialCfg.AIReplyMemorySyncURL); err == nil {
-				s.bot.Log("ok", "📘 已自动从云端同步记忆档案（%d 字）", meta.CharCount)
+		s.mu.Lock()
+		needsInitSync := s.lastMemAt.IsZero() || time.Since(s.lastMemAt) >= 2*time.Minute
+		if needsInitSync {
+			s.lastMemAt = time.Now()
+		}
+		s.mu.Unlock()
+		if needsInitSync {
+			if meta, changed, err := SyncMemoryFromURL(runCtx, s.appDir, initialCfg.AIReplyMemorySyncURL); err == nil {
+				if changed {
+					s.bot.Log("ok", "📘 已自动从云端同步最新记忆档案（%d 字）", meta.CharCount)
+				}
 				s.bot.broadcast("ai_memory_update", meta)
 			} else {
 				s.bot.Log("warn", "📘 启动时拉取云端记忆档案失败: %v", err)
 			}
 		}
-		s.mu.Lock()
-		s.lastMemAt = time.Now()
-		s.mu.Unlock()
 	}
 
 	// Startup designated-account check / auto-login / auto-switch
@@ -2391,8 +2459,8 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		item.RiskKeyword = riskKw
 	}
 
-	// Invoke LLM with V3 Memory Archive (+ approved learned addenda + Quick Q&As) + Local Contact Notes + Recent Messages (+ Vision Images)
-	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+	// Invoke LLM with V3 Memory Archive (+ approved learned addenda + Quick Q&As + Daily Briefings) + Local Contact Notes + Recent Messages (+ Vision Images)
+	memText, _ := LoadCombinedMemoryArchiveAll(s.appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
 	contactNotes := GetContactNotes(s.appDir, chatID)
 	aiRes, aiErr := GenerateAIReply(runCtx, cfg, AIReplyRequest{
 		ContactName:    contactName,
@@ -2402,6 +2470,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 		ContactNotes:   contactNotes,
 		MemoryArchive:  memText,
 		QuickQAs:       cfg.AIReplyQuickQAs,
+		DailyBriefings: cfg.AIReplyDailyBriefings,
 		HardRedlines:   cfg.AIReplyHardRedlines,
 		ExtraPrompt:    cfg.AIReplyExtraPrompt,
 		SplitSegments:  cfg.AIReplySplitSegments,
@@ -2907,7 +2976,7 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 		return ReplyDraftItem{}, errors.New("未找到该草稿记录")
 	}
 
-	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+	memText, _ := LoadCombinedMemoryArchiveAll(s.appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
 	contactNotes := GetContactNotes(s.appDir, item.ChatID)
 	burst, _, _ := extractLatestCustomerBurst(item.ContextMessages)
 	_, _, burstImgURLs := classifyMediaBurst(burst)
@@ -2935,6 +3004,7 @@ func (s *AutoReplyService) RegenerateDraft(ctx context.Context, cfg Config, draf
 		ContactNotes:       contactNotes,
 		MemoryArchive:      memText,
 		QuickQAs:           cfg.AIReplyQuickQAs,
+		DailyBriefings:     cfg.AIReplyDailyBriefings,
 		HardRedlines:       cfg.AIReplyHardRedlines,
 		ExtraPrompt:        cfg.AIReplyExtraPrompt,
 		RegenerateHint:     strings.TrimSpace(hint),
@@ -3089,7 +3159,7 @@ func (s *AutoReplyService) ScanFollowUpCandidates(ctx context.Context, cfg Confi
 	}
 
 	nowCN := followUpNow()
-	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+	memText, _ := LoadCombinedMemoryArchiveAll(s.appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
 
 	s.mu.Lock()
 	activeMap := s.activeDraftChatIDMapLocked()
@@ -3241,7 +3311,7 @@ func (s *AutoReplyService) maybeRunScheduledFollowUpLocked(runCtx, browserCtx co
 		return
 	}
 
-	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+	memText, _ := LoadCombinedMemoryArchiveAll(s.appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
 	cands := BuildFollowUpCandidates(scanRes, cfg, s.FollowUp, memText, activeMap, nowCN)
 	s.mu.Lock()
 	s.followUpCandidates = cands
@@ -3342,7 +3412,7 @@ func (s *AutoReplyService) processFollowUpCandidateLocked(
 		item.RiskKeyword = riskKw
 	}
 
-	memText, _ := LoadCombinedMemoryArchiveWithQuickQAs(s.appDir, cfg.AIReplyQuickQAs)
+	memText, _ := LoadCombinedMemoryArchiveAll(s.appDir, cfg.AIReplyQuickQAs, cfg.AIReplyDailyBriefings)
 	contactNotes := GetContactNotes(s.appDir, chatID)
 	aiRes, aiErr := GenerateAIReply(runCtx, cfg, AIReplyRequest{
 		ContactName:        contactName,
@@ -3351,6 +3421,7 @@ func (s *AutoReplyService) processFollowUpCandidateLocked(
 		ContactNotes:       contactNotes,
 		MemoryArchive:      memText,
 		QuickQAs:           cfg.AIReplyQuickQAs,
+		DailyBriefings:     cfg.AIReplyDailyBriefings,
 		HardRedlines:       cfg.AIReplyHardRedlines,
 		ExtraPrompt:        cfg.AIReplyExtraPrompt,
 		SplitSegments:      cfg.AIReplySplitSegments,
