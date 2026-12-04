@@ -4471,6 +4471,98 @@ func TestV201ZeroTokenCloudRelayBackfillAndSSHPrivateGuard(t *testing.T) {
 	}
 }
 
+func TestV202RemoteSyncTriggersVaultBackfillAndBroadcast(t *testing.T) {
+	cloudDir := t.TempDir()
+	cloudVault := NewVaultService(nil, cloudDir)
+	cloudPB := NewPlaybookBanditStore(nil, cloudDir, cloudVault)
+	cloudCfg := DefaultConfig()
+	cloudCfg.AIReplyVaultAutoUpload = false
+	const syncTok = "demo-v202-sync-pass"
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(authTokenHeader) != syncTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"unauthorized"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/api/ai/vault/manifest":
+			_ = json.NewEncoder(w).Encode(VaultManifestResponse{
+				Ok:    true,
+				Files: cloudVault.BuildLocalVaultManifest(),
+				Vault: cloudVault.Snapshot(cloudCfg),
+			})
+		case "/api/ai/vault/relay-push":
+			var req struct {
+				Files []VaultRelayFile `json:"files"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			acc, vSnap, pbSnap, err := cloudVault.ReceiveRelayPush(r.Context(), cloudCfg, cloudPB, req.Files)
+			if err != nil {
+				_ = json.NewEncoder(w).Encode(VaultRelayPushResponse{Ok: false, Error: err.Error()})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(VaultRelayPushResponse{Ok: true, Accepted: acc, Vault: vSnap, Playbook: pbSnap})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	// Desktop begins in local_only with 3 pre-accumulated private chats and initialBackfillDone already true
+	deskDir := t.TempDir()
+	deskVault := NewVaultService(nil, deskDir)
+	deskPB := NewPlaybookBanditStore(nil, deskDir, deskVault)
+	for i := 1; i <= 3; i++ {
+		if _, _, err := deskVault.AppendRawChatTranscript("private", fmt.Sprintf("local_%d", i), fmt.Sprintf("待补传客户%d", i), []ChatMessageContext{
+			{Mid: fmt.Sprintf("lm_%d_1", i), Role: "customer", Text: "请问周末可以下单吗", Time: "11:00"},
+			{Mid: fmt.Sprintf("lm_%d_2", i), Role: "self", Text: "周末休市，工作日正常交易", Time: "11:01"},
+		}); err != nil {
+			t.Fatalf("AppendRawChatTranscript %d failed: %v", i, err)
+		}
+	}
+	deskVault.mu.Lock()
+	deskVault.pendingPaths = make(map[string]string)
+	deskVault.initialBackfillDone = true
+	deskVault.lastError = "此前未连接云端"
+	deskVault.mu.Unlock()
+
+	localCfg := DefaultConfig()
+	if mode := deskVault.ResolveTransportMode(localCfg); mode != "local_only" {
+		t.Fatalf("expected initial desktop mode local_only, got %q", mode)
+	}
+
+	// Simulate user binding cloud server via inline quick-bind or /api/sync/remote-push|pull
+	boundCfg := localCfg
+	boundCfg.SyncServerURL = cloudSrv.URL
+	boundCfg.SyncToken = syncTok
+	deskVault.NotifyTransportChanged()
+
+	deskVault.mu.Lock()
+	backfillReset := !deskVault.initialBackfillDone
+	errCleared := deskVault.lastError == ""
+	deskVault.mu.Unlock()
+	if !backfillReset || !errCleared {
+		t.Fatalf("expected NotifyTransportChanged to reset backfill gate and clear lastError, got reset=%v errCleared=%v", backfillReset, errCleared)
+	}
+	select {
+	case <-deskVault.flushNotify:
+	default:
+		t.Fatalf("expected NotifyTransportChanged to signal flushNotify channel")
+	}
+
+	pushed, err := deskVault.FlushPendingNow(context.Background(), boundCfg, deskPB)
+	if err != nil || pushed < 3 {
+		t.Fatalf("expected NotifyTransportChanged + FlushPendingNow to backfill 3 offline chats, got pushed=%d err=%v", pushed, err)
+	}
+	if snap := cloudVault.Snapshot(cloudCfg); snap.ArchivedPrivateChats != 3 || snap.ArchivedMessages != 6 {
+		t.Fatalf("expected cloud to receive all 3 private chats (6 msgs), got %+v", snap)
+	}
+	if dSnap := deskVault.Snapshot(boundCfg); dSnap.TransportMode != "cloud_relay" || !dSnap.Configured || !dSnap.VerifiedPrivate {
+		t.Fatalf("expected desktop vault snapshot to switch to verified cloud_relay, got %+v", dSnap)
+	}
+}
+
 
 
 

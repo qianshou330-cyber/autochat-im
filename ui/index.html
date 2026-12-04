@@ -3109,10 +3109,27 @@
               <div id="aiVaultStatusBanner" class="ai-mem-banner empty">
                 正在检测自动上传通道...（完整聊天始终自动保存在本机私有镜像 data/vault_cache/）
               </div>
+              <div id="aiVaultQuickCloudBox" class="hidden" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:8px 9px;display:flex;flex-direction:column;gap:6px;">
+                <div style="font-size:11.5px;font-weight:700;color:#065f46;">☁️ 首次绑定你的云服务器（填一次永久免填 GitHub 口令）</div>
+                <div class="row-2" style="gap:6px;">
+                  <div>
+                    <label class="field-label">云服务器地址</label>
+                    <input type="text" id="ai_vault_quick_sync_url" placeholder="例如 http://服务器IP:18080" oninput="const el=document.getElementById('sync_server_url');if(el)el.value=this.value;" />
+                  </div>
+                  <div>
+                    <label class="field-label">云端登录密码</label>
+                    <input type="password" id="ai_vault_quick_sync_token" placeholder="云服务器控制台密码" autocomplete="off" oninput="const el=document.getElementById('sync_token');if(el)el.value=this.value;" />
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" id="btnAIVaultQuickConnect" class="btn btn-primary btn-xs" onclick="connectCloudAndSyncVaultNow()">⚡ 连接云端并立即上传全部积压记录</button>
+                  <span class="hint" style="margin:0;">连接后自动收起，本机离线私聊/群聊全自动上传并镜像私有库</span>
+                </div>
+              </div>
               <div class="ai-sub-actions" style="flex-wrap:wrap;">
                 <button type="button" id="btnAIVaultSync" class="btn btn-primary btn-xs" onclick="syncAIVaultNow()">☁️ 立即全量同步（含积压记录）</button>
                 <button type="button" id="btnAIVaultTest" class="btn btn-soft-primary btn-xs" onclick="testAIVaultConnection()">🔒 检测同步通道</button>
-                <button type="button" id="btnAIVaultJumpCloud" class="btn btn-outline btn-xs hidden" onclick="switchSidebarTab('logs');setTimeout(()=>jumpToMindNode('node-logs-sync'),60);">🔗 连接云端(免填口令)</button>
+                <button type="button" id="btnAIVaultJumpCloud" class="btn btn-outline btn-xs hidden" onclick="switchSidebarTab('logs');setTimeout(()=>jumpToMindNode('node-logs-sync'),60);">🔗 数据同步页</button>
               </div>
               <div style="display:flex;flex-direction:column;gap:3px;">
                 <label class="check-item" style="color:#065f46;font-weight:700;">
@@ -6000,6 +6017,8 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
+        setEl('ai_vault_quick_sync_url', cfg.sync_server_url || '');
+        setEl('ai_vault_quick_sync_token', cfg.sync_token || '');
         // AI Red-Dot Customer Service, Silent Learning & Private Vault settings (v2.0.0)
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
@@ -7067,8 +7086,9 @@ function doPost(e) {
           showToast('推送失败：' + (data.error || '未知错误'));
           return;
         }
+        if (data.vault) renderAIVaultState(data.vault);
         const st = data.stats || {};
-        showToast('推送成功：增量上传头像 ' + (st.avatars_added || 0) + ' 张、聚餐图 ' + (st.dining_added || 0) + ' 张，配置已同步到服务器');
+        showToast('推送成功：增量上传头像 ' + (st.avatars_added || 0) + ' 张、聚餐图 ' + (st.dining_added || 0) + ' 张，配置已同步到服务器（并已触发聊天仓库自动补传）');
       } catch (e) {
         showToast('推送异常：' + e.message);
       } finally {
@@ -7100,8 +7120,9 @@ function doPost(e) {
         if (data.config) applyConfig(data.config);
         if (data.avatar_pool) renderAvatarPool(data.avatar_pool);
         if (data.dining_pool) renderDiningPool(data.dining_pool);
+        if (data.vault) renderAIVaultState(data.vault);
         const st = data.stats || {};
-        showToast('拉取成功：新增头像 ' + (st.avatars_added || 0) + ' 张、聚餐图 ' + (st.dining_added || 0) + ' 张，配置已更新');
+        showToast('拉取成功：新增头像 ' + (st.avatars_added || 0) + ' 张、聚餐图 ' + (st.dining_added || 0) + ' 张，配置已更新（并已开启聊天仓库免口令自动同步）');
       } catch (e) {
         showToast('拉取异常：' + e.message);
       } finally {
@@ -7118,6 +7139,7 @@ function doPost(e) {
       if (srvInfo) srvInfo.classList.toggle('hidden', !isServerMode);
       const remoteBox = document.getElementById('remoteSyncBox');
       if (remoteBox) remoteBox.classList.toggle('hidden', isServerMode);
+      if (aiVaultCache) renderAIVaultState(aiVaultCache);
       const dataDirEl = document.getElementById('serverDataDirText');
       if (dataDirEl && dataDir) dataDirEl.textContent = dataDir;
       const quitBtn = document.getElementById('btnQuitOrLogout');
@@ -8039,9 +8061,14 @@ function doPost(e) {
       aiVaultCache = vault;
       const banner = document.getElementById('aiVaultStatusBanner');
       const jumpBtn = document.getElementById('btnAIVaultJumpCloud');
+      const quickBox = document.getElementById('aiVaultQuickCloudBox');
       const mode = vault.transport_mode || (vault.configured ? 'github_pat' : 'local_only');
+      const showQuickBind = (mode === 'local_only' && !isServerMode);
+      if (quickBox) {
+        quickBox.classList.toggle('hidden', !showQuickBind);
+      }
       if (jumpBtn) {
-        jumpBtn.classList.toggle('hidden', mode !== 'local_only');
+        jumpBtn.classList.toggle('hidden', !showQuickBind);
       }
       if (banner) {
         const stats = '本机镜像：私聊 ' + (vault.archived_private_chats || 0) + ' 个 · 群聊 ' + (vault.archived_group_chats || 0) + ' 个 · 消息 ' + (vault.archived_messages || 0) + ' 条';
@@ -8072,7 +8099,7 @@ function doPost(e) {
           banner.textContent = txt;
         } else {
           banner.className = 'ai-mem-banner empty';
-          let txt = '当前仅存本机私有镜像（未连接云端，无需填 GitHub 口令——点下方「🔗 连接云端(免填口令)」填一次你的云端地址即可全自动上传本机全部积压记录！）。\n' + stats;
+          let txt = '当前仅存本机私有镜像（无需填 GitHub 口令——在下方填入你的云服务器地址与密码点「⚡ 连接云端并立即上传全部积压记录」即可永久全自动上传！）。\n' + stats;
           if (vault.last_error) txt += '\n提示：' + vault.last_error;
           banner.textContent = txt;
         }
@@ -8230,6 +8257,56 @@ function doPost(e) {
       }
     }
 
+    async function connectCloudAndSyncVaultNow() {
+      const qUrlEl = document.getElementById('ai_vault_quick_sync_url');
+      const qTokEl = document.getElementById('ai_vault_quick_sync_token');
+      const sUrlEl = document.getElementById('sync_server_url');
+      const sTokEl = document.getElementById('sync_token');
+      const serverUrl = ((qUrlEl && qUrlEl.value) || (sUrlEl && sUrlEl.value) || '').trim();
+      const token = ((qTokEl && qTokEl.value) || (sTokEl && sTokEl.value) || '').trim();
+      if (!serverUrl) {
+        showToast('请先填写云服务器地址（例如 http://IP:18080）');
+        if (qUrlEl) qUrlEl.focus();
+        return;
+      }
+      if (sUrlEl) sUrlEl.value = serverUrl;
+      if (sTokEl) sTokEl.value = token;
+      if (qUrlEl) qUrlEl.value = serverUrl;
+      if (qTokEl) qTokEl.value = token;
+
+      const btn = document.getElementById('btnAIVaultQuickConnect');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '连接并上传中...'; }
+      try {
+        await saveConfig(true);
+        const testRes = await fetch('/api/ai/vault/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sync_server_url: serverUrl, sync_token: token })
+        });
+        if (testRes.status === 401) { location.replace('/login'); return; }
+        const testData = await testRes.json();
+        if (testData.vault) renderAIVaultState(testData.vault);
+        if (!testData.ok) {
+          showToast('云端连接失败：' + (testData.error || '请核对云服务器地址与访问密码'));
+          return;
+        }
+        const syncRes = await fetch('/api/ai/vault/sync', { method: 'POST' });
+        if (syncRes.status === 401) { location.replace('/login'); return; }
+        const syncData = await syncRes.json();
+        if (syncData.ai_reply) renderAIReplyState(syncData.ai_reply);
+        if (syncData.ok) {
+          showToast('✅ 云端免密通道已永久绑定！本次已上传 ' + (syncData.pushed || 0) + ' 份聊天/知识文件，云端将自动镜像至私有 GitHub 仓库！');
+        } else {
+          showToast('已连上云端，同步提示：' + (syncData.error || '请稍后重试'));
+        }
+      } catch (e) {
+        showToast('连接异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
     async function testAIVaultConnection() {
       const btn = document.getElementById('btnAIVaultTest');
       const orig = btn ? btn.textContent : '';
@@ -8243,7 +8320,9 @@ function doPost(e) {
           body: JSON.stringify({
             repo: cfg.ai_reply_vault_repo,
             branch: cfg.ai_reply_vault_branch,
-            token: cfg.ai_reply_vault_token
+            token: cfg.ai_reply_vault_token,
+            sync_server_url: cfg.sync_server_url,
+            sync_token: cfg.sync_token
           })
         });
         if (res.status === 401) { location.replace('/login'); return; }

@@ -94,6 +94,22 @@ func (v *VaultService) ResolveTransportMode(cfg Config) string {
 	return "local_only"
 }
 
+// NotifyTransportChanged resets the one-time backfill gate and wakes the background auto-uploader
+// whenever cloud sync credentials or vault settings are updated.
+func (v *VaultService) NotifyTransportChanged() {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.initialBackfillDone = false
+	v.lastError = ""
+	v.mu.Unlock()
+	select {
+	case v.flushNotify <- struct{}{}:
+	default:
+	}
+}
+
 func isYearMonthDir(s string) bool {
 	if len(s) != 7 || s[4] != '-' {
 		return false

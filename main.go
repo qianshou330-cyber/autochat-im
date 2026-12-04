@@ -287,19 +287,15 @@ func main() {
 			return
 		}
 		prevSyncURL := cfg.SyncServerURL
+		prevSyncTok := cfg.SyncToken
 		prevVaultRepo := cfg.AIReplyVaultRepo
 		cfg = newCfg
 		cfgMu.Unlock()
 		if bot.AutoReply != nil && bot.AutoReply.Vault != nil {
 			if strings.TrimSpace(newCfg.SyncServerURL) != strings.TrimSpace(prevSyncURL) ||
+				strings.TrimSpace(newCfg.SyncToken) != strings.TrimSpace(prevSyncTok) ||
 				strings.TrimSpace(newCfg.AIReplyVaultRepo) != strings.TrimSpace(prevVaultRepo) {
-				bot.AutoReply.Vault.mu.Lock()
-				bot.AutoReply.Vault.initialBackfillDone = false
-				bot.AutoReply.Vault.mu.Unlock()
-				select {
-				case bot.AutoReply.Vault.flushNotify <- struct{}{}:
-				default:
-				}
+				bot.AutoReply.Vault.NotifyTransportChanged()
 			}
 			bot.broadcast("ai_vault", bot.AutoReply.Vault.Snapshot(newCfg))
 		}
@@ -1532,7 +1528,13 @@ func main() {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "stats": stats})
+		var vSnap VaultStatus
+		if bot.AutoReply != nil && bot.AutoReply.Vault != nil {
+			bot.AutoReply.Vault.NotifyTransportChanged()
+			vSnap = bot.AutoReply.Vault.Snapshot(c)
+			bot.broadcast("ai_vault", vSnap)
+		}
+		writeJSON(w, map[string]any{"ok": true, "stats": stats, "vault": vSnap})
 	})
 
 	mux.HandleFunc("/api/sync/remote-pull", func(w http.ResponseWriter, r *http.Request) {
@@ -1594,6 +1596,12 @@ func main() {
 			bot.AutoReply.Playbook.loadPersisted()
 			bot.broadcast("ai_playbook", bot.AutoReply.Playbook.Snapshot(mergedCfg))
 		}
+		var vSnap VaultStatus
+		if bot.AutoReply != nil && bot.AutoReply.Vault != nil {
+			bot.AutoReply.Vault.NotifyTransportChanged()
+			vSnap = bot.AutoReply.Vault.Snapshot(mergedCfg)
+			bot.broadcast("ai_vault", vSnap)
+		}
 
 		writeJSON(w, map[string]any{
 			"ok":          true,
@@ -1601,6 +1609,7 @@ func main() {
 			"config":      mergedCfg,
 			"avatar_pool": avPool,
 			"dining_pool": dnPool,
+			"vault":       vSnap,
 		})
 	})
 
@@ -2794,9 +2803,11 @@ func main() {
 			return
 		}
 		var req struct {
-			Repo   string `json:"repo"`
-			Branch string `json:"branch"`
-			Token  string `json:"token"`
+			Repo          string `json:"repo"`
+			Branch        string `json:"branch"`
+			Token         string `json:"token"`
+			SyncServerURL string `json:"sync_server_url"`
+			SyncToken     string `json:"sync_token"`
 		}
 		if r.Body != nil {
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -2812,6 +2823,12 @@ func main() {
 		}
 		if strings.TrimSpace(req.Token) != "" {
 			c.AIReplyVaultToken = req.Token
+		}
+		if strings.TrimSpace(req.SyncServerURL) != "" {
+			c.SyncServerURL = req.SyncServerURL
+		}
+		if strings.TrimSpace(req.SyncToken) != "" {
+			c.SyncToken = req.SyncToken
 		}
 		c.Normalize()
 
