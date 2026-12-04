@@ -1,7 +1,7 @@
 # AutoChat (`autochat-im`) 项目工程记忆 · 唯一事实来源
 
-> **最后更新**：2026-12-03  
-> **当前最新正式版**：`v2.0.1`（commit `92f0cc1`，tag `v2.0.1`，GitHub Actions Run `#47131350391`）  
+> **最后更新**：2026-12-04  
+> **当前最新正式版**：`v2.0.2`（commit `20fe0b7`，tag `v2.0.2`，GitHub Actions Run `#47265321883`）  
 > **仓库属性**：`PUBLIC`（用于 Windows / Linux 客户端免 Token 在线自动更新，**严格零敏感信息、零凭据、零私有业务数据**）  
 > **私有运维记忆位置**：`qianshou330-cyber/autochat-ops-private`（`PRIVATE`，仅存放非明文密码的云端拓扑、共存服务保护约定与线上知识库盘点）
 
@@ -16,9 +16,9 @@
   - Windows 64 位单文件桌面版 `AutoChat.exe`（`-ldflags "-s -w -H windowsgui -X main.AppVersion=X.Y.Z"`）
   - Linux 64 位 24×7 云端托管版 `autochat-linux-amd64`（`--server --data-dir <DIR> --listen 0.0.0.0:18080` + `AUTOCHAT_AUTH_PASS`）
   - 自动更新清单 `latest.json`（含双平台下载地址与 SHA-256，由 `.github/workflows/` 在推送 `v*` tag 时自动构建发布）
-- **最新 `v2.0.1` 官方产物校验**：
-  - Windows `AutoChat.exe` SHA-256：`05d6cc0b2c382fd73900438fb539e0cae34b83267791d1ce2fed8d0f26a74e44`
-  - Linux `autochat-linux-amd64` SHA-256：`e13cf2e967a9869029c59cfc891e1d83446c1e967e4f39dc1aca56ddbe3f0370`
+- **最新 `v2.0.2` 官方产物校验**：
+  - Windows `AutoChat.exe` SHA-256：`6feb127e664b68d3c0c284a61b38edac7cb9f471b59f4d3031faaa33a4641533`
+  - Linux `autochat-linux-amd64` SHA-256：`821d3dd2fdd4924b3bd7fc8d294995e2a77059ffd8c669c23f1f4ff0d152840e`
 
 ---
 
@@ -43,7 +43,7 @@
 | `avatars.go` / `nicks.go` / `dining.go` | 本地头像库、双昵称库（300 零重复）与聚餐图无水印采集/一键发群 |
 | `updater.go` | GitHub Releases `latest.json` 检查、每 20 分钟后台巡检、SHA-256 校验与原子替换自重启 |
 | `ui/index.html` | 单文件「清透点阵白」Mindmap 6 导轨工作台（含独立「📚 启动静默学习(绝对禁发)」按钮、三模式切换、草稿三阶徽章与多选项一键点发卡片、免口令全自动仓库横幅与折叠高级 GitHub 直连表单、场景概率仪表盘、7 天补学抽屉、冲突预警、一键回滚与记忆瘦身抽屉） |
-| `*_test.go` | 全量单元测试与竞态测试，核心 AI 回归位于 `autoreply_test.go`（截至 `TestV201ZeroTokenCloudRelayBackfillAndSSHPrivateGuard`） |
+| `*_test.go` | 全量单元测试与竞态测试，核心 AI 回归位于 `autoreply_test.go`（截至 `TestV202RemoteSyncTriggersVaultBackfillAndBroadcast`） |
 
 ---
 
@@ -124,6 +124,7 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 
 ## 六、版本演进日志与当前待办
 
+- `v2.0.2`（2026-12-04，`20fe0b7`）：私有知识仓库面板内嵌「☁️ 首次绑定你的云服务器」快捷绑定卡片（`#aiVaultQuickCloudBox` + `connectCloudAndSyncVaultNow()`，仅未连云端桌面端显示，填一次地址与密码点 1 下即完成保存+校验+全量补传并自动收起变翡翠绿横幅）；新增 `VaultService.NotifyTransportChanged()` 并补齐 `/api/sync/remote-push`、`/api/sync/remote-pull` 与 `/api/config`（含 `SyncToken` 变更）自动重置补传门禁、唤醒后台补传及广播 `ai_vault` 状态，`/api/ai/vault/test` 支持直传 `sync_server_url`/`sync_token`；新增回归 `TestV202RemoteSyncTriggersVaultBackfillAndBroadcast`。
 - `v2.0.1`（2026-12-03，`92f0cc1`）：免填复杂 GitHub 口令全自动上传架构（`vault_relay.go`）——桌面端复用现有云端连接走 `cloud_relay`（零 GitHub Token / 零仓库名输入），新增 `/api/ai/vault/{manifest,relay-push,relay-pull}` 端点与启动 6s 自动哈希比对补传全部离线积压私聊/群聊（支持 `YYYY-MM` 子目录与换机拉回）；云端支持单库免密 SSH Deploy Key（`git_ssh`，`data/.vault_ssh_key` 永不进导出包，推送前匿名 API 硬校验绝非公开库、`22→443` 回退与并发冲突无损合并）；前端折叠高级直连 GitHub 表单，展示翡翠绿免口令全自动状态横幅与一键跳转云端连接按钮。
 - `v2.0.0`（2026-12-03，`aa26994`）：独立「📚 启动静默学习(绝对禁发)」按钮与代码级物理禁发锁（0 擅自回复、不碰未读红点、扫描已读私聊与免打扰/已读群 + 近 7 天补学）；私有 GitHub 知识与全量聊天仓库引擎（`vault_github.go`，硬校验 `private: true`、默认全自动按 `mid` 去重上传、HTTP `409` 无损合并重试、离线镜像、导出剥离 Token）；关键词场景与经验概率话术库（`playbook_bandit.go`）+ 默认 `graduated_auto` 严格三阶瀑布流（先搜仓库→未毕业出多选项点发→满 5 次毕业且通过 7 项门禁按人工概率自发→搜不到再查文档且不自发→文档也无答案留空标黄转人工）；AI 自我进化 5 板块提炼 + 单客学习进展绝对零串台修复 + 红线冲突预警/批量同意跳过 + 一键回滚 + 记忆瘦身预览(`.bak`) + 四轨同步与云端双向同步。
 - `v1.9.1`（2026-12-03，`23dc3a7`）：默认免费主力升级至 `gemini-3-flash-preview` + 3 档免费 Gemini 预设 + Gemini 3+/4 思考模型适配与高智商抗 503/429 级联；纯 Go 多帧 GIF 白底 3 格分镜合成器（`decodeGIFToVisionJPEG`）；Tio-IM `ct=15` 防误杀 + `coverurl` 回退 + `GIF8` 魔数校验；多轮视觉追问自动回溯带图 + 视觉防装傻/降级守卫。
@@ -135,5 +136,5 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 - `v1.0.0 ~ v1.5.6`（2026-11-29 ~ 2026-12-02）：双轨 Chrome 零白屏、Mindmap 6 导轨 UI、千号断点续跑防卡死、头像/昵称/聚餐发图、云端 24×7 模式与双向增量同步、AI 红点监听与每小时人工回复学习进化。
 
 ### 当前待办
-- [ ] 待用户在 Windows 桌面端点击「检查更新」升级至 **`v2.0.1`**，若「日志设置 → 数据同步」已填过云端地址与访问密码，启动 6 秒内自动通过 `cloud_relay` 将本机积压的私聊/群聊记录全量无损补传至云端并由云端免密 SSH 自动镜像至私有 GitHub 仓库（全程 0 GitHub Token）；如该电脑尚未填过云端连接，只需填一次云端地址与访问密码即可永久生效。
+- [ ] （可选）桌面端随时可点击「检查更新」升级至 `v2.0.2`（新电脑首次绑定云端时可直接在仓库面板一步完成免密绑定并自动补传）。
 - [ ] （可选）在后续版本考虑在草稿审核卡片中增加可折叠的 `🧠 AI 内部审题（thought）` 透视徽章（仅管理员可见，绝不发给客户）。
