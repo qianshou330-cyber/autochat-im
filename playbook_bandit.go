@@ -63,6 +63,8 @@ type PlaybookCleanupResult struct {
 type PlaybookBank struct {
 	Version          int              `json:"version"`
 	UpdatedAt        string           `json:"updated_at"`
+	PurgedAt         int64            `json:"purged_at,omitempty"`         // unix ts of latest cleanup epoch (prevents un-purged copies from resurrecting noisy scenes!)
+	DeletedSceneIDs  map[string]int64 `json:"deleted_scene_ids,omitempty"` // tombstones so deleted scenes are not resurrected during bidirectional sync
 	ObservedTurnKeys map[string]int64 `json:"observed_turn_keys,omitempty"` // chatID:mid -> unix ts (prevents double counting)
 	Scenes           []PlaybookScene  `json:"scenes"`
 }
@@ -118,6 +120,7 @@ func NewPlaybookBanditStore(bot *Bot, appDir string, vault *VaultService) *Playb
 		bot:    bot,
 		bank: PlaybookBank{
 			Version:          1,
+			DeletedSceneIDs:  make(map[string]int64),
 			ObservedTurnKeys: make(map[string]int64),
 			Scenes:           []PlaybookScene{},
 		},
@@ -145,18 +148,44 @@ func (p *PlaybookBanditStore) loadPersisted() {
 	if loaded.Version <= 0 {
 		loaded.Version = 1
 	}
+	if loaded.DeletedSceneIDs == nil {
+		loaded.DeletedSceneIDs = make(map[string]int64)
+	}
 	if loaded.ObservedTurnKeys == nil {
 		loaded.ObservedTurnKeys = make(map[string]int64)
 	}
 	if loaded.Scenes == nil {
 		loaded.Scenes = []PlaybookScene{}
 	}
+	hasLegacySilentPicks := false
 	for i := range loaded.Scenes {
 		recomputeSceneProbabilities(&loaded.Scenes[i])
+		if loaded.PurgedAt == 0 && !strings.HasPrefix(loaded.Scenes[i].ID, "curated_") {
+			for _, o := range loaded.Scenes[i].Options {
+				if o.Source == "silent_human" && o.PickCount > 0 {
+					hasLegacySilentPicks = true
+					break
+				}
+			}
+		}
 	}
 	p.mu.Lock()
 	p.bank = loaded
 	p.mu.Unlock()
+
+	// Automatic one-time migration when upgrading from v2.0.x legacy silent_human banks (PurgedAt == 0):
+	// saves a backup copy and purifies noisy legacy scenes + fake graduations immediately!
+	if loaded.PurgedAt == 0 && hasLegacySilentPicks {
+		bakPath := p.filePath() + ".bak.pre_v211"
+		if _, statErr := os.Stat(bakPath); os.IsNotExist(statErr) {
+			_ = atomicWritePrivateFile(bakPath, raw)
+		}
+		res := p.PurgeNoisyScenes()
+		if p.bot != nil {
+			p.bot.Log("ok", "🧹 启动自动升级净化旧版话术库：清理 %d 个脏场景、%d 条脏选项，迁移 %d 次旧静默计数，保留 %d 个高质场景（原备份已保存）",
+				res.RemovedScenes, res.RemovedOptions, res.MigratedSilentPicks, res.RemainingScenes)
+		}
+	}
 }
 
 func (p *PlaybookBanditStore) persistLocked(queueUpload bool, commitMsg string) {
@@ -1189,6 +1218,7 @@ func (p *PlaybookBanditStore) PurgeNoisyScenes() PlaybookCleanupResult {
 	}
 
 	p.bank.Scenes = kept
+	p.bank.PurgedAt = time.Now().Unix()
 	res.RemainingScenes = len(kept)
 	p.persistLocked(true, fmt.Sprintf("playbook(cleanup): removed %d noisy scenes, %d noisy options, migrated %d silent picks", res.RemovedScenes, res.RemovedOptions, res.MigratedSilentPicks))
 	return res
@@ -1402,12 +1432,17 @@ func (p *PlaybookBanditStore) DeleteScene(sceneID string) error {
 		return errors.New("未找到对应的话术场景")
 	}
 	p.bank.Scenes = kept
+	if p.bank.DeletedSceneIDs == nil {
+		p.bank.DeletedSceneIDs = make(map[string]int64)
+	}
+	p.bank.DeletedSceneIDs[sceneID] = time.Now().Unix()
 	p.persistLocked(true, "playbook: delete scene "+sceneID)
 	return nil
 }
 
 // MergePlaybookBankJSON merges remote and local playbook_bank/scenes.json conflict-free by taking max pick counts
-// per option and unioning scenes & observed turn keys, so concurrent desktop/cloud pushes never lose human training data.
+// per option and unioning scenes & observed turn keys, while strictly respecting PurgedAt cleanup epochs,
+// DeletedSceneIDs tombstones, and silent_human PickCount->ObservedCount sanitization so stale clients never resurrect noise.
 func MergePlaybookBankJSON(remoteRaw, localRaw []byte) []byte {
 	var rem, loc PlaybookBank
 	_ = json.Unmarshal(remoteRaw, &rem)
@@ -1420,12 +1455,48 @@ func MergePlaybookBankJSON(remoteRaw, localRaw []byte) []byte {
 	return out
 }
 
+func sanitizeMergedOption(o PlaybookOption, isCurated bool) (PlaybookOption, bool) {
+	if !isCurated && o.Source == "silent_human" {
+		if o.PickCount > 0 {
+			o.ObservedCount += o.PickCount
+			o.PickCount = 0
+		}
+		if isNoisyOptionText(strings.Join(o.Segments, "\n")) {
+			return o, false
+		}
+	}
+	return o, true
+}
+
+func sceneHasExplicitHumanPick(sc PlaybookScene) bool {
+	for _, o := range sc.Options {
+		if o.PickCount > 0 && o.Source != "silent_human" {
+			return true
+		}
+	}
+	return false
+}
+
 func mergePlaybookBanks(rem, loc PlaybookBank) PlaybookBank {
+	purgedAt := rem.PurgedAt
+	if loc.PurgedAt > purgedAt {
+		purgedAt = loc.PurgedAt
+	}
 	out := PlaybookBank{
 		Version:          1,
 		UpdatedAt:        time.Now().Format("2006-01-02 15:04:05"),
+		PurgedAt:         purgedAt,
+		DeletedSceneIDs:  make(map[string]int64),
 		ObservedTurnKeys: make(map[string]int64),
 		Scenes:           []PlaybookScene{},
+	}
+	for k, v := range rem.DeletedSceneIDs {
+		out.DeletedSceneIDs[k] = v
+	}
+	for k, v := range loc.DeletedSceneIDs {
+		if cur, ok := out.DeletedSceneIDs[k]; !ok || v > cur {
+			out.DeletedSceneIDs[k] = v
+		}
 	}
 	for k, v := range rem.ObservedTurnKeys {
 		out.ObservedTurnKeys[k] = v
@@ -1437,7 +1508,27 @@ func mergePlaybookBanks(rem, loc PlaybookBank) PlaybookBank {
 	}
 	byID := make(map[string]*PlaybookScene)
 	order := make([]string, 0)
-	addScene := func(sc PlaybookScene, preferLocalMeta bool) {
+	addScene := func(sc PlaybookScene, sidePurgedAt int64, preferLocalMeta bool) {
+		if _, deleted := out.DeletedSceneIDs[sc.ID]; deleted {
+			return
+		}
+		isCurated := strings.HasPrefix(sc.ID, "curated_")
+		// Sanitize legacy silent_human fake graduations & noisy options on every incoming scene!
+		cleanOpts := make([]PlaybookOption, 0, len(sc.Options))
+		for _, o := range sc.Options {
+			if so, keep := sanitizeMergedOption(o, isCurated); keep {
+				cleanOpts = append(cleanOpts, so)
+			}
+		}
+		sc.Options = cleanOpts
+		if len(sc.Options) == 0 {
+			return
+		}
+		// If this side is older than the latest cleanup epoch (e.g. an un-purged GitHub copy or v2.0.x desktop),
+		// NEVER resurrect unpicked/stale scenes from it — only keep curated_* or explicit human-picked scenes!
+		if sidePurgedAt < out.PurgedAt && !isCurated && !sceneHasExplicitHumanPick(sc) {
+			return
+		}
 		ex, ok := byID[sc.ID]
 		if !ok {
 			cp := clonePlaybookScene(sc)
@@ -1479,6 +1570,9 @@ func mergePlaybookBanks(rem, loc PlaybookBank) PlaybookBank {
 				if o.ObservedCount > ex.Options[idx].ObservedCount {
 					ex.Options[idx].ObservedCount = o.ObservedCount
 				}
+				if o.Source != "" && o.Source != "silent_human" && (ex.Options[idx].Source == "" || ex.Options[idx].Source == "silent_human") {
+					ex.Options[idx].Source = o.Source
+				}
 				if o.LastPickedAt > ex.Options[idx].LastPickedAt {
 					ex.Options[idx].LastPickedAt = o.LastPickedAt
 				}
@@ -1496,10 +1590,10 @@ func mergePlaybookBanks(rem, loc PlaybookBank) PlaybookBank {
 		}
 	}
 	for _, sc := range rem.Scenes {
-		addScene(sc, false)
+		addScene(sc, rem.PurgedAt, false)
 	}
 	for _, sc := range loc.Scenes {
-		addScene(sc, true)
+		addScene(sc, loc.PurgedAt, true)
 	}
 	for _, id := range order {
 		sc := byID[id]

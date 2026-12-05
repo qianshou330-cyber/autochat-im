@@ -4753,6 +4753,73 @@ func TestV210CleanSilentLearnAndDefaultOptionClickMode(t *testing.T) {
 	if scPromoted == nil || scorePromoted < 0.70 || scPromoted.ObservedTotal < 1 || scPromoted.TotalSelections != 0 {
 		t.Fatalf("expected ApproveProposal to bridge PlaybookExamples into PlaybookBanditStore with obs>=1 picks=0, got scene=%+v score=%.2f", scPromoted, scorePromoted)
 	}
+
+	// 7. Anti-Resurrection Sync Merge (v2.1.1): stale un-purged GitHub/desktop banks (PurgedAt=0) NEVER resurrect noisy scenes or fake graduations!
+	staleRemoteBank := PlaybookBank{
+		Version:  1,
+		PurgedAt: 0,
+		Scenes: []PlaybookScene{
+			{
+				ID:              "sc_legacy_fake_grad",
+				Title:           "个是 / 是什",
+				Keywords:        []string{"个是", "是什"},
+				SampleQuestions: []string{"跟上了"},
+				TotalSelections: 23,
+				Options: []PlaybookOption{{
+					ID:        "opt_fake_1",
+					Segments:  []string{"中午好吃过饭了吗张哥"},
+					Source:    "silent_human",
+					PickCount: 23,
+				}},
+			},
+			{
+				ID:              "sc_legacy_clean_silent",
+				Title:           "修改密码",
+				Keywords:        []string{"修改密码"},
+				SampleQuestions: []string{"怎么修改登录密码"},
+				TotalSelections: 8,
+				Options: []PlaybookOption{{
+					ID:        "opt_clean_s1",
+					Segments:  []string{"在我的页面进入安全设置就能直接修改登录密码"},
+					Source:    "silent_human",
+					PickCount: 8,
+				}},
+			},
+		},
+	}
+	staleRaw, _ := json.Marshal(staleRemoteBank)
+	pb.MergeFromRemoteJSON(staleRaw)
+	snapAfterSync := pb.Snapshot(def)
+	for _, sc := range snapAfterSync.Scenes {
+		if sc.ID == "sc_legacy_fake_grad" {
+			t.Fatalf("stale remote sync MUST NOT resurrect purged noisy scene sc_legacy_fake_grad!")
+		}
+		if sc.ID == "sc_legacy_clean_silent" && sc.TotalSelections != 0 {
+			t.Fatalf("stale remote sync MUST NOT resurrect fake silent_human PickCount! got %+v", sc)
+		}
+	}
+
+	// 8. DeleteScene tombstone prevents resurrection on subsequent sync
+	if err := pb.DeleteScene("sc_legacy_clean_silent"); err != nil {
+		t.Fatalf("DeleteScene failed: %v", err)
+	}
+	pb.MergeFromRemoteJSON(staleRaw)
+	for _, sc := range pb.Snapshot(def).Scenes {
+		if sc.ID == "sc_legacy_clean_silent" {
+			t.Fatalf("DeletedSceneIDs tombstone MUST prevent resurrecting deleted scene sc_legacy_clean_silent!")
+		}
+	}
+
+	// 9. Automatic one-time legacy purification on boot when loading v2.0.x scenes.json (PurgedAt==0 with silent_human PickCount>0)
+	migDir := t.TempDir()
+	migVault := NewVaultService(nil, migDir)
+	_ = os.MkdirAll(filepath.Dir(migVault.LocalPath(playbookScenesRelPath)), 0700)
+	_ = os.WriteFile(migVault.LocalPath(playbookScenesRelPath), staleRaw, 0600)
+	migPB := NewPlaybookBanditStore(nil, migDir, migVault)
+	migSnap := migPB.Snapshot(def)
+	if migSnap.TotalScenes != 1 || migSnap.GraduatedScenes != 0 || migSnap.Scenes[0].ID != "sc_legacy_clean_silent" || migSnap.Scenes[0].ObservedTotal != 8 || migSnap.Scenes[0].TotalSelections != 0 {
+		t.Fatalf("expected automatic boot migration to purify legacy bank into 1 clean observed scene (0 graduated), got %+v", migSnap)
+	}
 }
 
 
