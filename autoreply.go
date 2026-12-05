@@ -45,6 +45,10 @@ type SilentLearnWatermark struct {
 	ChatName          string `json:"chat_name"`
 	ChatMode          int    `json:"chat_mode"` // 1=private, 2=group
 	LastObservedMid   string `json:"last_observed_mid"`
+	OldestArchivedMid string `json:"oldest_archived_mid,omitempty"`
+	TotalArchivedMsgs int    `json:"total_archived_msgs,omitempty"`
+	DeepBackfilled    bool   `json:"deep_backfilled,omitempty"`
+	LastDistilledMid  string `json:"last_distilled_mid,omitempty"`
 	LastMsgTime       string `json:"last_msg_time,omitempty"`
 	ObservedAt        string `json:"observed_at,omitempty"`
 	LastGroupScanUnix int64  `json:"last_group_scan_unix,omitempty"`
@@ -1293,6 +1297,214 @@ func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactNa
 	return opened, nil
 }
 
+type chatHistoryPageState struct {
+	Count     int    `json:"count"`
+	OldestMid string `json:"oldest_mid"`
+	NewestMid string `json:"newest_mid"`
+	Triggered bool   `json:"triggered"`
+}
+
+// loadFullChatHistoryInBrowser breaks Tio-IM's default 20-message single-page limit during silent learning / catch-up:
+// it scrolls the message list container to top (plus Vue component pagination fallback) page by page until reaching
+// the earliest message, maxPages/maxMessages cap, stopBeforeMid watermark (for incremental scans), or user mouse yield.
+func loadFullChatHistoryInBrowser(
+	runCtx, browserCtx context.Context,
+	chatID string,
+	maxPages, maxMessages int,
+	stopBeforeMid string,
+	shouldYield func() bool,
+) (pagesLoaded int, totalLoaded int) {
+	if maxPages <= 0 {
+		maxPages = 20
+	}
+	if maxPages > 50 {
+		maxPages = 50
+	}
+	if maxMessages < 40 {
+		maxMessages = 400
+	}
+	if maxMessages > 1000 {
+		maxMessages = 1000
+	}
+	stopMid := strings.TrimSpace(stopBeforeMid)
+
+	readState := func() (chatHistoryPageState, bool) {
+		c, cancel := context.WithTimeout(browserCtx, 2500*time.Millisecond)
+		defer cancel()
+		js := fmt.Sprintf(`((wantId) => {
+			const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+			const ws = appVue && appVue.$store && appVue.$store.state && appVue.$store.state.Ws;
+			if (ws && Array.isArray(ws.MessageList) && ws.MessageList.length > 0 && (!wantId || !ws.chatOn || String(ws.chatOn) === wantId)) {
+				const vis = ws.MessageList.filter(m => m && !m.delwhere && m.singleshow !== false);
+				if (vis.length > 0) {
+					return {
+						count: vis.length,
+						oldest_mid: String(vis[0].mid || vis[0].id || ''),
+						newest_mid: String(vis[vis.length - 1].mid || vis[vis.length - 1].id || ''),
+						triggered: false
+					};
+				}
+			}
+			const rows = Array.from(document.querySelectorAll('#msgcontainer li.msg-col'));
+			if (rows.length > 0) {
+				return {
+					count: rows.length,
+					oldest_mid: String(rows[0].getAttribute('mid') || rows[0].getAttribute('data-mid') || rows[0].id || ''),
+					newest_mid: String(rows[rows.length - 1].getAttribute('mid') || rows[rows.length - 1].getAttribute('data-mid') || rows[rows.length - 1].id || ''),
+					triggered: false
+				};
+			}
+			return { count: 0, oldest_mid: '', newest_mid: '', triggered: false };
+		})(%q)`, chatID)
+		st, err := chromedp.Run(c, chromedp.Evaluate[chatHistoryPageState](js))
+		return st, err == nil
+	}
+
+	hasStopMidLoaded := func() bool {
+		if stopMid == "" {
+			return false
+		}
+		c, cancel := context.WithTimeout(browserCtx, 2*time.Second)
+		defer cancel()
+		js := fmt.Sprintf(`((wantId, targetMid) => {
+			const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+			const ws = appVue && appVue.$store && appVue.$store.state && appVue.$store.state.Ws;
+			if (ws && Array.isArray(ws.MessageList) && (!wantId || !ws.chatOn || String(ws.chatOn) === wantId)) {
+				return ws.MessageList.some(m => m && String(m.mid || m.id || '') === targetMid);
+			}
+			return !!document.querySelector('#msgcontainer li.msg-col[mid="' + targetMid + '"]');
+		})(%q, %q)`, chatID, stopMid)
+		found, err := chromedp.Run(c, chromedp.Evaluate[bool](js))
+		return err == nil && found
+	}
+
+	triggerLoadOlder := func(tryVueMethod bool) bool {
+		c, cancel := context.WithTimeout(browserCtx, 3*time.Second)
+		defer cancel()
+		js := fmt.Sprintf(`((tryVue) => {
+			let fired = false;
+			// 1. Check explicit "load more / older messages" button if present
+			const moreBtns = Array.from(document.querySelectorAll('#msgcontainer .more-msg, #msgcontainer .load-more, .msg-more, .chat-more-msg, #msgcontainer button, #msgcontainer a'));
+			for (const b of moreBtns) {
+				const t = (b.innerText || b.textContent || '').trim();
+				if (t && /(更多|历史|加载)/.test(t) && b.offsetParent !== null) {
+					try { b.click(); fired = true; } catch (e) {}
+					break;
+				}
+			}
+			// 2. Locate true scrollable container (#msgcontainer or nearest scrollable ancestor) and trigger top-scroll + wheel
+			const base = document.querySelector('#msgcontainer');
+			let scroller = null;
+			for (let el = base; el && el !== document.body; el = el.parentElement) {
+				if (el.scrollHeight > el.clientHeight + 8) {
+					scroller = el;
+					break;
+				}
+			}
+			if (!scroller) scroller = base;
+			if (scroller) {
+				try {
+					if (scroller.scrollTop === 0 && scroller.scrollHeight > scroller.clientHeight + 16) {
+						scroller.scrollTop = Math.min(80, scroller.scrollHeight - scroller.clientHeight);
+					}
+					scroller.scrollTop = 0;
+					scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+					scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -800, bubbles: true }));
+					fired = true;
+				} catch (e) {}
+			}
+			// 3. Fallback: invoke native Tio-IM Vue message pagination method if exposed
+			if (tryVue) {
+				const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
+				const findComp = (vm, pred, d = 0) => {
+					if (!vm || d > 10) return null;
+					if (pred(vm)) return vm;
+					for (const ch of (vm.$children || [])) {
+						const f = findComp(ch, pred, d + 1);
+						if (f) return f;
+					}
+					return null;
+				};
+				const mc = findComp(appVue, vm => Array.isArray(vm.MessageList) || (vm.$el && vm.$el.querySelector && vm.$el.querySelector('#msgcontainer')));
+				if (mc) {
+					const methodNames = ['getChatMsgList', 'getMsgList', 'loadMoreMsg', 'loadMore', 'chatOnScroll', 'msgListScroll'];
+					for (const fn of methodNames) {
+						if (typeof mc[fn] === 'function') {
+							try {
+								mc[fn]({ target: scroller || { scrollTop: 0 } });
+								fired = true;
+								break;
+							} catch (e) {}
+						}
+					}
+				}
+			}
+			return fired;
+		})(%t)`, tryVueMethod)
+		ok, err := chromedp.Run(c, chromedp.Evaluate[bool](js))
+		return err == nil && ok
+	}
+
+	cur, ok := readState()
+	if !ok || cur.Count == 0 {
+		return 0, 0
+	}
+	totalLoaded = cur.Count
+	if totalLoaded >= maxMessages || hasStopMidLoaded() {
+		return 0, totalLoaded
+	}
+
+	noGrowthStreak := 0
+	for page := 0; page < maxPages; page++ {
+		if runCtx.Err() != nil {
+			break
+		}
+		if shouldYield != nil && shouldYield() {
+			break
+		}
+		if totalLoaded >= maxMessages || hasStopMidLoaded() {
+			break
+		}
+		prevCount := cur.Count
+		prevOldest := cur.OldestMid
+
+		// Trigger DOM scroll first; on retry streak >= 1 also try Vue method fallback
+		triggerLoadOlder(noGrowthStreak >= 1)
+
+		grew := false
+		waitDeadline := time.Now().Add(2200 * time.Millisecond)
+		for time.Now().Before(waitDeadline) {
+			if runCtx.Err() != nil {
+				return pagesLoaded, totalLoaded
+			}
+			if !sleepCtx(runCtx, 220*time.Millisecond) {
+				return pagesLoaded, totalLoaded
+			}
+			next, nok := readState()
+			if !nok {
+				continue
+			}
+			if next.Count > prevCount || (next.OldestMid != "" && next.OldestMid != prevOldest) {
+				cur = next
+				totalLoaded = next.Count
+				pagesLoaded++
+				grew = true
+				noGrowthStreak = 0
+				// Brief settle pause so DOM/Vuex batch finishes before next page trigger
+				_ = sleepCtx(runCtx, 180*time.Millisecond)
+				break
+			}
+		}
+		if !grew {
+			noGrowthStreak++
+			if noGrowthStreak >= 2 {
+				break // Reached true beginning of chat history!
+			}
+		}
+	}
+	return pagesLoaded, totalLoaded
+}
+
 type scrapedActiveChat struct {
 	ChatID      string               `json:"chat_id"`
 	ContactName string               `json:"contact_name"`
@@ -1304,7 +1516,11 @@ func scrapeActiveChatMessages(browserCtx context.Context, limit int) (scrapedAct
 	if limit < 5 {
 		limit = 20
 	}
-	ctx, cancel := context.WithTimeout(browserCtx, 6*time.Second)
+	timeout := 6 * time.Second
+	if limit > 60 {
+		timeout = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(browserCtx, timeout)
 	defer cancel()
 	js := fmt.Sprintf(`((limit) => {
 		const stripHtml = (raw) => {
@@ -3059,19 +3275,18 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 				})
 				continue
 			}
-			if hasWM && wm.LastObservedMid == c.LastMsgID {
+			if hasWM && wm.LastObservedMid == c.LastMsgID && (!cfg.AIReplySilentFullHistory || wm.DeepBackfilled) {
 				continue
 			}
-			// If last message was sent by unmodified AI auto-reply, advance watermark silently without re-scraping
-			if _, sentByAI := s.aiSentMids[s.seenKey(c.ID, c.LastMsgID)]; sentByAI {
-				s.silentWatermarks[c.ID] = SilentLearnWatermark{
-					ChatID:          c.ID,
-					ChatName:        c.Name,
-					ChatMode:        1,
-					LastObservedMid: c.LastMsgID,
-					LastMsgTime:     c.SendTime,
-					ObservedAt:      now.Format("2006-01-02 15:04:05"),
-				}
+			// If last message was sent by unmodified AI auto-reply (and already deep-backfilled), advance watermark silently without re-scraping
+			if _, sentByAI := s.aiSentMids[s.seenKey(c.ID, c.LastMsgID)]; sentByAI && (!cfg.AIReplySilentFullHistory || wm.DeepBackfilled) {
+				wm.ChatID = c.ID
+				wm.ChatName = c.Name
+				wm.ChatMode = 1
+				wm.LastObservedMid = c.LastMsgID
+				wm.LastMsgTime = c.SendTime
+				wm.ObservedAt = now.Format("2006-01-02 15:04:05")
+				s.silentWatermarks[c.ID] = wm
 				continue
 			}
 			isSelfLast := scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID
@@ -3104,10 +3319,10 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 				})
 				continue
 			}
-			if hasWM && wm.LastObservedMid == c.LastMsgID {
+			if hasWM && wm.LastObservedMid == c.LastMsgID && (!cfg.AIReplySilentFullHistory || wm.DeepBackfilled) {
 				continue
 			}
-			if hasWM && !forceNow && wm.LastGroupScanUnix > 0 && now.Unix()-wm.LastGroupScanUnix < grpCooldownSec {
+			if hasWM && !forceNow && wm.LastGroupScanUnix > 0 && now.Unix()-wm.LastGroupScanUnix < grpCooldownSec && (!cfg.AIReplySilentFullHistory || wm.DeepBackfilled) {
 				continue // Anti-flood group cooldown
 			}
 			targets = append(targets, silentTarget{chat: c, hitKw: hitKw})
@@ -3126,7 +3341,7 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 	s.mu.Unlock()
 
 	if len(baselineUpdates) > 0 && s.bot != nil {
-		s.bot.Log("info", "📚 静默学习水位线基线已建立（共登记 %d 个已读私聊/免打扰群；后续新增对话将自动静默采集，如需补采历史请点「扫描最近已读补学」）", len(baselineUpdates))
+		s.bot.Log("info", "📚 静默学习水位线基线已建立（共登记 %d 个已读私聊/免打扰群；后续将自动深抓完整历史与新增对话）", len(baselineUpdates))
 	}
 	if len(targets) == 0 {
 		return 0
@@ -3157,8 +3372,9 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 }
 
 // harvestSingleSilentChatLocked opens one already-read private chat or muted/read group chat,
-// auto-archives the complete transcript to the Private Vault, extracts real human Q&A frequencies
-// into PlaybookBanditStore (for private chats), and feeds LearningService.
+// optionally paginates upward to break the 20-message limit, auto-archives the complete transcript
+// to the Private Vault, extracts real human Q&A frequencies into PlaybookBanditStore (for private chats),
+// and feeds the full new conversation in chronological chunks into LearningService.
 // Caller MUST hold s.opMu.
 func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx context.Context, cfg Config, chat UnreadChatItem, hitKw string) bool {
 	if chat.ID == "" {
@@ -3167,6 +3383,11 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 	if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
 		return false
 	}
+
+	s.mu.Lock()
+	prevWM, hasPrevWM := s.silentWatermarks[chat.ID]
+	s.mu.Unlock()
+
 	fetchCnt := cfg.AIReplyHistoryCount
 	if fetchCnt < 20 {
 		fetchCnt = 20
@@ -3178,6 +3399,42 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 			fetchCnt = 40
 		}
 	}
+
+	pagesLoaded := 0
+	yieldedMidScroll := false
+	if cfg.AIReplySilentFullHistory {
+		maxPages := cfg.AIReplySilentMaxPages
+		if maxPages <= 0 {
+			maxPages = 20
+		}
+		maxMsgs := cfg.AIReplySilentMaxMessages
+		if maxMsgs < 40 {
+			maxMsgs = 400
+		}
+		stopBeforeMid := ""
+		if hasPrevWM && prevWM.DeepBackfilled && strings.TrimSpace(prevWM.LastObservedMid) != "" {
+			stopBeforeMid = strings.TrimSpace(prevWM.LastObservedMid)
+		}
+		shouldYield := func() bool {
+			if s.bot != nil && s.bot.Viewport != nil && s.bot.Viewport.IsUserRecentlyActive(20*time.Second) {
+				yieldedMidScroll = true
+				return true
+			}
+			return false
+		}
+		var loadedCount int
+		pagesLoaded, loadedCount = loadFullChatHistoryInBrowser(runCtx, browserCtx, chat.ID, maxPages, maxMsgs, stopBeforeMid, shouldYield)
+		if maxMsgs > fetchCnt {
+			fetchCnt = maxMsgs
+		}
+		if loadedCount+20 > fetchCnt {
+			fetchCnt = loadedCount + 20
+		}
+		if fetchCnt > 1000 {
+			fetchCnt = 1000
+		}
+	}
+
 	scraped, err := scrapeActiveChatMessages(browserCtx, fetchCnt)
 	if err != nil || len(scraped.Messages) == 0 {
 		return false
@@ -3189,6 +3446,10 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 	lastMid := strings.TrimSpace(chat.LastMsgID)
 	if lastMid == "" {
 		lastMid = scraped.Messages[len(scraped.Messages)-1].Mid
+	}
+	oldestMid := strings.TrimSpace(scraped.Messages[0].Mid)
+	if oldestMid == "" {
+		oldestMid = prevWM.OldestArchivedMid
 	}
 
 	// 1. Default Auto-Upload Full Chat Transcript to Private GitHub Vault (deduplicated by mid)
@@ -3220,73 +3481,143 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 				pbRecorded++
 				if s.bot != nil {
 					minS := effectiveSceneMinSamples(sc, cfg)
-					s.bot.Log("info", "📊 静默学习观察到干净人工回复 → 场景「%s」（静默观察 %d 次 · 人工点选 %d/%d 次，已入队同步私有仓库）", sc.Title, sc.ObservedTotal, sc.TotalSelections, minS)
+					s.bot.Log("info", "📊 静默学习观察到干净人工回复 → 场景「%s」（静默观察 %d 次 · 人工点选 %d/%d 次，已入队同步服务器/仓库）", sc.Title, sc.ObservedTotal, sc.TotalSelections, minS)
 				}
 			}
 		}
 	}
 
-	// 3. Feed substantive conversation into LearningService for AI self-evolution distillation
+	// 3. Feed FULL newly harvested conversation in chronological chunks (max 45 msgs / ~3200 runes per chunk) into LearningService
+	chunksQueued := 0
 	if s.Learning != nil {
-		var ctxLines []string
-		var custLines []string
-		var selfLines []string
-		start := len(scraped.Messages) - 12
-		if start < 0 {
-			start = 0
+		distillMsgs := scraped.Messages
+		if hasPrevWM && prevWM.DeepBackfilled && strings.TrimSpace(prevWM.LastDistilledMid) != "" {
+			for idx, m := range scraped.Messages {
+				if strings.TrimSpace(m.Mid) == strings.TrimSpace(prevWM.LastDistilledMid) {
+					if idx+1 < len(scraped.Messages) {
+						distillMsgs = scraped.Messages[idx+1:]
+					} else {
+						distillMsgs = nil
+					}
+					break
+				}
+			}
 		}
-		for _, m := range scraped.Messages[start:] {
+
+		// Filter to substantive messages
+		validMsgs := make([]ChatMessageContext, 0, len(distillMsgs))
+		for _, m := range distillMsgs {
 			if m.Role == "system" || strings.TrimSpace(m.Text) == "" {
 				continue
 			}
-			who := "客户"
-			if chatType == "group" {
-				if strings.TrimSpace(m.Sender) != "" {
-					who = m.Sender
-				} else {
-					who = "群成员"
-				}
-			}
-			if m.Role == "self" {
-				who = "人工(我方)"
-				selfLines = append(selfLines, strings.TrimSpace(m.Text))
-			} else {
-				custLines = append(custLines, strings.TrimSpace(m.Text))
-			}
-			ctxLines = append(ctxLines, who+": "+strings.TrimSpace(m.Text))
+			validMsgs = append(validMsgs, m)
 		}
-		joinedCust := strings.TrimSpace(strings.Join(custLines, "\n"))
-		joinedSelf := strings.TrimSpace(strings.Join(selfLines, "\n"))
-		if !isTrivialChatText(joinedCust) || !isTrivialChatText(joinedSelf) {
+
+		const maxChunkMsgs = 45
+		const maxChunkRunes = 3200
+		flushChunk := func(chunk []ChatMessageContext) {
+			if len(chunk) == 0 {
+				return
+			}
+			var ctxLines []string
+			var custLines []string
+			var selfLines []string
+			for _, m := range chunk {
+				txt := strings.TrimSpace(m.Text)
+				who := "客户"
+				if chatType == "group" {
+					if strings.TrimSpace(m.Sender) != "" {
+						who = strings.TrimSpace(m.Sender)
+					} else {
+						who = "群成员"
+					}
+				}
+				if m.Role == "self" {
+					who = "人工(我方)"
+					selfLines = append(selfLines, txt)
+				} else {
+					custLines = append(custLines, txt)
+				}
+				prefix := who
+				if ts := strings.TrimSpace(m.Time); ts != "" {
+					prefix = "[" + ts + "] " + who
+				}
+				ctxLines = append(ctxLines, prefix+": "+txt)
+			}
+			joinedCust := strings.TrimSpace(strings.Join(custLines, "\n"))
+			joinedSelf := strings.TrimSpace(strings.Join(selfLines, "\n"))
+			if isTrivialChatText(joinedCust) && isTrivialChatText(joinedSelf) {
+				return
+			}
+			firstMid := strings.TrimSpace(chunk[0].Mid)
+			endMid := strings.TrimSpace(chunk[len(chunk)-1].Mid)
+			if firstMid == "" {
+				firstMid = shortSHA256([]byte(chunk[0].Text + "|" + chunk[0].Time))[:8]
+			}
+			if endMid == "" {
+				endMid = shortSHA256([]byte(chunk[len(chunk)-1].Text + "|" + chunk[len(chunk)-1].Time))[:8]
+			}
 			src := "silent_read_private"
 			isCustTurn := joinedSelf == ""
 			if chatType == "group" {
 				src = "silent_read_group"
 				isCustTurn = true
 			}
-			s.Learning.RecordManualSample(ManualReplySample{
+			if s.Learning.RecordManualSample(ManualReplySample{
 				ChatID:         chat.ID,
 				ContactName:    chatName,
 				MatchedKeyword: hitKw,
 				Source:         src,
 				IsCustomerTurn: isCustTurn,
-				CustomerText:   truncateRunes(joinedCust, 500),
-				HumanReplyText: truncateRunes(joinedSelf, 500),
+				CustomerText:   truncateRunes(joinedCust, 900),
+				HumanReplyText: truncateRunes(joinedSelf, 900),
 				ContextSnippet: strings.Join(ctxLines, "\n"),
-				LastSelfMid:    lastMid,
-				DedupKey:       fmt.Sprintf("silent:%s:%s:%s", chatType, chat.ID, lastMid),
-			})
+				LastSelfMid:    endMid,
+				DedupKey:       fmt.Sprintf("silent_chunk:%s:%s:%s-%s", chatType, chat.ID, firstMid, endMid),
+			}) {
+				chunksQueued++
+			}
 		}
+
+		curChunk := make([]ChatMessageContext, 0, maxChunkMsgs)
+		curRunes := 0
+		for _, m := range validMsgs {
+			lineRunes := len([]rune(strings.TrimSpace(m.Text))) + 24
+			if len(curChunk) > 0 && (len(curChunk) >= maxChunkMsgs || curRunes+lineRunes > maxChunkRunes) {
+				flushChunk(curChunk)
+				curChunk = curChunk[:0]
+				curRunes = 0
+			}
+			curChunk = append(curChunk, m)
+			curRunes += lineRunes
+		}
+		flushChunk(curChunk)
 	}
 
-	// 4. Advance persistent silent watermark
+	// 4. Advance persistent silent watermark (marking DeepBackfilled once full-history pagination completed uninterrupted)
 	now := time.Now()
+	totalArchived := prevWM.TotalArchivedMsgs + addedMsgs
+	if len(scraped.Messages) > totalArchived {
+		totalArchived = len(scraped.Messages)
+	}
+	deepBackfilled := prevWM.DeepBackfilled
+	if cfg.AIReplySilentFullHistory && !yieldedMidScroll && runCtx.Err() == nil {
+		deepBackfilled = true
+	}
+	lastDistilled := strings.TrimSpace(scraped.Messages[len(scraped.Messages)-1].Mid)
+	if lastDistilled == "" {
+		lastDistilled = lastMid
+	}
 	s.mu.Lock()
 	s.silentWatermarks[chat.ID] = SilentLearnWatermark{
 		ChatID:            chat.ID,
 		ChatName:          chatName,
 		ChatMode:          chat.ChatMode,
 		LastObservedMid:   lastMid,
+		OldestArchivedMid: oldestMid,
+		TotalArchivedMsgs: totalArchived,
+		DeepBackfilled:    deepBackfilled,
+		LastDistilledMid:  lastDistilled,
 		LastMsgTime:       chat.SendTime,
 		ObservedAt:        now.Format("2006-01-02 15:04:05"),
 		LastGroupScanUnix: now.Unix(),
@@ -3294,12 +3625,13 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 	s.persistSilentWatermarksLocked()
 	s.mu.Unlock()
 
-	if s.bot != nil && (addedMsgs > 0 || pbRecorded > 0) {
+	if s.bot != nil && (addedMsgs > 0 || pbRecorded > 0 || chunksQueued > 0 || pagesLoaded > 0) {
 		kindLabel := "已读无红点私聊"
 		if chatType == "group" {
 			kindLabel = "免打扰/已读群聊"
 		}
-		s.bot.Log("ok", "📚 静默采集完成（%s「%s」）：新增完整归档 %d 条消息，统计人工问答 %d 轮", kindLabel, chatName, addedMsgs, pbRecorded)
+		s.bot.Log("ok", "📚 深抓完整历史完成（%s「%s」）：翻页 +%d 页共抓 %d 条，新增归档 %d 条，提取干净问答 %d 轮，切分 %d 段送 AI 分类吸收",
+			kindLabel, chatName, pagesLoaded, len(scraped.Messages), addedMsgs, pbRecorded, chunksQueued)
 	}
 	return true
 }
@@ -3372,7 +3704,7 @@ func (s *AutoReplyService) ScanSilentReadCandidates(ctx context.Context, cfg Con
 			role = "self"
 		}
 		wm, hasWM := wmCopy[c.ID]
-		learned := hasWM && wm.LastObservedMid == c.LastMsgID
+		learned := hasWM && wm.LastObservedMid == c.LastMsgID && (!cfg.AIReplySilentFullHistory || wm.DeepBackfilled)
 		out = append(out, SilentScanCandidate{
 			ChatID:         c.ID,
 			ChatName:       c.Name,

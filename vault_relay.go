@@ -145,7 +145,9 @@ func isValidVaultRelPath(raw string) (string, bool) {
 	switch {
 	case clean == playbookScenesRelPath:
 		return clean, true
-	case clean == "knowledge/learned_memory.md" || clean == "knowledge/style_rules.md":
+	case clean == "knowledge/learned_memory.md" || clean == "knowledge/style_rules.md" ||
+		clean == "knowledge/knowledge_qa.md" || clean == "knowledge/scene_playbooks.md" ||
+		clean == "knowledge/ALL_KNOWLEDGE_DOC.md":
 		return clean, true
 	case (strings.HasPrefix(clean, "raw_chats/private/") || strings.HasPrefix(clean, "raw_chats/groups/")) && strings.HasSuffix(clean, ".md"):
 		if slashes == 2 {
@@ -155,7 +157,7 @@ func isValidVaultRelPath(raw string) (string, bool) {
 			return clean, true
 		}
 		return "", false
-	case strings.HasPrefix(clean, "knowledge/customer_profiles/") && strings.HasSuffix(clean, ".md") && slashes == 2:
+	case (strings.HasPrefix(clean, "knowledge/customer_profiles/") || strings.HasPrefix(clean, "knowledge/briefings/")) && strings.HasSuffix(clean, ".md") && slashes == 2:
 		return clean, true
 	default:
 		return "", false
@@ -428,6 +430,8 @@ func (v *VaultService) syncAllViaGitSSH(ctx context.Context, cfg Config, playboo
 		}
 		mergeRemoteSub("raw_chats/private")
 		mergeRemoteSub("raw_chats/groups")
+		mergeRemoteSub("knowledge/customer_profiles")
+		mergeRemoteSub("knowledge/briefings")
 		if playbook != nil {
 			if remPB, rerr := os.ReadFile(filepath.Join(repoDir, filepath.FromSlash(playbookScenesRelPath))); rerr == nil && len(remPB) > 0 {
 				if playbook.MergeFromRemoteJSON(remPB) {
@@ -438,9 +442,12 @@ func (v *VaultService) syncAllViaGitSSH(ctx context.Context, cfg Config, playboo
 		if remLearned, rerr := os.ReadFile(filepath.Join(repoDir, filepath.FromSlash("knowledge/learned_memory.md"))); rerr == nil {
 			remStr := strings.TrimSpace(string(remLearned))
 			locStr := strings.TrimSpace(LoadLearnedMemory(v.appDir))
-			if remStr != "" && locStr == "" && !strings.HasPrefix(remStr, "# AutoChat 进化记忆增量") {
-				if _, serr := SaveLearnedMemoryRaw(v.appDir, remStr); serr == nil {
-					pulled++
+			if remStr != "" && !strings.HasPrefix(remStr, "# AutoChat 进化记忆增量") {
+				merged := MergeLearnedMemoryMarkdown(locStr, remStr)
+				if merged != "" && merged != locStr {
+					if _, serr := SaveLearnedMemoryRaw(v.appDir, merged); serr == nil {
+						pulled++
+					}
 				}
 			}
 		}
@@ -476,6 +483,11 @@ func (v *VaultService) syncAllViaGitSSH(ctx context.Context, cfg Config, playboo
 				finalBytes = MergeRawChatMarkdown(oldBytes, locBytes)
 			} else if rel == playbookScenesRelPath {
 				finalBytes = MergePlaybookBankJSON(oldBytes, locBytes)
+			} else if rel == "knowledge/learned_memory.md" {
+				merged := MergeLearnedMemoryMarkdown(string(locBytes), string(oldBytes))
+				if merged != "" {
+					finalBytes = []byte(merged + "\n")
+				}
 			}
 		}
 		if !bytes.Equal(oldBytes, finalBytes) {
@@ -571,9 +583,10 @@ func (v *VaultService) ReceiveRelayPush(ctx context.Context, cfg Config, playboo
 		case rel == "knowledge/learned_memory.md":
 			incomingStr := strings.TrimSpace(string(raw))
 			existingStr := strings.TrimSpace(LoadLearnedMemory(v.appDir))
-			if incomingStr != "" && (existingStr == "" || len([]rune(incomingStr)) > len([]rune(existingStr))) {
-				_, _ = SaveLearnedMemoryRaw(v.appDir, incomingStr)
-				_ = v.WriteLocalAndQueue(rel, []byte(incomingStr+"\n"), commitMsg)
+			merged := MergeLearnedMemoryMarkdown(existingStr, incomingStr)
+			if merged != "" && merged != existingStr {
+				_, _ = SaveLearnedMemoryRaw(v.appDir, merged)
+				_ = v.WriteLocalAndQueue(rel, []byte(merged+"\n"), commitMsg)
 			}
 			accepted++
 		default:
@@ -816,8 +829,11 @@ func (v *VaultService) flushViaCloudRelay(ctx context.Context, cfg Config, playb
 	return accepted, nil
 }
 
-// syncAllViaCloudRelay performs a full hash-diff bidirectional sync with the user's AutoChat cloud server,
-// automatically backfilling ALL pre-existing local chats (e.g. 51 offline chats) with ZERO GitHub Token!
+// syncAllViaCloudRelay performs a Server-First Pull + Server-First Backup hash-diff bidirectional sync
+// with the user's AutoChat cloud server (ZERO GitHub Token needed on desktop!):
+// Step 1: Pull ALL missing/updated remote group chats, private chats, purified playbook scenes,
+//         losslessly merged learned_memory.md, and categorized knowledge/* docs from server FIRST.
+// Step 2: Push any local new/merged chats & knowledge diffs back to server (which SSH-mirrors to GitHub).
 func (v *VaultService) syncAllViaCloudRelay(ctx context.Context, cfg Config, playbook *PlaybookBanditStore) (pushed int, pulled int, err error) {
 	if playbook != nil {
 		if rawPB, merr := playbook.MarshalJSON(); merr == nil && len(rawPB) > 0 {
@@ -825,6 +841,11 @@ func (v *VaultService) syncAllViaCloudRelay(ctx context.Context, cfg Config, pla
 			_ = os.MkdirAll(filepath.Dir(pbPath), 0700)
 			_ = os.WriteFile(pbPath, rawPB, 0600)
 		}
+	}
+	if locLearned := strings.TrimSpace(LoadLearnedMemory(v.appDir)); locLearned != "" {
+		lp := v.LocalPath("knowledge/learned_memory.md")
+		_ = os.MkdirAll(filepath.Dir(lp), 0700)
+		_ = os.WriteFile(lp, []byte(locLearned+"\n"), 0600)
 	}
 
 	manifestResp, err := v.fetchCloudRelayManifest(ctx, cfg)
@@ -835,7 +856,103 @@ func (v *VaultService) syncAllViaCloudRelay(ctx context.Context, cfg Config, pla
 		return 0, 0, err
 	}
 
+	// Step 1: SERVER-FIRST PULL — pull all missing/updated remote files (groups, private chats, playbook, knowledge/*)
 	localHashes := v.BuildLocalVaultManifest()
+	pullClientHashes := make(map[string]string, len(localHashes))
+	for k, h := range localHashes {
+		pullClientHashes[k] = h
+	}
+	for round := 0; round < 10; round++ {
+		needPull := false
+		for rel, rh := range manifestResp.Files {
+			if lh, ok := pullClientHashes[rel]; !ok || lh != rh {
+				needPull = true
+				break
+			}
+		}
+		if !needPull || ctx.Err() != nil {
+			break
+		}
+		pullBody, _ := json.Marshal(map[string]any{"hashes": pullClientHashes})
+		req, rerr := v.newCloudRelayRequest(ctx, cfg, http.MethodPost, "/api/ai/vault/relay-pull", bytes.NewReader(pullBody))
+		if rerr != nil {
+			break
+		}
+		resp, derr := v.httpClient.Do(req)
+		if derr != nil {
+			break
+		}
+		var pullResp VaultRelayPullResponse
+		decOK := json.NewDecoder(io.LimitReader(resp.Body, vaultMaxRelayBatch+1024*1024)).Decode(&pullResp) == nil && pullResp.Ok
+		_ = resp.Body.Close()
+		if !decOK || len(pullResp.Files) == 0 {
+			break
+		}
+
+		for _, f := range pullResp.Files {
+			rel, ok := isValidVaultRelPath(f.RelPath)
+			if !ok {
+				continue
+			}
+			// Mark remote hash as processed for subsequent batch rounds even if merged content differs from remote hash
+			if rh, exists := manifestResp.Files[rel]; exists {
+				pullClientHashes[rel] = rh
+			}
+			raw, berr := base64.StdEncoding.DecodeString(strings.TrimSpace(f.ContentB64))
+			if berr != nil || len(raw) == 0 {
+				continue
+			}
+			locPath := v.LocalPath(rel)
+			switch {
+			case strings.HasPrefix(rel, "raw_chats/"):
+				existing, _ := os.ReadFile(locPath)
+				merged := MergeRawChatMarkdown(raw, existing)
+				if !bytes.Equal(existing, merged) {
+					_ = os.MkdirAll(filepath.Dir(locPath), 0700)
+					_ = os.WriteFile(locPath, merged, 0600)
+					pulled++
+				}
+			case rel == playbookScenesRelPath && playbook != nil:
+				if playbook.MergeFromRemoteJSON(raw) {
+					pulled++
+				}
+				if mergedPB, merr := playbook.MarshalJSON(); merr == nil && len(mergedPB) > 0 {
+					_ = os.MkdirAll(filepath.Dir(locPath), 0700)
+					_ = os.WriteFile(locPath, mergedPB, 0600)
+				}
+			case rel == "knowledge/learned_memory.md":
+				remStr := strings.TrimSpace(string(raw))
+				locStr := strings.TrimSpace(LoadLearnedMemory(v.appDir))
+				merged := MergeLearnedMemoryMarkdown(remStr, locStr)
+				if merged != "" && merged != locStr {
+					_, _ = SaveLearnedMemoryRaw(v.appDir, merged)
+					_ = os.MkdirAll(filepath.Dir(locPath), 0700)
+					_ = os.WriteFile(locPath, []byte(merged+"\n"), 0600)
+					pulled++
+				} else if merged != "" {
+					_ = os.MkdirAll(filepath.Dir(locPath), 0700)
+					_ = os.WriteFile(locPath, []byte(merged+"\n"), 0600)
+				}
+			case strings.HasPrefix(rel, "knowledge/"):
+				existing, _ := os.ReadFile(locPath)
+				if !bytes.Equal(existing, raw) {
+					_ = os.MkdirAll(filepath.Dir(locPath), 0700)
+					_ = os.WriteFile(locPath, raw, 0600)
+					pulled++
+				}
+			}
+		}
+	}
+
+	// Step 2: SERVER-FIRST BACKUP PUSH — push any local new chats, merged transcripts, or newly distilled knowledge to server
+	if playbook != nil {
+		if rawPB, merr := playbook.MarshalJSON(); merr == nil && len(rawPB) > 0 {
+			pbPath := v.LocalPath(playbookScenesRelPath)
+			_ = os.MkdirAll(filepath.Dir(pbPath), 0700)
+			_ = os.WriteFile(pbPath, rawPB, 0600)
+		}
+	}
+	localHashes = v.BuildLocalVaultManifest()
 	toPush := make([]VaultRelayFile, 0, len(localHashes))
 	for rel, lh := range localHashes {
 		if rh, exists := manifestResp.Files[rel]; exists && rh == lh {
@@ -848,7 +965,7 @@ func (v *VaultService) syncAllViaCloudRelay(ctx context.Context, cfg Config, pla
 		toPush = append(toPush, VaultRelayFile{
 			RelPath:    rel,
 			ContentB64: base64.StdEncoding.EncodeToString(raw),
-			CommitMsg:  "backfill(desktop): auto sync " + rel,
+			CommitMsg:  "backup(desktop): sync " + rel,
 		})
 	}
 
@@ -858,59 +975,7 @@ func (v *VaultService) syncAllViaCloudRelay(ctx context.Context, cfg Config, pla
 			v.mu.Lock()
 			v.lastError = err.Error()
 			v.mu.Unlock()
-			return pushed, 0, err
-		}
-	}
-
-	// Pull any missing or updated files from cloud (e.g. new desktop PC or other device's chats & playbook!)
-	needPull := false
-	for rel, rh := range manifestResp.Files {
-		if lh, ok := localHashes[rel]; !ok || lh != rh {
-			needPull = true
-			break
-		}
-	}
-	if needPull {
-		pullBody, _ := json.Marshal(map[string]any{"hashes": localHashes})
-		if req, rerr := v.newCloudRelayRequest(ctx, cfg, http.MethodPost, "/api/ai/vault/relay-pull", bytes.NewReader(pullBody)); rerr == nil {
-			if resp, derr := v.httpClient.Do(req); derr == nil {
-				var pullResp VaultRelayPullResponse
-				if json.NewDecoder(io.LimitReader(resp.Body, vaultMaxRelayBatch+1024*1024)).Decode(&pullResp) == nil && pullResp.Ok {
-					for _, f := range pullResp.Files {
-						rel, ok := isValidVaultRelPath(f.RelPath)
-						if !ok {
-							continue
-						}
-						raw, berr := base64.StdEncoding.DecodeString(strings.TrimSpace(f.ContentB64))
-						if berr != nil || len(raw) == 0 {
-							continue
-						}
-						locPath := v.LocalPath(rel)
-						switch {
-						case strings.HasPrefix(rel, "raw_chats/"):
-							existing, _ := os.ReadFile(locPath)
-							merged := MergeRawChatMarkdown(raw, existing)
-							if !bytes.Equal(existing, merged) {
-								_ = os.MkdirAll(filepath.Dir(locPath), 0700)
-								_ = os.WriteFile(locPath, merged, 0600)
-								pulled++
-							}
-						case rel == playbookScenesRelPath && playbook != nil:
-							if playbook.MergeFromRemoteJSON(raw) {
-								pulled++
-							}
-						case rel == "knowledge/learned_memory.md":
-							remStr := strings.TrimSpace(string(raw))
-							locStr := strings.TrimSpace(LoadLearnedMemory(v.appDir))
-							if remStr != "" && locStr == "" {
-								_, _ = SaveLearnedMemoryRaw(v.appDir, remStr)
-								pulled++
-							}
-						}
-					}
-				}
-				_ = resp.Body.Close()
-			}
+			return pushed, pulled, err
 		}
 	}
 
@@ -926,7 +991,7 @@ func (v *VaultService) syncAllViaCloudRelay(ctx context.Context, cfg Config, pla
 
 	if v.bot != nil {
 		if pushed > 0 || pulled > 0 {
-			v.bot.Log("ok", "☁️ 免口令云端私有仓库全量同步完成：补传/上传 %d 份 · 拉取合并 %d 份", pushed, pulled)
+			v.bot.Log("ok", "☁️ 服务器优先全量同步完成：先从服务器拉取合并 %d 份（含私聊/群聊/知识/话术）· 再备份上传本机增量 %d 份", pulled, pushed)
 		}
 		v.bot.broadcast("ai_vault", v.Snapshot(cfg))
 		if playbook != nil && pulled > 0 {

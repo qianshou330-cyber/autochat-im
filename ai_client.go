@@ -2207,15 +2207,20 @@ func GenerateLearningDigestV2(ctx context.Context, cfg Config, samples []ManualR
 	}
 
 	var sys strings.Builder
-	sys.WriteString("你是一名沟通档案整理与 AI 自我进化分析助手。请仔细分析下方【人工真实对话 / 无红点已读私聊 / 免打扰群聊样本】，对照【现有档案大纲】、【已有进化记忆】与【硬性业务红线】，去重提炼高价值的新增知识、单客进展、话术范例、AI 自我优化反思准则与官方群讲话要点。\n\n")
+	sys.WriteString("你是一名沟通档案整理与 AI 自我进化分析助手。请仔细分析下方【人工真实对话 / 完整历史私聊 / 免打扰群聊样本】，对照【现有档案大纲】、【已有进化记忆】与【硬性业务红线】，去重提炼并严格分类为 5 大结构化知识资产：\n")
+	sys.WriteString("① profile_updates（单客画像、背景、最新进展与保密禁忌，严禁跨客混写）；\n")
+	sys.WriteString("② knowledge_qa（彻底去人名/去手机号/去一次性验证码的通用业务知识点与大白话标准口径）；\n")
+	sys.WriteString("③ playbook_examples（去人名纯净的客户高频场景问法 + 人工真实分段短句解答话术）；\n")
+	sys.WriteString("④ style_optimizations（AI 下次应遵守的沟通优化准则）；\n")
+	sys.WriteString("⑤ briefing_candidates（官方群通知/每日讲话核心要点）。\n\n")
 	sys.WriteString("【整理硬铁律】\n")
 	sys.WriteString("1. 严格去重：已在【已有进化记忆】中记录过的相同知识与进展不再重复输出。\n")
-	sys.WriteString("2. 原汁原味：保留人工回复的真实大白话表达与短句节奏，严禁扩写成官腔说明书。\n")
+	sys.WriteString("2. 原汁原味且去隐私：保留人工回复的真实大白话表达与短句节奏；但 knowledge_qa 和 playbook_examples 中**严禁出现具体客户姓氏称呼（如张哥/李姐）、手机号或一次性动态验证码**，统一改用通用泛称（姐/哥/老哥或省略称呼）。\n")
 	sys.WriteString("3. 单客隔离：每位客户的新进展严格写入 profile_updates 数组对应条目，严禁把多个客户混写在同一段。\n")
 	sys.WriteString("4. 红线冲突审计：若某条样本里的说法疑似与【硬性业务红线】矛盾，必须在 conflict_warnings 数组中明确写出警示提醒人工复核！无冲突则返回 []。\n")
 	sys.WriteString("5. 严禁编造样本里没出现过的数字、金额、承诺或事实；没有内容的板块返回空数组 []。\n")
 	sys.WriteString("6. 必须严格输出一个合法 JSON 对象：\n")
-	sys.WriteString(`{"heading":"实战学习进化归档（YYYY-MM-DD HH:MM）","summary":"一句话概括本次学到的核心收获","conflict_warnings":[],"profile_updates":[{"contact_name":"客户备注名","progress":"客户最新状态与关心点","next_strategy":"下次跟进建议"}],"knowledge_qa":[{"question":"客户新问法","answer":"准确大白话口径"}],"playbook_examples":[{"scenario":"具体场景","reply":"人工高情商短句范例"}],"style_optimizations":["AI 下次应遵守的一条自我优化准则"],"briefing_candidates":[{"date":"YYYY-MM-DD","title":"群通知/讲话标题","speaker":"发言人","key_points":["核心要点1"]}],"markdown":"可选兼容正文"}`)
+	sys.WriteString(`{"heading":"实战学习进化归档（YYYY-MM-DD HH:MM）","summary":"一句话概括本次学到的核心收获","conflict_warnings":[],"profile_updates":[{"contact_name":"客户备注名","progress":"客户最新状态与关心点","next_strategy":"下次跟进建议"}],"knowledge_qa":[{"question":"通用客户问法（不含单客姓名）","answer":"准确大白话口径（不含单客姓名和手机号）"}],"playbook_examples":[{"scenario":"通用场景问法","reply":"人工高情商短句范例（不含单客姓名和手机号）"}],"style_optimizations":["AI 下次应遵守的一条自我优化准则"],"briefing_candidates":[{"date":"YYYY-MM-DD","title":"群通知/讲话标题","speaker":"发言人","key_points":["核心要点1"]}],"markdown":"可选兼容正文"}`)
 
 	var usr strings.Builder
 	if strings.TrimSpace(hardRedlines) != "" {
@@ -2230,26 +2235,35 @@ func GenerateLearningDigestV2(ctx context.Context, cfg Config, samples []ManualR
 	}
 	if strings.TrimSpace(existingLearned) != "" {
 		usr.WriteString("【已入库的近期进化记忆（用于严格去重，勿重复提炼）】：\n")
-		usr.WriteString(truncateRunes(strings.TrimSpace(existingLearned), 1800))
+		usr.WriteString(truncateRunes(strings.TrimSpace(existingLearned), 2200))
 		usr.WriteString("\n\n")
 	}
-	usr.WriteString(fmt.Sprintf("【本次新增的 %d 条实战/静默学习样本】：\n", len(samples)))
+	usr.WriteString(fmt.Sprintf("【本次新增的 %d 条完整对话/实战学习样本】：\n", len(samples)))
+	totalSampleChars := 0
+	const maxTotalSampleChars = 18000
 	for i, sp := range samples {
-		usr.WriteString(fmt.Sprintf("\n--- 样本 #%d（时间：%s｜来源：%s｜对象：%s）---\n", i+1, sp.CapturedAt, sp.SourceLabel(), sp.ContactName))
+		if totalSampleChars >= maxTotalSampleChars {
+			break
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("\n--- 样本 #%d（时间：%s｜来源：%s｜对象：%s）---\n", i+1, sp.CapturedAt, sp.SourceLabel(), sp.ContactName))
 		if strings.TrimSpace(sp.ContextSnippet) != "" {
-			usr.WriteString("近期上下文：\n" + truncateRunes(strings.TrimSpace(sp.ContextSnippet), 800) + "\n")
+			sb.WriteString("完整对话片段：\n" + truncateRunes(strings.TrimSpace(sp.ContextSnippet), 3600) + "\n")
 		}
 		if strings.TrimSpace(sp.CustomerText) != "" {
-			usr.WriteString("对方提问/消息：" + truncateRunes(strings.TrimSpace(sp.CustomerText), 400) + "\n")
+			sb.WriteString("对方提问/消息：" + truncateRunes(strings.TrimSpace(sp.CustomerText), 600) + "\n")
 		}
 		if strings.TrimSpace(sp.AIOriginalText) != "" {
-			usr.WriteString("AI 原生成草稿：" + truncateRunes(strings.TrimSpace(sp.AIOriginalText), 400) + "\n")
+			sb.WriteString("AI 原生成草稿：" + truncateRunes(strings.TrimSpace(sp.AIOriginalText), 400) + "\n")
 		}
 		if strings.TrimSpace(sp.HumanReplyText) != "" {
-			usr.WriteString("人工最终真实回复：" + truncateRunes(strings.TrimSpace(sp.HumanReplyText), 500) + "\n")
+			sb.WriteString("人工最终真实回复：" + truncateRunes(strings.TrimSpace(sp.HumanReplyText), 800) + "\n")
 		}
+		part := sb.String()
+		usr.WriteString(part)
+		totalSampleChars += len([]rune(part))
 	}
-	usr.WriteString("\n请输出可直接审阅并安全入库的结构化严格 JSON 结果。")
+	usr.WriteString("\n请输出可直接分类入库并同步服务器/仓库/文档的结构化严格 JSON 结果。")
 
 	primary := LLMChannelConfig{
 		Name:        "primary",
@@ -2283,8 +2297,19 @@ func GenerateLearningDigestV2(ctx context.Context, cfg Config, samples []ManualR
 	}
 
 	res := parseLearningDigestOutput(raw)
-	// Deterministic local redline sentinel check over generated Markdown so conflicts are ALWAYS flagged even if LLM misses them!
-	if issues, violated := CheckTextAgainstHardRedlines(cfg, []string{res.Markdown}); violated {
+	// Deterministic local redline sentinel check over generated Markdown, KnowledgeQAs, and PlaybookExamples!
+	auditTexts := []string{res.Markdown}
+	for _, qa := range res.KnowledgeQAs {
+		if strings.TrimSpace(qa.Answer) != "" {
+			auditTexts = append(auditTexts, qa.Answer)
+		}
+	}
+	for _, ex := range res.PlaybookExamples {
+		if strings.TrimSpace(ex.Reply) != "" {
+			auditTexts = append(auditTexts, ex.Reply)
+		}
+	}
+	if issues, violated := CheckTextAgainstHardRedlines(cfg, auditTexts); violated {
 		seenW := make(map[string]struct{}, len(res.ConflictWarnings))
 		for _, w := range res.ConflictWarnings {
 			seenW[strings.TrimSpace(w)] = struct{}{}

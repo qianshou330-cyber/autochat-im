@@ -669,6 +669,271 @@ func ExportFullMergedMemoryMarkdown(appDir string, cfg Config) string {
 	return sb.String()
 }
 
+// MergeLearnedMemoryMarkdown losslessly merges server and local memory_learned.md documents,
+// deduplicating anchored proposal blocks (<!-- autochat_proposal:ID -->) and H3 sections so
+// neither server-first pulls nor local backups ever drop approved knowledge.
+func MergeLearnedMemoryMarkdown(primaryMD, secondaryMD string) string {
+	p := strings.TrimSpace(strings.ReplaceAll(primaryMD, "\r\n", "\n"))
+	s := strings.TrimSpace(strings.ReplaceAll(secondaryMD, "\r\n", "\n"))
+	if p == "" {
+		return s
+	}
+	if s == "" || p == s {
+		return p
+	}
+	if strings.Contains(p, s) {
+		return p
+	}
+	if strings.Contains(s, p) {
+		return s
+	}
+
+	splitBlocks := func(doc string) []string {
+		lines := strings.Split(doc, "\n")
+		var blocks []string
+		var cur []string
+		inProposal := false
+		flush := func() {
+			txt := strings.TrimSpace(strings.Join(cur, "\n"))
+			if txt != "" {
+				blocks = append(blocks, txt)
+			}
+			cur = nil
+		}
+		for _, ln := range lines {
+			trim := strings.TrimSpace(ln)
+			if strings.HasPrefix(trim, "<!-- autochat_proposal:") {
+				flush()
+				inProposal = true
+				cur = append(cur, ln)
+				continue
+			}
+			if strings.HasPrefix(trim, "<!-- /autochat_proposal:") {
+				cur = append(cur, ln)
+				flush()
+				inProposal = false
+				continue
+			}
+			if !inProposal && strings.HasPrefix(trim, "### ") && len(cur) > 0 {
+				flush()
+			}
+			cur = append(cur, ln)
+		}
+		flush()
+		return blocks
+	}
+
+	extractBlockKey := func(block string) string {
+		if idx := strings.Index(block, "<!-- autochat_proposal:"); idx >= 0 {
+			rest := block[idx+len("<!-- autochat_proposal:"):]
+			if end := strings.Index(rest, "-->"); end > 0 {
+				return "pid:" + strings.TrimSpace(rest[:end])
+			}
+		}
+		return "fp:" + shortSHA256([]byte(normalizeReplyFingerprint(block)))[:16]
+	}
+
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 16)
+	addAll := func(doc string) {
+		for _, blk := range splitBlocks(doc) {
+			if strings.HasPrefix(blk, "# AutoChat 进化记忆增量") && len(out) > 0 {
+				continue
+			}
+			key := extractBlockKey(blk)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, blk)
+		}
+	}
+	addAll(p)
+	addAll(s)
+	return strings.TrimSpace(strings.Join(out, "\n\n"))
+}
+
+// MergeQuickQAs losslessly merges remote (server-first) and local QuickQAs, deduplicating by ID
+// or high question similarity (>=0.82) while keeping fresher UpdatedAt entries on top.
+func MergeQuickQAs(primary, secondary []QuickQAItem, maxItems int) []QuickQAItem {
+	if maxItems <= 0 {
+		maxItems = 200
+	}
+	byID := make(map[string]QuickQAItem, len(primary)+len(secondary))
+	order := make([]string, 0, len(primary)+len(secondary))
+	addList := func(items []QuickQAItem, preferNewer bool) {
+		for _, it := range items {
+			q := strings.TrimSpace(it.Question)
+			a := strings.TrimSpace(it.Answer)
+			if q == "" || a == "" {
+				continue
+			}
+			id := strings.TrimSpace(it.ID)
+			if id == "" {
+				id = "qa_" + shortSHA256([]byte(q+"\n"+a))[:10]
+			}
+			it.ID = id
+			it.Question = q
+			it.Answer = a
+			if ex, ok := byID[id]; ok {
+				if preferNewer && it.UpdatedAt > ex.UpdatedAt {
+					byID[id] = it
+				}
+				continue
+			}
+			// Check high question similarity to avoid semantic duplicate auto-QAs
+			dupID := ""
+			for _, eid := range order {
+				ex := byID[eid]
+				if normalizeReplyFingerprint(ex.Question) == normalizeReplyFingerprint(q) || diceBigramSimilarity(ex.Question, q) >= 0.84 {
+					dupID = eid
+					break
+				}
+			}
+			if dupID != "" {
+				if preferNewer && it.UpdatedAt > byID[dupID].UpdatedAt {
+					it.ID = dupID
+					byID[dupID] = it
+				}
+				continue
+			}
+			byID[id] = it
+			order = append(order, id)
+		}
+	}
+	addList(primary, false)
+	addList(secondary, true)
+	out := make([]QuickQAItem, 0, len(order))
+	for _, id := range order {
+		out = append(out, byID[id])
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	return out
+}
+
+// MergeDailyBriefings losslessly merges server and local DailyBriefings by ID or date+title.
+func MergeDailyBriefings(primary, secondary []DailyBriefingItem, maxItems int) []DailyBriefingItem {
+	if maxItems <= 0 {
+		maxItems = 30
+	}
+	byID := make(map[string]DailyBriefingItem, len(primary)+len(secondary))
+	order := make([]string, 0, len(primary)+len(secondary))
+	addList := func(items []DailyBriefingItem) {
+		for _, it := range items {
+			title := strings.TrimSpace(it.Title)
+			if title == "" && len(it.KeyPoints) == 0 && strings.TrimSpace(it.RawText) == "" {
+				continue
+			}
+			id := strings.TrimSpace(it.ID)
+			if id == "" {
+				id = "br_" + shortSHA256([]byte(it.Date+"|"+title+"|"+it.RawText))[:10]
+			}
+			it.ID = id
+			if ex, ok := byID[id]; ok {
+				if len(it.KeyPoints) > len(ex.KeyPoints) || it.UpdatedAt > ex.UpdatedAt {
+					byID[id] = it
+				}
+				continue
+			}
+			dupID := ""
+			for _, eid := range order {
+				ex := byID[eid]
+				if ex.Date == it.Date && normalizeReplyFingerprint(ex.Title) == normalizeReplyFingerprint(title) {
+					dupID = eid
+					break
+				}
+			}
+			if dupID != "" {
+				if len(it.KeyPoints) > len(byID[dupID].KeyPoints) || it.UpdatedAt > byID[dupID].UpdatedAt {
+					it.ID = dupID
+					byID[dupID] = it
+				}
+				continue
+			}
+			byID[id] = it
+			order = append(order, id)
+		}
+	}
+	addList(primary)
+	addList(secondary)
+	out := make([]DailyBriefingItem, 0, len(order))
+	for _, id := range order {
+		out = append(out, byID[id])
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Date != out[j].Date {
+			return out[i].Date > out[j].Date
+		}
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	if len(out) > maxItems {
+		out = out[:maxItems]
+	}
+	return out
+}
+
+// BuildMasterKnowledgeDoc renders a clean, categorized, human-readable master knowledge document
+// (knowledge/ALL_KNOWLEDGE_DOC.md) synced across Server, Private GitHub Vault, and ready for Google Docs.
+func BuildMasterKnowledgeDoc(appDir string, cfg Config, pbSnap *PlaybookBankSnapshot) string {
+	var sb strings.Builder
+	sb.WriteString("# AutoChat 分类知识与场景话术总文档\n")
+	sb.WriteString(fmt.Sprintf("> 自动汇总更新时间：%s\n\n", time.Now().Format("2006-01-02 15:04:05")))
+
+	if rl := strings.TrimSpace(cfg.AIReplyHardRedlines); rl != "" {
+		sb.WriteString("## 一、硬性业务红线（最高优先级）\n\n")
+		sb.WriteString(rl + "\n\n")
+	}
+
+	if len(cfg.AIReplyQuickQAs) > 0 {
+		sb.WriteString(fmt.Sprintf("## 二、通用标准 Q&A 知识库（共 %d 条 · 1.65× 高权重）\n\n", len(cfg.AIReplyQuickQAs)))
+		for i, qa := range cfg.AIReplyQuickQAs {
+			sb.WriteString(fmt.Sprintf("### Q%d：%s\n", i+1, strings.TrimSpace(qa.Question)))
+			sb.WriteString(strings.TrimSpace(qa.Answer) + "\n\n")
+		}
+	}
+
+	if len(cfg.AIReplyDailyBriefings) > 0 {
+		sb.WriteString(fmt.Sprintf("## 三、官方群通知与每日讲话要点（共 %d 场）\n\n", len(cfg.AIReplyDailyBriefings)))
+		for _, br := range cfg.AIReplyDailyBriefings {
+			sb.WriteString(fmt.Sprintf("### %s · %s\n", strings.TrimSpace(br.Date), strings.TrimSpace(br.Title)))
+			for _, pt := range br.KeyPoints {
+				sb.WriteString("- " + strings.TrimSpace(pt) + "\n")
+			}
+			sb.WriteString("\n")
+		}
+	}
+
+	if pbSnap != nil && len(pbSnap.Scenes) > 0 {
+		sb.WriteString(fmt.Sprintf("## 四、纯净场景解答话术库（共 %d 场景）\n\n", len(pbSnap.Scenes)))
+		maxShow := len(pbSnap.Scenes)
+		if maxShow > 80 {
+			maxShow = 80
+		}
+		for i := 0; i < maxShow; i++ {
+			sc := pbSnap.Scenes[i]
+			sb.WriteString(fmt.Sprintf("### %d. %s（人工选 %d 次 · 观察 %d 次）\n", i+1, sc.Title, sc.TotalSelections, sc.ObservedTotal))
+			if len(sc.Keywords) > 0 {
+				sb.WriteString("- 关键词：" + strings.Join(sc.Keywords, " / ") + "\n")
+			}
+			for j, opt := range sc.Options {
+				if opt.Disabled || len(opt.Segments) == 0 || j >= 3 {
+					continue
+				}
+				sb.WriteString(fmt.Sprintf("- 推荐回复 #%d（人工 %d 次 / 观察 %d 次）：%s\n", j+1, opt.PickCount, opt.ObservedCount, strings.Join(opt.Segments, " / ")))
+			}
+			sb.WriteString("\n")
+		}
+	}
+
+	if learned := LoadLearnedMemory(appDir); learned != "" {
+		sb.WriteString("## 五、实战进化归档与单客隔离进展\n\n")
+		sb.WriteString(learned + "\n")
+	}
+	return strings.TrimSpace(sb.String()) + "\n"
+}
+
 // LoadCombinedMemoryArchive returns the base V3 memory archive merged with human-approved learned addenda.
 func LoadCombinedMemoryArchive(appDir string) (string, MemoryMeta) {
 	base, meta := LoadMemoryArchive(appDir)

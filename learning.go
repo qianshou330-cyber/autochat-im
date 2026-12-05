@@ -68,9 +68,11 @@ type LearningProposal struct {
 	Markdown           string                     `json:"markdown"`
 	ConflictWarnings   []string                   `json:"conflict_warnings,omitempty"`
 	ProfileUpdates     []LearnedProfileUpdate     `json:"profile_updates,omitempty"`
+	KnowledgeQAs       []LearnedQAItem            `json:"knowledge_qas,omitempty"`
 	StyleOptimizations []string                   `json:"style_optimizations,omitempty"`
 	PlaybookExamples   []LearnedPlaybookExample   `json:"playbook_examples,omitempty"`
 	BriefingCandidates []LearnedBriefingCandidate `json:"briefing_candidates,omitempty"`
+	AutoPublished      bool                       `json:"auto_published,omitempty"`
 	UsedChannel        string                     `json:"used_channel,omitempty"`
 	UsedModel          string                     `json:"used_model,omitempty"`
 	LatencyMs          int64                      `json:"latency_ms,omitempty"`
@@ -97,22 +99,25 @@ type LearningSnapshot struct {
 	Proposals       []LearningProposal `json:"proposals"`
 }
 
-// LearningService captures manual/silent conversations, runs AI distillation, and gates archive commits on human approval.
+// LearningService captures manual/silent conversations, runs AI distillation, and commits 0-conflict knowledge
+// automatically (or gates conflicted proposals on human review) with full 1-click revert support.
 type LearningService struct {
 	bot      *Bot
 	appDir   string
 	vault    *VaultService
 	playbook *PlaybookBanditStore
 
-	mu           sync.Mutex
-	digestMu     sync.Mutex
-	samples      []ManualReplySample
-	proposals    []LearningProposal
-	lastDigestAt time.Time
-	lastError    string
-	schedStarted bool
-	schedEnabled bool
-	intervalMin  int
+	mu                 sync.Mutex
+	digestMu           sync.Mutex
+	samples            []ManualReplySample
+	proposals          []LearningProposal
+	lastDigestAt       time.Time
+	lastError          string
+	schedStarted       bool
+	schedEnabled       bool
+	intervalMin        int
+	onKnowledgeApplied func(qas []QuickQAItem, briefings []DailyBriefingItem) Config
+	onSyncedConfig     func(mergedCfg Config)
 }
 
 func NewLearningService(bot *Bot, appDir string) *LearningService {
@@ -122,7 +127,7 @@ func NewLearningService(bot *Bot, appDir string) *LearningService {
 		samples:      []ManualReplySample{},
 		proposals:    []LearningProposal{},
 		schedEnabled: true,
-		intervalMin:  60,
+		intervalMin:  15,
 	}
 	ls.loadPersisted()
 	return ls
@@ -137,6 +142,20 @@ func (l *LearningService) SetVault(v *VaultService) {
 func (l *LearningService) SetPlaybook(pb *PlaybookBanditStore) {
 	l.mu.Lock()
 	l.playbook = pb
+	l.mu.Unlock()
+}
+
+// SetKnowledgeApplier registers a callback used to merge newly learned clean Q&As & briefings into live config.json.
+func (l *LearningService) SetKnowledgeApplier(fn func(qas []QuickQAItem, briefings []DailyBriefingItem) Config) {
+	l.mu.Lock()
+	l.onKnowledgeApplied = fn
+	l.mu.Unlock()
+}
+
+// SetConfigSyncApplier registers a callback used to persist server-merged Q&As/briefings/redlines after server sync.
+func (l *LearningService) SetConfigSyncApplier(fn func(mergedCfg Config)) {
+	l.mu.Lock()
+	l.onSyncedConfig = fn
 	l.mu.Unlock()
 }
 
@@ -209,7 +228,7 @@ func (l *LearningService) Snapshot() LearningSnapshot {
 	}
 	intv := l.intervalMin
 	if intv <= 0 {
-		intv = 60
+		intv = 15
 	}
 	snap := LearningSnapshot{
 		Enabled:         l.schedEnabled,
@@ -368,6 +387,7 @@ func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Confi
 		Markdown:           digestRes.Markdown,
 		ConflictWarnings:   digestRes.ConflictWarnings,
 		ProfileUpdates:     digestRes.ProfileUpdates,
+		KnowledgeQAs:       digestRes.KnowledgeQAs,
 		StyleOptimizations: digestRes.StyleOptimizations,
 		PlaybookExamples:   digestRes.PlaybookExamples,
 		BriefingCandidates: digestRes.BriefingCandidates,
@@ -390,9 +410,22 @@ func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Confi
 	l.persistProposalsLocked()
 	l.mu.Unlock()
 
+	// v2.2.0: When AIReplyLearnAutoPublish is enabled AND ZERO hard-redline conflicts exist,
+	// automatically publish & sync to local memory, Q&As, clean Playbook options (PickCount=0),
+	// categorized Vault docs (incl. ALL_KNOWLEDGE_DOC.md), Server backup, Private Repo, and Google Docs!
+	if cfg.AIReplyLearnAutoPublish && len(prop.ConflictWarnings) == 0 {
+		autoProp, _, aerr := l.approveProposalInternal(ctx, cfg, prop.ID, "", true)
+		if aerr == nil {
+			return autoProp, nil
+		}
+		if l.bot != nil {
+			l.bot.Log("warn", "🧠 全自动分类入库暂未完成（已保留为待审核提案，可随时手动同意）: %v", aerr)
+		}
+	}
+
 	if l.bot != nil {
 		if len(prop.ConflictWarnings) > 0 {
-			l.bot.Log("warn", "🧠⚠️ 已整理 %d 条样本生成进化提案（发现 %d 条硬红线冲突提醒，请人工仔细核对后再同意！）", prop.SampleCount, len(prop.ConflictWarnings))
+			l.bot.Log("warn", "🧠⚠️ 已整理 %d 条样本生成进化提案（发现 %d 条硬红线冲突，已自动拦停等待人工核对后再决定是否同意！）", prop.SampleCount, len(prop.ConflictWarnings))
 		} else {
 			l.bot.Log("ok", "🧠 已整理 %d 条样本生成自我进化提案（%s），请审核同意后同步入库！", prop.SampleCount, prop.Summary)
 		}
@@ -401,15 +434,118 @@ func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Confi
 	return prop, nil
 }
 
+// convertLearnedToConfigItems converts AI-distilled Q&As and group briefings into deduplicable Config items,
+// strictly filtering out noisy/PII/non-reusable Q&As via the v2.1.0 purifier guards.
+func convertLearnedToConfigItems(qas []LearnedQAItem, briefings []LearnedBriefingCandidate) ([]QuickQAItem, []DailyBriefingItem) {
+	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	todayStr := time.Now().Format("2006-01-02")
+	var outQAs []QuickQAItem
+	for _, qa := range qas {
+		q := strings.TrimSpace(qa.Question)
+		a := strings.TrimSpace(qa.Answer)
+		if q == "" || a == "" || len([]rune(q)) < 4 || len([]rune(a)) < 6 {
+			continue
+		}
+		if isNoisyQuestionText(q) || isNoisyOptionText(a) {
+			continue
+		}
+		id := "qa_auto_" + shortSHA256([]byte(q+"|"+a))[:8]
+		outQAs = append(outQAs, QuickQAItem{
+			ID:        id,
+			Question:  truncateRunes(q, 180),
+			Answer:    truncateRunes(a, 1200),
+			UpdatedAt: nowStr,
+		})
+	}
+	var outBriefs []DailyBriefingItem
+	for _, bc := range briefings {
+		title := strings.TrimSpace(bc.Title)
+		var pts []string
+		for _, pt := range bc.KeyPoints {
+			if p := strings.TrimSpace(pt); p != "" {
+				pts = append(pts, truncateRunes(p, 260))
+			}
+		}
+		if title == "" && len(pts) == 0 {
+			continue
+		}
+		if title == "" {
+			title = truncateRunes(pts[0], 40)
+		}
+		dt := strings.TrimSpace(bc.Date)
+		if dt == "" {
+			dt = todayStr
+		}
+		id := "brief_auto_" + strings.ReplaceAll(dt, "-", "") + "_" + shortSHA256([]byte(dt+"|"+title))[:6]
+		outBriefs = append(outBriefs, DailyBriefingItem{
+			ID:        id,
+			Date:      dt,
+			Title:     truncateRunes(title, 120),
+			Speaker:   truncateRunes(strings.TrimSpace(bc.Speaker), 40),
+			KeyPoints: pts,
+			UpdatedAt: nowStr,
+		})
+	}
+	return outQAs, outBriefs
+}
+
+func renderKnowledgeQAMarkdown(qas []QuickQAItem) string {
+	var sb strings.Builder
+	sb.WriteString("# AutoChat 通用业务知识点与标准 Q&A 分类库\n")
+	sb.WriteString(fmt.Sprintf("> 自动更新：%s · 共 %d 条（已去人名/去隐私净化）\n\n", time.Now().Format("2006-01-02 15:04:05"), len(qas)))
+	for i, qa := range qas {
+		if strings.TrimSpace(qa.Question) == "" || strings.TrimSpace(qa.Answer) == "" {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("### %d. %s\n", i+1, strings.TrimSpace(qa.Question)))
+		sb.WriteString(strings.TrimSpace(qa.Answer) + "\n\n")
+	}
+	return sb.String()
+}
+
+func renderScenePlaybooksMarkdown(pbSnap PlaybookBankSnapshot) string {
+	var sb strings.Builder
+	sb.WriteString("# AutoChat 场景解答话术库（净化版）\n")
+	sb.WriteString(fmt.Sprintf("> 自动更新：%s · 共 %d 个场景 · 已毕业 %d 个 · 真实人工点选 %d 次\n\n",
+		time.Now().Format("2006-01-02 15:04:05"), pbSnap.TotalScenes, pbSnap.GraduatedScenes, pbSnap.TotalHumanPicks))
+	for i, sc := range pbSnap.Scenes {
+		sb.WriteString(fmt.Sprintf("### %d. %s\n", i+1, strings.TrimSpace(sc.Title)))
+		if len(sc.Keywords) > 0 {
+			sb.WriteString("- 关键词：" + strings.Join(sc.Keywords, " / ") + "\n")
+		}
+		for j, opt := range sc.Options {
+			if j >= 5 {
+				break
+			}
+			txt := strings.TrimSpace(strings.Join(opt.Segments, " / "))
+			if txt == "" {
+				continue
+			}
+			sb.WriteString(fmt.Sprintf("- 候选话术 %d（人工点选 %d 次 · 静默观察 %d 次）：%s\n", j+1, opt.PickCount, opt.ObservedCount, txt))
+		}
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
 func (l *LearningService) syncLearnedToVaultAndCloud(ctx context.Context, cfg Config, prop *LearningProposal) {
 	learnedAll := LoadLearnedMemory(l.appDir)
-	// Track 2: Private GitHub Knowledge Vault mirror + async auto-upload
 	l.mu.Lock()
 	vault := l.vault
+	pb := l.playbook
+	onSynced := l.onSyncedConfig
 	l.mu.Unlock()
+
+	var pbSnap *PlaybookBankSnapshot
+	if pb != nil {
+		s := pb.Snapshot(cfg)
+		pbSnap = &s
+	}
+
+	// Track 2: Write categorized knowledge files + ALL_KNOWLEDGE_DOC.md into Vault offline cache & queue
 	if vault != nil {
 		if learnedAll != "" {
-			if err := vault.WriteLocalAndQueue("knowledge/learned_memory.md", []byte(learnedAll+"\n"), "knowledge: update approved learned_memory.md"); err == nil && prop != nil {
+			if err := vault.WriteLocalAndQueue("knowledge/learned_memory.md", []byte(learnedAll+"\n"), "knowledge: update learned_memory.md"); err == nil && prop != nil {
 				prop.VaultSynced = true
 			}
 		}
@@ -418,7 +554,9 @@ func (l *LearningService) syncLearnedToVaultAndCloud(ctx context.Context, cfg Co
 			sb.WriteString("# AutoChat AI 自我进化优化准则\n\n")
 			sb.WriteString(fmt.Sprintf("> 更新时间：%s\n\n", time.Now().Format("2006-01-02 15:04:05")))
 			for _, r := range prop.StyleOptimizations {
-				sb.WriteString("- " + strings.TrimSpace(r) + "\n")
+				if rt := strings.TrimSpace(r); rt != "" {
+					sb.WriteString("- " + rt + "\n")
+				}
 			}
 			_ = vault.WriteLocalAndQueue("knowledge/style_rules.md", []byte(sb.String()), "knowledge: update style_rules.md")
 		}
@@ -432,26 +570,89 @@ func (l *LearningService) syncLearnedToVaultAndCloud(ctx context.Context, cfg Co
 					strings.TrimSpace(pu.ContactName), time.Now().Format("2006-01-02 15:04:05"), strings.TrimSpace(pu.Progress), strings.TrimSpace(pu.NextStrategy))
 				_ = vault.WriteLocalAndQueue("knowledge/customer_profiles/profile_"+h8+".md", []byte(body), "knowledge: update customer profile "+h8)
 			}
+			for _, bc := range prop.BriefingCandidates {
+				title := strings.TrimSpace(bc.Title)
+				if title == "" && len(bc.KeyPoints) == 0 {
+					continue
+				}
+				dt := strings.TrimSpace(bc.Date)
+				if dt == "" {
+					dt = time.Now().Format("2006-01-02")
+				}
+				safeDate := strings.Map(func(r rune) rune {
+					if (r >= '0' && r <= '9') || r == '-' {
+						return r
+					}
+					return -1
+				}, dt)
+				if safeDate == "" {
+					safeDate = time.Now().Format("2006-01-02")
+				}
+				h6 := shortSHA256([]byte(safeDate + "|" + title))[:6]
+				var bsb strings.Builder
+				bsb.WriteString(fmt.Sprintf("# %s · %s\n", safeDate, title))
+				if spk := strings.TrimSpace(bc.Speaker); spk != "" {
+					bsb.WriteString(fmt.Sprintf("> 发言人：%s · 归档时间：%s\n\n", spk, time.Now().Format("2006-01-02 15:04:05")))
+				}
+				for _, pt := range bc.KeyPoints {
+					if p := strings.TrimSpace(pt); p != "" {
+						bsb.WriteString("- " + p + "\n")
+					}
+				}
+				_ = vault.WriteLocalAndQueue("knowledge/briefings/"+safeDate+"_"+h6+".md", []byte(bsb.String()), "knowledge: archive briefing "+safeDate)
+			}
+		}
+		if len(cfg.AIReplyQuickQAs) > 0 {
+			_ = vault.WriteLocalAndQueue("knowledge/knowledge_qa.md", []byte(renderKnowledgeQAMarkdown(cfg.AIReplyQuickQAs)), "knowledge: update knowledge_qa.md")
+		}
+		if pbSnap != nil && len(pbSnap.Scenes) > 0 {
+			_ = vault.WriteLocalAndQueue("knowledge/scene_playbooks.md", []byte(renderScenePlaybooksMarkdown(*pbSnap)), "knowledge: update scene_playbooks.md")
+		}
+		if masterDoc := BuildMasterKnowledgeDoc(l.appDir, cfg, pbSnap); strings.TrimSpace(masterDoc) != "" {
+			if err := vault.WriteLocalAndQueue("knowledge/ALL_KNOWLEDGE_DOC.md", []byte(masterDoc), "knowledge: update ALL_KNOWLEDGE_DOC.md"); err == nil && prop != nil {
+				prop.VaultSynced = true
+			}
 		}
 	}
 
-	// Track 3: AutoChat Cloud Server bidirectional learned memory sync
+	// Track 3: SERVER-FIRST BACKUP — immediately sync full knowledge bundle to AutoChat Cloud Server
+	// (which saves Q&As/Briefings/Redlines/LearnedMemory/Playbook/MasterDoc AND SSH-mirrors to GitHub!)
 	if strings.TrimSpace(cfg.SyncServerURL) != "" {
-		if err := PushLearnedMemoryToRemoteServer(ctx, cfg.SyncServerURL, cfg.SyncToken, learnedAll); err != nil {
+		mergedCfg, _, err := SyncKnowledgeServerFirst(ctx, l.appDir, cfg, pb, false)
+		if err != nil {
 			if prop != nil {
 				prop.CloudSynced = false
 				prop.CloudSyncError = err.Error()
 			}
-		} else if prop != nil {
-			prop.CloudSynced = true
-			prop.CloudSyncError = ""
+		} else {
+			if prop != nil {
+				prop.CloudSynced = true
+				prop.CloudSyncError = ""
+			}
+			if onSynced != nil {
+				onSynced(mergedCfg)
+			}
+		}
+	}
+
+	// Wake Vault uploader immediately so newly generated categorized files & transcripts upload right away
+	if vault != nil && cfg.AIReplyVaultAutoUpload {
+		select {
+		case vault.flushNotify <- struct{}{}:
+		default:
 		}
 	}
 }
 
-// ApproveProposal commits an approved (optionally human-edited) proposal via 4-track persistence:
-// Local memory_learned.md (+ ContactNotes) -> Private GitHub Vault -> AutoChat Cloud Server -> Optional Google Docs Apps Script.
+// ApproveProposal commits a human-approved (optionally edited) proposal via 4-track persistence.
 func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, proposalID, editedMarkdown string) (LearningProposal, MemoryMeta, error) {
+	return l.approveProposalInternal(ctx, cfg, proposalID, editedMarkdown, false)
+}
+
+// approveProposalInternal commits an approved or zero-conflict auto-published proposal via 4-track persistence:
+// Local memory_learned.md (+ ContactNotes + QuickQAs + DailyBriefings + clean Playbook options)
+// -> Categorized Vault Docs (incl. ALL_KNOWLEDGE_DOC.md) -> Server-First Backup -> Optional Google Docs Apps Script.
+func (l *LearningService) approveProposalInternal(ctx context.Context, cfg Config, proposalID, editedMarkdown string, autoPublished bool) (LearningProposal, MemoryMeta, error) {
 	cfg.Normalize()
 	l.mu.Lock()
 	idx := -1
@@ -466,6 +667,8 @@ func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, propo
 		return LearningProposal{}, MemoryMeta{}, errors.New("未找到该学习审核提案")
 	}
 	prop := l.proposals[idx]
+	onApply := l.onKnowledgeApplied
+	pb := l.playbook
 	l.mu.Unlock()
 
 	md := strings.TrimSpace(editedMarkdown)
@@ -493,10 +696,29 @@ func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, propo
 		}
 	}
 
+	// Auto-merge zero-conflict purified KnowledgeQAs & BriefingCandidates into live Config (cap 50 Q&As / 30 Briefings)
+	if cfg.AIReplyLearnAutoSyncQAs && (len(prop.KnowledgeQAs) > 0 || len(prop.BriefingCandidates) > 0) {
+		newQAs, newBriefs := convertLearnedToConfigItems(prop.KnowledgeQAs, prop.BriefingCandidates)
+		if len(newQAs) > 0 || len(newBriefs) > 0 {
+			if onApply != nil {
+				cfg = onApply(newQAs, newBriefs)
+				cfg.Normalize()
+			} else {
+				if len(newQAs) > 0 {
+					cfg.AIReplyQuickQAs = MergeQuickQAs(cfg.AIReplyQuickQAs, newQAs, 50)
+				}
+				if len(newBriefs) > 0 {
+					cfg.AIReplyDailyBriefings = MergeDailyBriefings(cfg.AIReplyDailyBriefings, newBriefs, 30)
+				}
+				cfg.Normalize()
+			}
+			if l.bot != nil {
+				l.bot.Log("ok", "📚 已自动去重合并新知识点 Q&A %d 条、群讲话 %d 场（当前共 %d 条 Q&A）", len(newQAs), len(newBriefs), len(cfg.AIReplyQuickQAs))
+			}
+		}
+	}
+
 	// Promote approved AI-distilled PlaybookExamples into PlaybookBanditStore as clean observed options (PickCount=0 until human clicks!)
-	l.mu.Lock()
-	pb := l.playbook
-	l.mu.Unlock()
 	if pb != nil && len(prop.PlaybookExamples) > 0 {
 		promoted := 0
 		for _, ex := range prop.PlaybookExamples {
@@ -505,37 +727,42 @@ func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, propo
 			}
 		}
 		if promoted > 0 && l.bot != nil {
-			l.bot.Log("ok", "📚 已将进化提案中 %d 条干净实战话术同步注入候选选项库（待人工点选确认后计入毕业）", promoted)
+			l.bot.Log("ok", "📚 已将进化提案中 %d 条干净实战话术同步注入候选选项库（仅计静默观察，待人工点选确认后计入毕业）", promoted)
 			l.bot.broadcast("ai_playbook", pb.Snapshot(cfg))
 		}
 	}
 
 	prop.ApprovedAt = time.Now().Format("2006-01-02 15:04:05")
 	prop.Status = "approved_local"
+	prop.AutoPublished = autoPublished
 	prop.Reverted = false
 	prop.UploadError = ""
 
-	// Track 2 & 3: Private GitHub Vault + AutoChat Cloud Server
+	// Track 2 & 3: Categorized Vault Docs (incl. ALL_KNOWLEDGE_DOC.md) + Server-First Backup -> Cloud SSH GitHub Mirror
 	l.syncLearnedToVaultAndCloud(ctx, cfg, &prop)
 
 	// Track 4: Optional Google Docs Apps Script writeback
 	uploadURL := EffectiveMemoryUploadURL(cfg)
+	modeLabel := "人工同意审核"
+	if autoPublished {
+		modeLabel = "⚡ 0 红线冲突全自动分类入库"
+	}
 	if uploadURL != "" {
 		if uerr := UploadApprovedMemoryToRemote(ctx, uploadURL, prop.Heading, prop.Markdown); uerr != nil {
 			prop.UploadError = uerr.Error()
 			if l.bot != nil {
-				l.bot.Log("warn", "🧠 人工已同意提案并本地立即生效，但回写 Google 文档暂未成功（可稍后点重传）: %v", uerr)
+				l.bot.Log("warn", "🧠 %s：已优先同步本地/服务器/私有仓库，但回写 Google 文档暂未成功（可稍后点重传）: %v", modeLabel, uerr)
 			}
 		} else {
 			prop.Status = "uploaded_cloud"
 			prop.UploadError = ""
 			if l.bot != nil {
-				l.bot.Log("ok", "☁️ 人工同意审核：学习归档已四轨同步（本地 + 私有仓库/云端 + Google 文档）立即生效！")
+				l.bot.Log("ok", "☁️ %s：已全自动四轨同步（本地 + 优先备份服务器 + 私有仓库总文档 + Google 文档）立即生效！", modeLabel)
 			}
 		}
 	} else {
 		if l.bot != nil {
-			l.bot.Log("ok", "📘 人工同意审核：学习归档已写入本地进化记忆并自动同步仓库/云端立即生效！")
+			l.bot.Log("ok", "📘 %s：已同步本地、优先备份服务器并生成私有仓库分类总文档（ALL_KNOWLEDGE_DOC.md），仍支持一键撤销回滚！", modeLabel)
 		}
 	}
 
@@ -744,8 +971,9 @@ func (l *LearningService) ClearFinishedProposals() {
 	l.broadcastUpdate()
 }
 
-// StartScheduler starts the background hourly learning digest loop (default every 60 minutes).
-// If no new manual reply samples arrived during the interval, it silently skips (0 tokens used).
+// StartScheduler starts the background automatic learning digest loop (default every 15 minutes,
+// or early whenever >= 3 new conversation chunks accumulate after 5 minutes).
+// If no new samples arrived during the interval, it silently skips (0 tokens used).
 func (l *LearningService) StartScheduler(stopCh <-chan struct{}, cfgGetter func() Config) {
 	l.mu.Lock()
 	if l.schedStarted {
@@ -775,16 +1003,18 @@ func (l *LearningService) StartScheduler(stopCh <-chan struct{}, cfgGetter func(
 				l.mu.Lock()
 				l.schedEnabled = cfg.AIReplyLearnEnabled
 				l.intervalMin = cfg.AIReplyLearnIntervalMin
-				due := time.Since(l.lastDigestAt) >= time.Duration(cfg.AIReplyLearnIntervalMin)*time.Minute
+				elapsed := time.Since(l.lastDigestAt)
 				pendingCnt := 0
 				for _, s := range l.samples {
 					if s.DigestID == "" {
 						pendingCnt++
 					}
 				}
+				dueByTime := elapsed >= time.Duration(cfg.AIReplyLearnIntervalMin)*time.Minute
+				dueByBatch := pendingCnt >= 3 && elapsed >= 5*time.Minute
 				l.mu.Unlock()
 
-				if !cfg.AIReplyLearnEnabled || !due {
+				if !cfg.AIReplyLearnEnabled || (!dueByTime && !dueByBatch) {
 					continue
 				}
 				if pendingCnt == 0 {
@@ -793,7 +1023,7 @@ func (l *LearningService) StartScheduler(stopCh <-chan struct{}, cfgGetter func(
 					l.mu.Unlock()
 					continue
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 				_, err := l.DigestPendingSamplesNow(ctx, cfg)
 				cancel()
 				if err != nil && l.bot != nil {

@@ -113,6 +113,7 @@ type Config struct {
 	AutoCheckUpdate        bool         `json:"auto_check_update"`
 	SyncServerURL          string       `json:"sync_server_url,omitempty"`
 	SyncToken              string       `json:"sync_token,omitempty"`
+	SyncAutoPullOnStart    bool         `json:"sync_auto_pull_on_start"` // desktop: automatically pull latest cloud knowledge/chats/QAs/playbook first on startup (default true)
 
 	// Standalone Manual-Start AI Red-Dot Customer Service Auto-Reply (v1.5.0+)
 	AIReplyAccount           string        `json:"ai_reply_account"`            // designated IM customer-service account (blank = reuse current browser login)
@@ -140,7 +141,9 @@ type Config struct {
 	AIReplyMemorySyncMin     int           `json:"ai_reply_memory_sync_min"`    // auto-refresh interval in minutes (0=manual, default 10)
 	AIReplyMemoryUploadURL   string        `json:"ai_reply_memory_upload_url"`  // optional Google Apps Script doPost URL (blank = auto-reuse sync URL if Apps Script)
 	AIReplyLearnEnabled      bool          `json:"ai_reply_learn_enabled"`      // capture manual human replies and distill learning proposals
-	AIReplyLearnIntervalMin  int           `json:"ai_reply_learn_interval_min"` // hourly learning digest cadence in minutes (15~1440, default 60)
+	AIReplyLearnIntervalMin  int           `json:"ai_reply_learn_interval_min"` // learning digest cadence in minutes (5~1440, default 15)
+	AIReplyLearnAutoPublish  bool          `json:"ai_reply_learn_auto_publish"` // auto-publish zero-redline-conflict distilled knowledge to local/server/vault/docs (default true; conflicted proposals still require manual review)
+	AIReplyLearnAutoSyncQAs  bool          `json:"ai_reply_learn_auto_sync_qas"` // auto-merge zero-conflict distilled Q&As into QuickQAs and group speeches into DailyBriefings (default true)
 	AIReplyHardRedlines      string        `json:"ai_reply_hard_redlines"`      // highest-priority per-line business redlines & fact overrides (hot-reloaded & cloud-synced)
 	AIReplyQuickQAs          []QuickQAItem       `json:"ai_reply_quick_qas,omitempty"`       // highest-priority structured Q&A entries (1-click CRUD + cloud-synced)
 	AIReplyDailyBriefings    []DailyBriefingItem `json:"ai_reply_daily_briefings,omitempty"` // dated group speeches & announcements with atomic key points (always-on + high-priority recall)
@@ -171,10 +174,13 @@ type Config struct {
 	AIReplyFollowUpIntervalMax    int    `json:"ai_reply_followup_interval_max"`    // max random spacing in minutes (1~120, default 8)
 	AIReplyFollowUpHook           string `json:"ai_reply_followup_hook"`            // optional natural topic hook woven into follow-up drafts
 
-	// Zero-Red-Dot Silent Observer + Private GitHub Knowledge Vault + Graduated Probabilistic Auto-Reply (v2.0.0+)
+	// Zero-Red-Dot Silent Observer + Full-History Deep Pagination + Private GitHub Knowledge Vault + Graduated Probabilistic Auto-Reply (v2.0.0~v2.2.0)
 	AIReplySilentLearnEnabled     bool    `json:"ai_reply_silent_learn_enabled"`      // scan already-read zero-red-dot private chats in background (default true)
 	AIReplySilentLearnIntervalMin int     `json:"ai_reply_silent_learn_interval_min"` // silent scan cadence in minutes (2~60, default 5)
 	AIReplySilentLearnKeywords    string  `json:"ai_reply_silent_learn_keywords"`     // optional extra private-contact keywords to learn silently without replying
+	AIReplySilentFullHistory      bool    `json:"ai_reply_silent_full_history"`       // scroll up to paginate full chat history beyond 20 messages during silent learning (default true)
+	AIReplySilentMaxPages         int     `json:"ai_reply_silent_max_pages"`          // max upward pagination pages per chat during deep backfill (1~50, default 20)
+	AIReplySilentMaxMessages      int     `json:"ai_reply_silent_max_messages"`       // max messages scraped per chat during full-history learning (40~1000, default 400)
 	AIReplySilentGroupEnabled     bool    `json:"ai_reply_silent_group_enabled"`      // scan muted/read group chats & official announcement groups (default true)
 	AIReplySilentGroupKeywords    string  `json:"ai_reply_silent_group_keywords"`     // keywords matching muted/read group chats to archive & learn
 	AIReplySilentGroupCooldownMin int     `json:"ai_reply_silent_group_cooldown_min"` // per-group anti-flood cooldown in minutes (5~240, default 20)
@@ -251,6 +257,7 @@ func DefaultConfig() Config {
 		AutoCheckUpdate:          true,
 		SyncServerURL:            "",
 		SyncToken:                "",
+		SyncAutoPullOnStart:      true,
 		AIReplyAccount:           "",
 		AIReplyPassword:          "",
 		AIReplyAutoRelogin:       true,
@@ -276,7 +283,9 @@ func DefaultConfig() Config {
 		AIReplyMemorySyncMin:     10,
 		AIReplyMemoryUploadURL:   "",
 		AIReplyLearnEnabled:      true,
-		AIReplyLearnIntervalMin:  60,
+		AIReplyLearnIntervalMin:  15,
+		AIReplyLearnAutoPublish:  true,
+		AIReplyLearnAutoSyncQAs:  true,
 		AIReplyHardRedlines:      "",
 		AIReplyQuickQAs:          []QuickQAItem{},
 		AIReplyExtraPrompt:       "",
@@ -305,6 +314,9 @@ func DefaultConfig() Config {
 		AIReplySilentLearnEnabled:     true,
 		AIReplySilentLearnIntervalMin: 5,
 		AIReplySilentLearnKeywords:    "",
+		AIReplySilentFullHistory:      true,
+		AIReplySilentMaxPages:         20,
+		AIReplySilentMaxMessages:      400,
 		AIReplySilentGroupEnabled:     true,
 		AIReplySilentGroupKeywords:    "",
 		AIReplySilentGroupCooldownMin: 20,
@@ -542,10 +554,10 @@ func (c *Config) Normalize() {
 	}
 	c.AIReplyMemoryUploadURL = strings.TrimSpace(c.AIReplyMemoryUploadURL)
 	if c.AIReplyLearnIntervalMin <= 0 {
-		c.AIReplyLearnIntervalMin = 60
-	}
-	if c.AIReplyLearnIntervalMin < 15 {
 		c.AIReplyLearnIntervalMin = 15
+	}
+	if c.AIReplyLearnIntervalMin < 5 {
+		c.AIReplyLearnIntervalMin = 5
 	}
 	if c.AIReplyLearnIntervalMin > 1440 {
 		c.AIReplyLearnIntervalMin = 1440
@@ -763,6 +775,21 @@ func (c *Config) Normalize() {
 		c.AIReplySilentLearnIntervalMin = 60
 	}
 	c.AIReplySilentLearnKeywords = strings.TrimSpace(c.AIReplySilentLearnKeywords)
+	if c.AIReplySilentMaxPages <= 0 {
+		c.AIReplySilentMaxPages = 20
+	}
+	if c.AIReplySilentMaxPages > 50 {
+		c.AIReplySilentMaxPages = 50
+	}
+	if c.AIReplySilentMaxMessages <= 0 {
+		c.AIReplySilentMaxMessages = 400
+	}
+	if c.AIReplySilentMaxMessages < 40 {
+		c.AIReplySilentMaxMessages = 40
+	}
+	if c.AIReplySilentMaxMessages > 1000 {
+		c.AIReplySilentMaxMessages = 1000
+	}
 	c.AIReplySilentGroupKeywords = strings.TrimSpace(c.AIReplySilentGroupKeywords)
 	if c.AIReplySilentGroupCooldownMin <= 0 {
 		c.AIReplySilentGroupCooldownMin = 20

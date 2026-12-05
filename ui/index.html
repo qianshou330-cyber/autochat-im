@@ -3337,6 +3337,20 @@
                       <input type="number" id="ai_reply_silent_learn_interval_min" min="2" max="60" value="5" />
                     </div>
                   </div>
+                  <label class="check-item" style="color:#0f766e;font-weight:700;">
+                    <input type="checkbox" id="ai_reply_silent_full_history" checked />
+                    <span>📚 突破 20 条限制：自动向上翻页深抓完整聊天历史并分段全量吸收</span>
+                  </label>
+                  <div class="row-2" style="gap:6px;">
+                    <div>
+                      <label class="field-label" title="首次深抓时单会话最多向上翻多少页（每页约 20 条，默认 20 页）">单会话最大翻页(页)</label>
+                      <input type="number" id="ai_reply_silent_max_pages" min="1" max="50" value="20" />
+                    </div>
+                    <div>
+                      <label class="field-label" title="单会话深抓消息条数上限（40~1000 条，默认 400 条）">单会话深抓上限(条)</label>
+                      <input type="number" id="ai_reply_silent_max_messages" min="40" max="1000" value="400" />
+                    </div>
+                  </div>
                   <label class="check-item" style="color:#6d28d9;font-weight:700;">
                     <input type="checkbox" id="ai_reply_silent_group_enabled" checked />
                     <span>静默采集免打扰 / 已读群聊与官方通知群（归档全群记录 + 提炼群讲话）</span>
@@ -3351,6 +3365,14 @@
                       <input type="number" id="ai_reply_silent_group_cooldown_min" min="5" max="240" value="20" />
                     </div>
                   </div>
+                  <label class="check-item" style="color:#065f46;font-weight:700;margin-top:2px;">
+                    <input type="checkbox" id="ai_reply_learn_auto_publish" checked />
+                    <span>⚡ 0 红线冲突时全自动分类入库并同步服务器/私有仓库/文档（支持一键撤销回滚）</span>
+                  </label>
+                  <label class="check-item">
+                    <input type="checkbox" id="ai_reply_learn_auto_sync_qas" checked />
+                    <span>自动去重合并新知识点 Q&amp;A（上限 50 条）与群讲话进高权知识库</span>
+                  </label>
                 </div>
 
                 <div class="row-2" style="grid-template-columns:1fr 92px;align-items:end;margin-top:4px;">
@@ -3359,16 +3381,17 @@
                   </div>
                   <div>
                     <label class="field-label">整理周期(分)</label>
-                    <input type="number" id="ai_reply_learn_interval_min" min="15" max="1440" value="60" title="默认 60 分钟（每小时自动整理 1 次）" />
+                    <input type="number" id="ai_reply_learn_interval_min" min="5" max="1440" value="15" title="默认 15 分钟（或满 3 段新会话满 5 分钟自动整理）" />
                   </div>
                 </div>
                 <div class="ai-sub-actions" style="flex-wrap:wrap;">
                   <button type="button" id="btnAIScanSilent" class="btn btn-soft-primary btn-xs" onclick="scanSilentReadCandidatesUI(false)">🔍 扫描最近7天补学</button>
-                  <button type="button" id="btnAIDigestNow" class="btn btn-primary btn-xs" onclick="digestAILearningNow()">🧠 立即整理进化提案</button>
+                  <button type="button" id="btnAIDigestNow" class="btn btn-primary btn-xs" onclick="digestAILearningNow()">🧠 立即分类吸收并同步</button>
                   <button type="button" id="btnAIApproveAll" class="btn btn-outline btn-xs" onclick="approveAllSafeAILearningProposals()" title="一键同意所有无红线冲突警示的待审提案（有冲突的保留待核对）">✅ 一键同意无冲突</button>
+                  <button type="button" id="btnAICopyMasterDoc" class="btn btn-outline btn-xs" onclick="copyMasterKnowledgeDoc()" title="获取并复制自动汇总的全量分类知识与话术总文档（ALL_KNOWLEDGE_DOC.md）">📄 复制知识总文档</button>
                   <button type="button" id="btnAICompactPreview" class="btn btn-outline btn-xs" onclick="previewAILearnedCompaction()">✨ 记忆瘦身整合</button>
                   <button type="button" class="btn btn-outline btn-xs" onclick="clearDoneAILearningProposals()">清理已处理</button>
-                  <span id="aiLearningNextHint" class="hint" style="margin:0;margin-left:auto;">每 60 分钟自动整理</span>
+                  <span id="aiLearningNextHint" class="hint" style="margin:0;margin-left:auto;">每 15 分钟自动整理</span>
                 </div>
 
                 <!-- 7-Day Silent History Catch-up Drawer -->
@@ -3622,10 +3645,14 @@ function doPost(e) {
                   <label class="field-label">云服务器控制台地址</label>
                   <input type="text" id="sync_server_url" placeholder="例如 http://服务器IP:18080" />
                 </div>
-                <div class="field" style="margin-bottom:8px;">
+                <div class="field" style="margin-bottom:6px;">
                   <label class="field-label">云服务器访问密码（同步口令）</label>
                   <input type="password" id="sync_token" placeholder="填写云服务器控制台登录密码" autocomplete="off" />
                 </div>
+                <label class="check-item" style="margin-bottom:8px;color:#065f46;font-weight:700;">
+                  <input type="checkbox" id="sync_auto_pull_on_start" checked />
+                  <span>☁️ 启动 3 秒内优先从服务器拉取最新知识（含私聊/群聊/Q&amp;A/红线/纯净话术）</span>
+                </label>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button type="button" id="btnRemotePush" class="btn btn-primary btn-xs" onclick="remotePushSync()">一键推送到服务器</button>
                   <button type="button" id="btnRemotePull" class="btn btn-outline btn-xs" onclick="remotePullSync()">从服务器拉取最新</button>
@@ -5883,6 +5910,7 @@ function doPost(e) {
         update_url: document.getElementById('update_url').value.trim(),
         sync_server_url: strVal('sync_server_url'),
         sync_token: strVal('sync_token'),
+        sync_auto_pull_on_start: chkVal('sync_auto_pull_on_start', true),
         ai_reply_account: strVal('ai_reply_account'),
         ai_reply_password: (document.getElementById('ai_reply_password') ? document.getElementById('ai_reply_password').value.replace(/[\r\n]+/g, '') : ''),
         ai_reply_auto_relogin: chkVal('ai_reply_auto_relogin', true),
@@ -5908,10 +5936,15 @@ function doPost(e) {
         ai_reply_memory_sync_min: numVal('ai_reply_memory_sync_min', 10, 0, 1440),
         ai_reply_memory_upload_url: strVal('ai_reply_memory_upload_url'),
         ai_reply_learn_enabled: chkVal('ai_reply_learn_enabled', true),
-        ai_reply_learn_interval_min: numVal('ai_reply_learn_interval_min', 60, 15, 1440),
+        ai_reply_learn_interval_min: numVal('ai_reply_learn_interval_min', 15, 5, 1440),
+        ai_reply_learn_auto_publish: chkVal('ai_reply_learn_auto_publish', true),
+        ai_reply_learn_auto_sync_qas: chkVal('ai_reply_learn_auto_sync_qas', true),
         ai_reply_silent_learn_enabled: chkVal('ai_reply_silent_learn_enabled', true),
         ai_reply_silent_learn_interval_min: numVal('ai_reply_silent_learn_interval_min', 5, 2, 60),
         ai_reply_silent_learn_keywords: strVal('ai_reply_silent_learn_keywords'),
+        ai_reply_silent_full_history: chkVal('ai_reply_silent_full_history', true),
+        ai_reply_silent_max_pages: numVal('ai_reply_silent_max_pages', 20, 1, 50),
+        ai_reply_silent_max_messages: numVal('ai_reply_silent_max_messages', 400, 40, 1000),
         ai_reply_silent_group_enabled: chkVal('ai_reply_silent_group_enabled', true),
         ai_reply_silent_group_keywords: strVal('ai_reply_silent_group_keywords'),
         ai_reply_silent_group_cooldown_min: numVal('ai_reply_silent_group_cooldown_min', 20, 5, 240),
@@ -6025,9 +6058,10 @@ function doPost(e) {
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setEl('sync_server_url', cfg.sync_server_url || '');
         setEl('sync_token', cfg.sync_token || '');
+        setChk('sync_auto_pull_on_start', cfg.sync_auto_pull_on_start !== false);
         setEl('ai_vault_quick_sync_url', cfg.sync_server_url || '');
         setEl('ai_vault_quick_sync_token', cfg.sync_token || '');
-        // AI Red-Dot Customer Service, Silent Learning & Private Vault settings (v2.0.0)
+        // AI Red-Dot Customer Service, Silent Learning & Private Vault settings (v2.2.0)
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
         setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
@@ -6053,10 +6087,15 @@ function doPost(e) {
         setEl('ai_reply_memory_sync_min', cfg.ai_reply_memory_sync_min ?? 10);
         setEl('ai_reply_memory_upload_url', cfg.ai_reply_memory_upload_url || '');
         setChk('ai_reply_learn_enabled', cfg.ai_reply_learn_enabled !== false);
-        setEl('ai_reply_learn_interval_min', cfg.ai_reply_learn_interval_min ?? 60);
+        setEl('ai_reply_learn_interval_min', cfg.ai_reply_learn_interval_min ?? 15);
+        setChk('ai_reply_learn_auto_publish', cfg.ai_reply_learn_auto_publish !== false);
+        setChk('ai_reply_learn_auto_sync_qas', cfg.ai_reply_learn_auto_sync_qas !== false);
         setChk('ai_reply_silent_learn_enabled', cfg.ai_reply_silent_learn_enabled !== false);
         setEl('ai_reply_silent_learn_interval_min', cfg.ai_reply_silent_learn_interval_min ?? 5);
         setEl('ai_reply_silent_learn_keywords', cfg.ai_reply_silent_learn_keywords || '');
+        setChk('ai_reply_silent_full_history', cfg.ai_reply_silent_full_history !== false);
+        setEl('ai_reply_silent_max_pages', cfg.ai_reply_silent_max_pages ?? 20);
+        setEl('ai_reply_silent_max_messages', cfg.ai_reply_silent_max_messages ?? 400);
         setChk('ai_reply_silent_group_enabled', cfg.ai_reply_silent_group_enabled !== false);
         setEl('ai_reply_silent_group_keywords', cfg.ai_reply_silent_group_keywords || '');
         setEl('ai_reply_silent_group_cooldown_min', cfg.ai_reply_silent_group_cooldown_min ?? 20);
@@ -7804,6 +7843,31 @@ function doPost(e) {
       if (Array.isArray(snap.drafts)) renderAIDrafts(snap.drafts);
     }
 
+    async function copyMasterKnowledgeDoc() {
+      const btn = document.getElementById('btnAICopyMasterDoc');
+      const oldTxt = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 生成中...'; }
+      try {
+        const res = await fetch('/api/ai/knowledge/master-doc');
+        const data = await res.json();
+        if (!data.ok || !data.content) {
+          showToast('当前暂无知识总文档内容', 'warn');
+          return;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(data.content);
+          showToast('已复制最新全量分类知识总文档（' + (data.chars || 0) + ' 字），可直接粘贴到 Google 文档！', 'ok');
+        } else {
+          window.open('/api/ai/knowledge/master-doc?download=1', '_blank');
+          showToast('已触发下载最新分类知识总文档（' + (data.chars || 0) + ' 字）', 'ok');
+        }
+      } catch (e) {
+        showToast('获取知识总文档失败：' + e.message, 'err');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = oldTxt || '📄 复制知识总文档'; }
+      }
+    }
+
     function renderAILearningState(learn) {
       if (!learn) return;
       aiLearningCache = learn;
@@ -7817,9 +7881,9 @@ function doPost(e) {
         if (!learn.enabled) {
           hintEl.textContent = '自动学习已关闭';
         } else if (learn.next_digest_at) {
-          hintEl.textContent = '每 ' + (learn.interval_min || 60) + ' 分整理 · 下次 ' + learn.next_digest_at;
+          hintEl.textContent = '每 ' + (learn.interval_min || 15) + ' 分整理 · 下次 ' + learn.next_digest_at;
         } else {
-          hintEl.textContent = '每 ' + (learn.interval_min || 60) + ' 分钟自动整理';
+          hintEl.textContent = '每 ' + (learn.interval_min || 15) + ' 分钟自动整理';
         }
       }
 
@@ -7838,7 +7902,7 @@ function doPost(e) {
           const empty = document.createElement('div');
           empty.className = 'dining-gallery-empty';
           empty.style.padding = '10px 8px';
-          empty.textContent = '暂无待审核的进化学习提案。开启「📚 静默学习」或日常审稿/左屏回复后，系统自动收录并提炼客户进展、新 Q&A、话术与自我优化准则，经你点「同意」后四轨同步入库。';
+          empty.textContent = '暂无待审核的进化学习提案。开启「📚 静默学习」后将自动翻页深抓完整历史，0 红线冲突内容全自动分类入库并同步服务器/私有仓库/文档（仍支持一键撤销回滚）。';
           listEl.appendChild(empty);
         } else {
           const stMap = {
@@ -7865,7 +7929,9 @@ function doPost(e) {
             const si = stMap[p.status] || { text: p.status || '-', cls: '' };
             const tag = document.createElement('span');
             tag.className = 'ai-tag' + (si.cls ? (' ' + si.cls) : '');
-            tag.textContent = si.text;
+            tag.textContent = (p.auto_published && (p.status === 'approved_local' || p.status === 'uploaded_cloud'))
+              ? '⚡ 已自动同步服务器/仓库'
+              : si.text;
             head.appendChild(tag);
             card.appendChild(head);
 
@@ -7878,12 +7944,16 @@ function doPost(e) {
               s.textContent = txt;
               tagsRow.appendChild(s);
             };
+            if (p.auto_published) addT('⚡ 0冲突全自动', 'emerald');
             addT('样本 ' + (p.sample_count || 0) + ' 条', 'rose');
             if (Array.isArray(p.sample_contacts) && p.sample_contacts.length) {
               addT('涉及：' + p.sample_contacts.slice(0, 3).join(' / '), 'violet');
             }
+            if (Array.isArray(p.knowledge_qas) && p.knowledge_qas.length) {
+              addT('新Q&A ' + p.knowledge_qas.length + ' 条', 'cyan');
+            }
             if (p.vault_synced) addT('🏛️ 已入私有库', 'emerald');
-            if (p.cloud_synced) addT('☁️ 已同步云端', 'cyan');
+            if (p.cloud_synced) addT('☁️ 已备份服务器', 'cyan');
             if (p.used_model) addT(p.used_model, '');
             if (p.created_at) addT(p.created_at, '');
             card.appendChild(tagsRow);

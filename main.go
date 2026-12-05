@@ -2441,6 +2441,34 @@ func main() {
 		cfgMu.RUnlock()
 		return c
 	}
+	bot.AutoReply.Learning.SetKnowledgeApplier(func(qas []QuickQAItem, briefings []DailyBriefingItem) Config {
+		cfgMu.Lock()
+		if len(qas) > 0 {
+			cfg.AIReplyQuickQAs = MergeQuickQAs(cfg.AIReplyQuickQAs, qas, 50)
+		}
+		if len(briefings) > 0 {
+			cfg.AIReplyDailyBriefings = MergeDailyBriefings(cfg.AIReplyDailyBriefings, briefings, 30)
+		}
+		cfg.Normalize()
+		_ = SaveConfig(cfgPath, cfg)
+		c := cfg
+		cfgMu.Unlock()
+		bot.broadcast("config_updated", c)
+		return c
+	})
+	bot.AutoReply.Learning.SetConfigSyncApplier(func(mergedCfg Config) {
+		cfgMu.Lock()
+		cfg.AIReplyQuickQAs = MergeQuickQAs(mergedCfg.AIReplyQuickQAs, cfg.AIReplyQuickQAs, 50)
+		cfg.AIReplyDailyBriefings = MergeDailyBriefings(mergedCfg.AIReplyDailyBriefings, cfg.AIReplyDailyBriefings, 30)
+		if strings.TrimSpace(mergedCfg.AIReplyHardRedlines) != "" {
+			cfg.AIReplyHardRedlines = MergeHardRedlinesText(mergedCfg.AIReplyHardRedlines, cfg.AIReplyHardRedlines)
+		}
+		cfg.Normalize()
+		_ = SaveConfig(cfgPath, cfg)
+		c := cfg
+		cfgMu.Unlock()
+		bot.broadcast("config_updated", c)
+	})
 	bot.AutoReply.Learning.StartScheduler(quitCh, getCfgSnapshot)
 	bot.AutoReply.StartMemorySyncDaemon(memSyncCtx, getCfgSnapshot)
 	if bot.AutoReply.Vault != nil {
@@ -2686,6 +2714,153 @@ func main() {
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
+	})
+
+	// ---- v2.2.0 Unified Server-First Knowledge Sync & Master Knowledge Document ----
+	mux.HandleFunc("/api/ai/knowledge/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req KnowledgeSyncPayload
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, KnowledgeSyncResponse{OK: false, Error: "解析知识同步请求失败: " + err.Error()})
+			return
+		}
+
+		// 1. Losslessly merge structured config knowledge (server authoritative first!)
+		cfgMu.Lock()
+		changedCfg := false
+		if len(req.QuickQAs) > 0 {
+			before := len(cfg.AIReplyQuickQAs)
+			cfg.AIReplyQuickQAs = MergeQuickQAs(cfg.AIReplyQuickQAs, req.QuickQAs, 50)
+			if len(cfg.AIReplyQuickQAs) != before {
+				changedCfg = true
+			}
+		}
+		if len(req.DailyBriefings) > 0 {
+			before := len(cfg.AIReplyDailyBriefings)
+			cfg.AIReplyDailyBriefings = MergeDailyBriefings(cfg.AIReplyDailyBriefings, req.DailyBriefings, 30)
+			if len(cfg.AIReplyDailyBriefings) != before {
+				changedCfg = true
+			}
+		}
+		if strings.TrimSpace(req.HardRedlines) != "" {
+			mergedRL := MergeHardRedlinesText(cfg.AIReplyHardRedlines, req.HardRedlines)
+			if mergedRL != strings.TrimSpace(cfg.AIReplyHardRedlines) {
+				cfg.AIReplyHardRedlines = mergedRL
+				changedCfg = true
+			}
+		}
+		cfg.Normalize()
+		if changedCfg {
+			_ = SaveConfig(cfgPath, cfg)
+		}
+		c := cfg
+		cfgMu.Unlock()
+		if changedCfg {
+			bot.broadcast("config_updated", c)
+		}
+
+		// 2. Losslessly merge learned_memory.md
+		existingLearned := strings.TrimSpace(LoadLearnedMemory(appDir))
+		mergedLearned := MergeLearnedMemoryMarkdown(existingLearned, req.LearnedMemory)
+		if mergedLearned != "" && mergedLearned != existingLearned {
+			if meta, serr := SaveLearnedMemoryRaw(appDir, mergedLearned); serr == nil {
+				bot.broadcast("ai_memory_update", meta)
+			}
+		}
+
+		// 3. Merge PlaybookBank respecting purged_at & tombstones
+		var pbOut *PlaybookBank
+		var pbSnap *PlaybookBankSnapshot
+		if bot.AutoReply.Playbook != nil {
+			if req.PlaybookBank != nil {
+				if rawIn, merr := json.Marshal(req.PlaybookBank); merr == nil && len(rawIn) > 0 {
+					if bot.AutoReply.Playbook.MergeFromRemoteJSON(rawIn) {
+						bot.broadcast("ai_playbook", bot.AutoReply.Playbook.Snapshot(c))
+					}
+				}
+			}
+			s := bot.AutoReply.Playbook.Snapshot(c)
+			pbSnap = &s
+			if rawCur, merr := bot.AutoReply.Playbook.MarshalJSON(); merr == nil && len(rawCur) > 0 {
+				var bank PlaybookBank
+				if json.Unmarshal(rawCur, &bank) == nil {
+					pbOut = &bank
+				}
+			}
+		}
+
+		// 4. Regenerate categorized knowledge docs + ALL_KNOWLEDGE_DOC.md and trigger cloud Vault SSH mirror push
+		masterDoc := BuildMasterKnowledgeDoc(appDir, c, pbSnap)
+		if bot.AutoReply.Vault != nil {
+			if mergedLearned != "" {
+				_ = bot.AutoReply.Vault.WriteLocalAndQueue("knowledge/learned_memory.md", []byte(mergedLearned+"\n"), "sync: merge learned_memory.md")
+			}
+			if len(c.AIReplyQuickQAs) > 0 {
+				_ = bot.AutoReply.Vault.WriteLocalAndQueue("knowledge/knowledge_qa.md", []byte(renderKnowledgeQAMarkdown(c.AIReplyQuickQAs)), "sync: update knowledge_qa.md")
+			}
+			if pbSnap != nil && len(pbSnap.Scenes) > 0 {
+				_ = bot.AutoReply.Vault.WriteLocalAndQueue("knowledge/scene_playbooks.md", []byte(renderScenePlaybooksMarkdown(*pbSnap)), "sync: update scene_playbooks.md")
+			}
+			if strings.TrimSpace(masterDoc) != "" {
+				_ = bot.AutoReply.Vault.WriteLocalAndQueue("knowledge/ALL_KNOWLEDGE_DOC.md", []byte(masterDoc), "sync: update ALL_KNOWLEDGE_DOC.md")
+			}
+			if bot.AutoReply.Playbook != nil {
+				if rawCur, merr := bot.AutoReply.Playbook.MarshalJSON(); merr == nil && len(rawCur) > 0 {
+					_ = bot.AutoReply.Vault.WriteLocalAndQueue(playbookScenesRelPath, rawCur, "sync: merge playbook_bank/scenes.json")
+				}
+			}
+			mode := bot.AutoReply.Vault.ResolveTransportMode(c)
+			if c.AIReplyVaultAutoUpload && (mode == "git_ssh" || mode == "github_pat") {
+				select {
+				case bot.AutoReply.Vault.flushNotify <- struct{}{}:
+				default:
+				}
+			}
+			bot.broadcast("ai_vault", bot.AutoReply.Vault.Snapshot(c))
+		}
+
+		_, memMeta := LoadMemoryArchive(appDir)
+		writeJSON(w, KnowledgeSyncResponse{
+			OK:             true,
+			MemoryChars:    memMeta.CharCount,
+			LearnedMemory:  mergedLearned,
+			QuickQAs:       c.AIReplyQuickQAs,
+			DailyBriefings: c.AIReplyDailyBriefings,
+			HardRedlines:   c.AIReplyHardRedlines,
+			PlaybookBank:   pbOut,
+			MasterDoc:      masterDoc,
+		})
+	})
+
+	mux.HandleFunc("/api/ai/knowledge/master-doc", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		var pbSnap *PlaybookBankSnapshot
+		if bot.AutoReply.Playbook != nil {
+			s := bot.AutoReply.Playbook.Snapshot(c)
+			pbSnap = &s
+		}
+		doc := BuildMasterKnowledgeDoc(appDir, c, pbSnap)
+		if r.URL.Query().Get("download") == "1" {
+			fname := fmt.Sprintf("autochat_all_knowledge_%s.md", time.Now().Format("20060102"))
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+			_, _ = io.WriteString(w, doc)
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ok":      true,
+			"content": doc,
+			"chars":   len([]rune(doc)),
+		})
 	})
 
 	mux.HandleFunc("/api/ai/memory/export-merged", func(w http.ResponseWriter, r *http.Request) {
@@ -3271,6 +3446,47 @@ func main() {
 			runCheck()
 		}
 	}()
+
+	// v2.2.0 Server-First Startup Pull: on desktop (never --server), automatically pull the latest
+	// master memory, merged learned memory, QuickQAs, DailyBriefings, HardRedlines, and PlaybookBank
+	// from the user's cloud server within 3s without overwriting local machine-specific fields.
+	if !*serverMode && !*noBootBrowser {
+		go func() {
+			time.Sleep(3 * time.Second)
+			cfgMu.RLock()
+			c := cfg
+			cfgMu.RUnlock()
+			c.Normalize()
+			if !c.SyncAutoPullOnStart || strings.TrimSpace(c.SyncServerURL) == "" {
+				return
+			}
+			pullCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			mergedCfg, stats, err := SyncKnowledgeServerFirst(pullCtx, appDir, c, bot.AutoReply.Playbook, true)
+			if err != nil {
+				bot.Log("info", "ℹ️ 启动优先从服务器拉取暂未连上：%v（离线模式照常运行，网络恢复后自动同步）", err)
+				return
+			}
+			cfgMu.Lock()
+			cfg.AIReplyQuickQAs = MergeQuickQAs(mergedCfg.AIReplyQuickQAs, cfg.AIReplyQuickQAs, 50)
+			cfg.AIReplyDailyBriefings = MergeDailyBriefings(mergedCfg.AIReplyDailyBriefings, cfg.AIReplyDailyBriefings, 30)
+			if strings.TrimSpace(mergedCfg.AIReplyHardRedlines) != "" {
+				cfg.AIReplyHardRedlines = MergeHardRedlinesText(mergedCfg.AIReplyHardRedlines, cfg.AIReplyHardRedlines)
+			}
+			cfg.Normalize()
+			_ = SaveConfig(cfgPath, cfg)
+			finalCfg := cfg
+			cfgMu.Unlock()
+			bot.broadcast("config_updated", finalCfg)
+			_, memMeta := LoadMemoryArchive(appDir)
+			bot.broadcast("ai_memory_update", memMeta)
+			if bot.AutoReply.Playbook != nil {
+				bot.broadcast("ai_playbook", bot.AutoReply.Playbook.Snapshot(finalCfg))
+			}
+			bot.Log("ok", "☁️ 启动优先从服务器拉取最新知识完成：主档案 %d 字 · 进化记忆 %d 字 · Q&A %d 条 · 讲话 %d 场 · 红线 %d 条 · 话术场景 %d 个",
+				stats.MemoryChars, stats.LearnedChars, stats.QuickQAsTotal, stats.BriefingsTotal, stats.RedlinesTotal, stats.PlaybookScenes)
+		}()
+	}
 
 	if *autoRun || cfg.AutoStart {
 		go func() {

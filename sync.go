@@ -758,9 +758,10 @@ func PullDataFromRemoteServer(ctx context.Context, appDir, serverURL, token stri
 					Content string `json:"content"`
 				}
 				if json.NewDecoder(io.LimitReader(lrResp.Body, maxMemorySyncBytes+64*1024)).Decode(&env) == nil && env.OK && strings.TrimSpace(env.Content) != "" {
-					if _, serr := SaveLearnedMemoryRaw(appDir, env.Content); serr == nil {
+					mergedLearned := MergeLearnedMemoryMarkdown(env.Content, LoadLearnedMemory(appDir))
+					if _, serr := SaveLearnedMemoryRaw(appDir, mergedLearned); serr == nil {
 						stats.LearnedSynced = true
-						stats.LearnedChars = len([]rune(strings.TrimSpace(env.Content)))
+						stats.LearnedChars = len([]rune(strings.TrimSpace(mergedLearned)))
 					}
 				}
 			}()
@@ -791,4 +792,244 @@ func PullDataFromRemoteServer(ctx context.Context, appDir, serverURL, token stri
 			stats.MemoryChars, stats.LearnedChars, stats.PlaybookScenesSynced, stats.AvatarsAdded, stats.DiningAdded)
 	}
 	return merged, stats, nil
+}
+
+// KnowledgeSyncPayload exchanges structured knowledge (learned memory, Q&As, briefings, redlines, playbook)
+// between desktop clients and the authoritative AutoChat cloud server via POST /api/ai/knowledge/sync.
+type KnowledgeSyncPayload struct {
+	LearnedMemory  string              `json:"learned_memory,omitempty"`
+	QuickQAs       []QuickQAItem       `json:"quick_qas,omitempty"`
+	DailyBriefings []DailyBriefingItem `json:"daily_briefings,omitempty"`
+	HardRedlines   string              `json:"hard_redlines,omitempty"`
+	PlaybookBank   *PlaybookBank       `json:"playbook_bank,omitempty"`
+	MasterDoc      string              `json:"master_doc,omitempty"`
+}
+
+// KnowledgeSyncResponse carries the server's merged authoritative knowledge bundle back to the client.
+type KnowledgeSyncResponse struct {
+	OK             bool                `json:"ok"`
+	Error          string              `json:"error,omitempty"`
+	MemoryChars    int                 `json:"memory_chars"`
+	LearnedMemory  string              `json:"learned_memory,omitempty"`
+	QuickQAs       []QuickQAItem       `json:"quick_qas,omitempty"`
+	DailyBriefings []DailyBriefingItem `json:"daily_briefings,omitempty"`
+	HardRedlines   string              `json:"hard_redlines,omitempty"`
+	PlaybookBank   *PlaybookBank       `json:"playbook_bank,omitempty"`
+	MasterDoc      string              `json:"master_doc,omitempty"`
+}
+
+// KnowledgeSyncStats summarizes the outcome of a Server-First knowledge sync.
+type KnowledgeSyncStats struct {
+	MemoryPulled   bool `json:"memory_pulled"`
+	MemoryChars    int  `json:"memory_chars"`
+	LearnedChars   int  `json:"learned_chars"`
+	QuickQAsTotal  int  `json:"quick_qas_total"`
+	BriefingsTotal int  `json:"briefings_total"`
+	RedlinesTotal  int  `json:"redlines_total"`
+	PlaybookScenes int  `json:"playbook_scenes"`
+}
+
+// MergeHardRedlinesText losslessly merges two multi-line redline strings preserving primary order and deduplicating lines.
+func MergeHardRedlinesText(primary, secondary string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	addLines := func(block string) {
+		block = strings.ReplaceAll(block, "\r\n", "\n")
+		for _, ln := range strings.Split(block, "\n") {
+			t := strings.TrimSpace(ln)
+			if t == "" {
+				continue
+			}
+			key := normalizeSyncRedlineKey(t)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, t)
+		}
+	}
+	addLines(primary)
+	addLines(secondary)
+	return strings.Join(out, "\n")
+}
+
+func countNonEmptyLines(s string) int {
+	n := 0
+	for _, ln := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(ln) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func normalizeSyncRedlineKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, " ", "")
+	s = strings.ReplaceAll(s, "　", "")
+	return s
+}
+
+// SyncKnowledgeServerFirst performs a Server-First Pull + Server-First Backup knowledge sync with the
+// configured AutoChat cloud server WITHOUT ever overwriting local machine-specific fields
+// (BrowserPath, StartAccountIndex, AIReplyAccount/Password, API keys, etc.).
+func SyncKnowledgeServerFirst(ctx context.Context, appDir string, currentCfg Config, pb *PlaybookBanditStore, pullMemoryArchive bool) (Config, KnowledgeSyncStats, error) {
+	var stats KnowledgeSyncStats
+	baseURL, err := normalizeRemoteServerURL(currentCfg.SyncServerURL)
+	if err != nil {
+		return currentCfg, stats, err
+	}
+	token := strings.TrimSpace(currentCfg.SyncToken)
+	client := &http.Client{Timeout: 25 * time.Second}
+
+	// Step 1: Optionally pull the latest master memory_archive.md from server FIRST
+	if pullMemoryArchive {
+		if memReq, mrErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/ai/memory", nil); mrErr == nil {
+			if token != "" {
+				memReq.Header.Set(authTokenHeader, token)
+			}
+			if memResp, mdErr := client.Do(memReq); mdErr == nil {
+				func() {
+					defer memResp.Body.Close()
+					if memResp.StatusCode != http.StatusOK {
+						return
+					}
+					var env struct {
+						OK      bool   `json:"ok"`
+						Content string `json:"content"`
+					}
+					if json.NewDecoder(io.LimitReader(memResp.Body, maxMemorySyncBytes+64*1024)).Decode(&env) == nil && env.OK && strings.TrimSpace(env.Content) != "" {
+						if meta, _, serr := SaveMemoryArchive(appDir, env.Content, "remote_pull", baseURL+"/api/ai/memory"); serr == nil {
+							stats.MemoryPulled = true
+							stats.MemoryChars = meta.CharCount
+						}
+					}
+				}()
+			}
+		}
+	}
+
+	// Step 2: Prepare local knowledge bundle and exchange with server via POST /api/ai/knowledge/sync
+	payload := KnowledgeSyncPayload{
+		LearnedMemory:  strings.TrimSpace(LoadLearnedMemory(appDir)),
+		QuickQAs:       currentCfg.AIReplyQuickQAs,
+		DailyBriefings: currentCfg.AIReplyDailyBriefings,
+		HardRedlines:   strings.TrimSpace(currentCfg.AIReplyHardRedlines),
+	}
+	pbPath := filepath.Join(appDir, vaultCacheDirName, filepath.FromSlash(playbookScenesRelPath))
+	var localPBRaw []byte
+	if pb != nil {
+		localPBRaw, _ = pb.MarshalJSON()
+	} else {
+		localPBRaw, _ = os.ReadFile(pbPath)
+	}
+	if len(bytes.TrimSpace(localPBRaw)) > 0 {
+		var bank PlaybookBank
+		if json.Unmarshal(localPBRaw, &bank) == nil {
+			payload.PlaybookBank = &bank
+		}
+	}
+
+	reqBody, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/ai/knowledge/sync", bytes.NewReader(reqBody))
+	if err != nil {
+		return currentCfg, stats, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set(authTokenHeader, token)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return currentCfg, stats, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return currentCfg, stats, errors.New("云端鉴权失败（请核对数据同步密码）")
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		// Graceful fallback for older servers (< v2.2.0) that don't expose /api/ai/knowledge/sync yet
+		if payload.LearnedMemory != "" {
+			_ = pushLearnedMemoryWithClient(ctx, client, baseURL, token, payload.LearnedMemory)
+		}
+		if len(bytes.TrimSpace(localPBRaw)) > 0 {
+			if cnt, perr := syncPlaybookJSONWithServer(ctx, client, baseURL, token, localPBRaw, pbPath); perr == nil {
+				stats.PlaybookScenes = cnt
+			}
+		}
+		stats.LearnedChars = len([]rune(payload.LearnedMemory))
+		stats.QuickQAsTotal = len(currentCfg.AIReplyQuickQAs)
+		stats.BriefingsTotal = len(currentCfg.AIReplyDailyBriefings)
+		stats.RedlinesTotal = countNonEmptyLines(currentCfg.AIReplyHardRedlines)
+		return currentCfg, stats, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return currentCfg, stats, fmt.Errorf("远端 /api/ai/knowledge/sync 返回 HTTP %d", resp.StatusCode)
+	}
+
+	var out KnowledgeSyncResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&out); err != nil {
+		return currentCfg, stats, fmt.Errorf("解析服务器知识同步回执失败: %w", err)
+	}
+	if !out.OK {
+		return currentCfg, stats, errors.New(firstNonEmpty(out.Error, "服务器知识同步失败"))
+	}
+
+	// Step 3: Apply authoritative merged server bundle locally (Server-First, lossless!)
+	mergedCfg := currentCfg
+	if len(out.QuickQAs) > 0 || len(currentCfg.AIReplyQuickQAs) > 0 {
+		mergedCfg.AIReplyQuickQAs = MergeQuickQAs(out.QuickQAs, currentCfg.AIReplyQuickQAs, 50)
+	}
+	if len(out.DailyBriefings) > 0 || len(currentCfg.AIReplyDailyBriefings) > 0 {
+		mergedCfg.AIReplyDailyBriefings = MergeDailyBriefings(out.DailyBriefings, currentCfg.AIReplyDailyBriefings, 30)
+	}
+	if strings.TrimSpace(out.HardRedlines) != "" {
+		mergedCfg.AIReplyHardRedlines = MergeHardRedlinesText(out.HardRedlines, currentCfg.AIReplyHardRedlines)
+	}
+	mergedCfg.Normalize()
+
+	if strings.TrimSpace(out.LearnedMemory) != "" {
+		mergedLearned := MergeLearnedMemoryMarkdown(out.LearnedMemory, LoadLearnedMemory(appDir))
+		if mergedLearned != "" {
+			_, _ = SaveLearnedMemoryRaw(appDir, mergedLearned)
+			lp := filepath.Join(appDir, vaultCacheDirName, "knowledge", "learned_memory.md")
+			_ = os.MkdirAll(filepath.Dir(lp), 0700)
+			_ = os.WriteFile(lp, []byte(mergedLearned+"\n"), 0600)
+			stats.LearnedChars = len([]rune(mergedLearned))
+		}
+	} else {
+		stats.LearnedChars = len([]rune(strings.TrimSpace(LoadLearnedMemory(appDir))))
+	}
+
+	if out.PlaybookBank != nil {
+		if rawPB, merr := json.MarshalIndent(out.PlaybookBank, "", "  "); merr == nil && len(rawPB) > 0 {
+			if pb != nil {
+				_ = pb.MergeFromRemoteJSON(rawPB)
+				if mergedPB, mmerr := pb.MarshalJSON(); mmerr == nil && len(mergedPB) > 0 {
+					_ = os.MkdirAll(filepath.Dir(pbPath), 0700)
+					_ = atomicWritePrivateFile(pbPath, mergedPB)
+				}
+				stats.PlaybookScenes = len(pb.Snapshot(mergedCfg).Scenes)
+			} else {
+				_ = os.MkdirAll(filepath.Dir(pbPath), 0700)
+				_ = atomicWritePrivateFile(pbPath, rawPB)
+				stats.PlaybookScenes = len(out.PlaybookBank.Scenes)
+			}
+		}
+	}
+
+	if strings.TrimSpace(out.MasterDoc) != "" {
+		docPath := filepath.Join(appDir, vaultCacheDirName, "knowledge", "ALL_KNOWLEDGE_DOC.md")
+		_ = os.MkdirAll(filepath.Dir(docPath), 0700)
+		_ = os.WriteFile(docPath, []byte(strings.TrimSpace(out.MasterDoc)+"\n"), 0600)
+	}
+
+	if stats.MemoryChars == 0 && out.MemoryChars > 0 {
+		stats.MemoryChars = out.MemoryChars
+	}
+	stats.QuickQAsTotal = len(mergedCfg.AIReplyQuickQAs)
+	stats.BriefingsTotal = len(mergedCfg.AIReplyDailyBriefings)
+	stats.RedlinesTotal = countNonEmptyLines(mergedCfg.AIReplyHardRedlines)
+	return mergedCfg, stats, nil
 }

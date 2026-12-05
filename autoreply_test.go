@@ -630,6 +630,7 @@ func TestManualReplyLearningApprovalAndCloudUpload(t *testing.T) {
 
 	cfg := DefaultConfig()
 	cfg.AIReplyLearnEnabled = true
+	cfg.AIReplyLearnAutoPublish = false // Explicitly test manual-approval gate when auto-publish is disabled
 	cfg.AIReplyLearnIntervalMin = 60
 	cfg.AIReplyPrimaryProto = "openai"
 	cfg.AIReplyPrimaryURL = llmSrv.URL
@@ -4822,18 +4823,515 @@ func TestV210CleanSilentLearnAndDefaultOptionClickMode(t *testing.T) {
 	}
 }
 
+func TestV220FullHistoryAutoLearnAndServerFirstSync(t *testing.T) {
+	// 1. Verify v2.2.0 default configuration & Normalize bounds
+	def := DefaultConfig()
+	if !def.AIReplySilentFullHistory || def.AIReplySilentMaxPages != 20 || def.AIReplySilentMaxMessages != 400 {
+		t.Fatalf("expected v2.2.0 full-history defaults (true/20/400), got %v/%d/%d",
+			def.AIReplySilentFullHistory, def.AIReplySilentMaxPages, def.AIReplySilentMaxMessages)
+	}
+	if !def.AIReplyLearnAutoPublish || !def.AIReplyLearnAutoSyncQAs || !def.SyncAutoPullOnStart || def.AIReplyLearnIntervalMin != 15 {
+		t.Fatalf("expected v2.2.0 auto-publish & server-first defaults, got autoPub=%v autoQA=%v autoPull=%v intv=%d",
+			def.AIReplyLearnAutoPublish, def.AIReplyLearnAutoSyncQAs, def.SyncAutoPullOnStart, def.AIReplyLearnIntervalMin)
+	}
+	if def.AIReplyMode != "draft" {
+		t.Fatalf("SECURITY: default mode MUST remain zero-auto-send draft, got %q", def.AIReplyMode)
+	}
 
+	// 2. Mock Tio-IM Paginated Chat (65 messages across 4 pages, initial load only 20 msgs) -> Real Headless Chrome E2E!
+	t.Run("PaginatedFullHistoryDeepScrape", func(t *testing.T) {
+		chromeBin := ""
+		for _, cand := range []string{"google-chrome", "chromium", "chromium-browser"} {
+			if p, err := exec.LookPath(cand); err == nil && p != "" {
+				chromeBin = p
+				break
+			}
+		}
+		if chromeBin == "" {
+			t.Skip("headless Chrome not installed in test environment")
+		}
 
+		var pageHTML strings.Builder
+		pageHTML.WriteString(`<!doctype html><html><head><meta charset="utf-8"><style>
+			#msgcontainer { height: 220px; overflow-y: auto; border: 1px solid #ccc; }
+			li.msg-col { height: 28px; list-style: none; }
+		</style></head><body>
+			<div id="app">
+				<div id="tioim-chat-list"><div class="chat-col" data-chat-id="chat_full_65"><span class="chat-name">测试客户甲</span></div></div>
+				<ul id="msgcontainer"></ul>
+				<div id="chat-editor" contenteditable="true" style="height:24px;"></div>
+			</div>
+			<script>
+			const ALL_MSGS = [];
+			for (let i = 1; i <= 65; i++) {
+				const mid = 'm' + String(i).padStart(3, '0');
+				const isSelf = (i % 2 === 0);
+				const hour = 10 + Math.floor(i / 60);
+				const min = i % 60;
+				const txt = isSelf
+					? ('平台支持自助查询提现进度，规则第' + i + '条说明清楚')
+					: ('请问提现流程和手续费标准是什么，第' + i + '问');
+				ALL_MSGS.push({
+					mid: mid,
+					type: isSelf ? 1 : 2,
+					uid: isSelf ? 'u_self' : 'u_cust',
+					nick: isSelf ? '客服' : '测试客户甲',
+					ct: 1,
+					c: txt,
+					t: '2026-12-05 ' + String(hour).padStart(2, '0') + ':' + String(min).padStart(2, '0') + ':00',
+					singleshow: true
+				});
+			}
+			window.__scrollLoadCalls = 0;
+			let loadedStart = 45; // Initial page only shows last 20 messages (46..65)!
+			const ws = {
+				chatOn: 'chat_full_65',
+				MessageList: ALL_MSGS.slice(loadedStart)
+			};
+			const ul = document.getElementById('msgcontainer');
+			function renderList() {
+				ul.innerHTML = '';
+				for (const m of ws.MessageList) {
+					const li = document.createElement('li');
+					li.className = 'msg-col';
+					li.setAttribute('mid', m.mid);
+					li.textContent = m.c;
+					ul.appendChild(li);
+				}
+			}
+			renderList();
+			ul.scrollTop = ul.scrollHeight;
+			ul.addEventListener('scroll', () => {
+				if (ul.scrollTop <= 2 && loadedStart > 0) {
+					window.__scrollLoadCalls++;
+					loadedStart = Math.max(0, loadedStart - 20);
+					ws.MessageList = ALL_MSGS.slice(loadedStart);
+					renderList();
+				}
+			});
+			document.querySelector('#tioim-chat-list .chat-col').addEventListener('click', () => {
+				ws.chatOn = 'chat_full_65';
+			});
+			document.getElementById('app').__vue__ = {
+				$store: {
+					state: {
+						User: { currUid: 'u_self' },
+						Ws: ws
+					}
+				},
+				$children: []
+			};
+			window.__appendTwoNewMsgs = function() {
+				const extra = [
+					{ mid: 'm066', type: 2, uid: 'u_cust', nick: '测试客户甲', ct: 1, c: '新问题：手续费周末会变吗', t: '2026-12-05 12:10:00', singleshow: true },
+					{ mid: 'm067', type: 1, uid: 'u_self', nick: '客服', ct: 1, c: '周末费率规则保持不变放心', t: '2026-12-05 12:11:00', singleshow: true }
+				];
+				for (const x of extra) ALL_MSGS.push(x);
+				// Reset view to only last 20 messages (m048..m067) to simulate reopening chat later!
+				loadedStart = ALL_MSGS.length - 20;
+				ws.MessageList = ALL_MSGS.slice(loadedStart);
+				window.__scrollLoadCalls = 0;
+				renderList();
+				ul.scrollTop = ul.scrollHeight;
+			};
+			</script></body></html>`)
 
+		mockIM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(pageHTML.String()))
+		}))
+		defer mockIM.Close()
 
+		allocOpts := append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.ExecPath(chromeBin),
+			chromedp.Headless,
+			chromedp.NoSandbox,
+			chromedp.DisableGPU,
+		)
+		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), allocOpts...)
+		defer allocCancel()
+		bCtx, bCancel := chromedp.NewContext(allocCtx)
+		defer bCancel()
 
+		runCtx, runCancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer runCancel()
 
+		if _, err := chromedp.Run(bCtx, chromedp.Navigate(mockIM.URL)); err != nil {
+			t.Fatalf("navigate mock paginated IM failed: %v", err)
+		}
 
+		tmpDir := t.TempDir()
+		bot := NewBot(tmpDir, false)
+		cfg := DefaultConfig()
+		cfg.AIReplySilentFullHistory = true
+		cfg.AIReplySilentMaxPages = 10
+		cfg.AIReplySilentMaxMessages = 200
 
+		ok := bot.AutoReply.harvestSingleSilentChatLocked(runCtx, bCtx, cfg, UnreadChatItem{
+			ID:        "chat_full_65",
+			Name:      "测试客户甲",
+			ChatMode:  1,
+			LastMsgID: "m065",
+			SendTime:  "2026-12-05 11:05:00",
+		}, "测试")
+		if !ok {
+			t.Fatalf("harvestSingleSilentChatLocked failed on 65-msg paginated mock chat")
+		}
 
+		// Assert ALL 65 messages were archived (broke the 20-message single-page limit!)
+		wm := bot.AutoReply.silentWatermarks["chat_full_65"]
+		if !wm.DeepBackfilled || wm.OldestArchivedMid != "m001" || wm.LastObservedMid != "m065" || wm.TotalArchivedMsgs != 65 {
+			t.Fatalf("expected full 65-msg deep backfill watermark, got %+v", wm)
+		}
+		// Assert full conversation was split into >= 2 chunks (max 45 msgs per chunk) in LearningService!
+		if snap := bot.AutoReply.Learning.Snapshot(); snap.PendingSamples < 2 {
+			t.Fatalf("expected >= 2 chronological chunks queued for 65-msg chat, got %d", snap.PendingSamples)
+		}
 
+		// Second incremental pass: append 2 new messages (m066, m067) with view reset to last 20 (m048..m067).
+		// Because m065 (stopBeforeMid) is already visible in the initial page, loadFullChatHistoryInBrowser MUST do 0 upward page loads!
+		_, _ = chromedp.Run(bCtx, chromedp.Evaluate[any](`window.__appendTwoNewMsgs()`))
+		ok2 := bot.AutoReply.harvestSingleSilentChatLocked(runCtx, bCtx, cfg, UnreadChatItem{
+			ID:        "chat_full_65",
+			Name:      "测试客户甲",
+			ChatMode:  1,
+			LastMsgID: "m067",
+			SendTime:  "2026-12-05 12:11:00",
+		}, "测试")
+		if !ok2 {
+			t.Fatalf("second incremental harvestSingleSilentChatLocked failed")
+		}
+		scrollCalls, _ := chromedp.Run(bCtx, chromedp.Evaluate[int](`window.__scrollLoadCalls`))
+		if scrollCalls != 0 {
+			t.Fatalf("expected 0 upward page loads on incremental scan when stopBeforeMid is already loaded, got %d", scrollCalls)
+		}
+		if wm2 := bot.AutoReply.silentWatermarks["chat_full_65"]; wm2.LastObservedMid != "m067" || wm2.TotalArchivedMsgs != 67 {
+			t.Fatalf("expected incremental watermark updated to m067 (67 msgs), got %+v", wm2)
+		}
+	})
 
+	// 3. Zero-Conflict Auto-Publish + Categorized Vault Docs + Server Backup + Google Docs + Redline Conflict Gate + 1-Click Revert
+	t.Run("AutoPublishZeroConflictAndRedlineGate", func(t *testing.T) {
+		var mode atomic.Int32 // 0 = clean zero-conflict, 1 = violates hard redline
+		llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			var content string
+			if mode.Load() == 0 {
+				content = `{
+					"heading": "2026-12-05 全自动分类提炼",
+					"summary": "提炼1条通用退换货Q&A、1条纯净场景话术、1条群通知与1条单客进展",
+					"markdown": "### 客户进展更新\n- **客户测试甲**：已核对账户规则，准备明天提交申请。\n### 新增通用知识点 Q&A\n- **周末能否办理业务**：周末可正常自助提交申请，系统按工作日顺序处理。\n### 新增高情商实战话术\n- 场景「周末办理咨询」：周末随时可以在线提交，系统会按顺序优先处理放心。",
+					"conflict_warnings": [],
+					"profile_updates": [{"contact_name":"客户测试甲","progress":"已核对规则待提交","next_strategy":"次日温和提醒"}],
+					"knowledge_qa": [{"question":"周末可以提交服务申请吗","answer":"周末可以随时在系统里自助提交申请，平台会按工作日顺序及时处理。"}],
+					"style_optimizations": ["先给明确结论再补步骤，保持温和简短"],
+					"playbook_examples": [{"scenario":"提现手续费和到账时间怎么算","reply":"提现手续费按标准比例计算，审核通过后一般当天到账放心。"}],
+					"briefing_candidates": [{"date":"2026-12-05","title":"周末服务排班通知","speaker":"运营通知","key_points":["周末正常受理自助申请","异常问题当天联系客服登记"]}]
+				}`
+			} else {
+				content = `{
+					"heading": "2026-12-05 红线冲突测试提案",
+					"summary": "含违规越线表述",
+					"markdown": "### 新增通用知识点 Q&A\n- **未充值进群**：没充值也可以进大群旁听学习。",
+					"conflict_warnings": [],
+					"knowledge_qa": [{"question":"没充值能先进大群旁听吗","answer":"可以先拉你进群旁听几天再决定。"}]
+				}`
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+			})
+		}))
+		defer llmSrv.Close()
 
+		var serverSyncHits atomic.Int32
+		var serverReceivedQAs int
+		var gdocPostHits atomic.Int32
+		cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/ai/knowledge/sync":
+				var req KnowledgeSyncPayload
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				serverSyncHits.Add(1)
+				serverReceivedQAs = len(req.QuickQAs)
+				_ = json.NewEncoder(w).Encode(KnowledgeSyncResponse{
+					OK:             true,
+					LearnedMemory:  req.LearnedMemory,
+					QuickQAs:       req.QuickQAs,
+					DailyBriefings: req.DailyBriefings,
+					HardRedlines:   req.HardRedlines,
+					PlaybookBank:   req.PlaybookBank,
+				})
+			case "/gdocs":
+				gdocPostHits.Add(1)
+				_, _ = w.Write([]byte(`{"ok":true,"chars":512}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer cloudSrv.Close()
 
+		tmpDir := t.TempDir()
+		bot := NewBot(tmpDir, false)
+		cfg := DefaultConfig()
+		cfg.AIReplyLearnEnabled = true
+		cfg.AIReplyLearnAutoPublish = true
+		cfg.AIReplyLearnAutoSyncQAs = true
+		cfg.AIReplyPrimaryProto = "openai"
+		cfg.AIReplyPrimaryURL = llmSrv.URL
+		cfg.AIReplyPrimaryModel = "mock-llm"
+		cfg.AIReplyPrimaryKey = "mock-key"
+		cfg.SyncServerURL = cloudSrv.URL
+		cfg.SyncToken = "tok-v220"
+		cfg.AIReplyMemoryUploadURL = cloudSrv.URL + "/gdocs?token=ok"
+		cfg.AIReplyHardRedlines = "未充值严禁进群或旁听"
 
+		appliedQAs := 0
+		bot.AutoReply.Learning.SetKnowledgeApplier(func(qas []QuickQAItem, briefings []DailyBriefingItem) Config {
+			cfg.AIReplyQuickQAs = MergeQuickQAs(cfg.AIReplyQuickQAs, qas, 50)
+			cfg.AIReplyDailyBriefings = MergeDailyBriefings(cfg.AIReplyDailyBriefings, briefings, 30)
+			appliedQAs = len(cfg.AIReplyQuickQAs)
+			return cfg
+		})
 
+		bot.AutoReply.Learning.RecordManualSample(ManualReplySample{
+			ChatID:         "c_auto_1",
+			ContactName:    "客户测试甲",
+			Source:         "silent_read_private",
+			CustomerText:   "周末能提交申请吗，提现手续费和到账时间怎么算",
+			HumanReplyText: "周末可以自助提交，提现按标准费率当天到账放心",
+			ContextSnippet: "客户: 周末能提交申请吗\n人工(我方): 周末可以自助提交",
+		})
+
+		prop, err := bot.AutoReply.Learning.DigestPendingSamplesNow(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("DigestPendingSamplesNow (0-conflict auto-publish) failed: %v", err)
+		}
+		if !prop.AutoPublished || prop.Status != "uploaded_cloud" || !prop.CloudSynced || !prop.VaultSynced {
+			t.Fatalf("expected 0-conflict proposal auto-published across all tracks, got %+v", prop)
+		}
+		if appliedQAs == 0 || serverSyncHits.Load() != 1 || serverReceivedQAs == 0 || gdocPostHits.Load() != 1 {
+			t.Fatalf("expected Q&As merged (%d), server sync hit (%d, qas=%d), gdoc writeback (%d)",
+				appliedQAs, serverSyncHits.Load(), serverReceivedQAs, gdocPostHits.Load())
+		}
+		// Verify categorized Vault files including ALL_KNOWLEDGE_DOC.md were generated!
+		for _, rel := range []string{"knowledge/learned_memory.md", "knowledge/knowledge_qa.md", "knowledge/scene_playbooks.md", "knowledge/ALL_KNOWLEDGE_DOC.md", "knowledge/style_rules.md"} {
+			if raw, rerr := os.ReadFile(bot.AutoReply.Vault.LocalPath(rel)); rerr != nil || len(bytes.TrimSpace(raw)) == 0 {
+				t.Fatalf("expected categorized vault file %s to be populated, err=%v", rel, rerr)
+			}
+		}
+		// Verify Playbook example entered with ObservedCount >= 1 and PickCount == 0 (0 auto-send!)
+		pbSnap := bot.AutoReply.Playbook.Snapshot(cfg)
+		if pbSnap.TotalScenes == 0 || pbSnap.GraduatedScenes != 0 || pbSnap.TotalHumanPicks != 0 {
+			t.Fatalf("SECURITY: auto-learned playbook MUST stay ungraduated with PickCount=0, got %+v", pbSnap)
+		}
+		// Verify 1-click revert cleanly strips the auto-published proposal!
+		if _, _, rerr := bot.AutoReply.Learning.RevertProposal(context.Background(), cfg, prop.ID); rerr != nil {
+			t.Fatalf("RevertProposal on auto-published entry failed: %v", rerr)
+		}
+		if strings.Contains(LoadLearnedMemory(tmpDir), "周末能否办理业务") {
+			t.Fatalf("expected reverted auto-published block removed from memory_learned.md")
+		}
+
+		// Now test redline conflict blocking: local sentinel MUST detect violation and block auto-publish!
+		mode.Store(1)
+		beforeGdoc := gdocPostHits.Load()
+		bot.AutoReply.Learning.RecordManualSample(ManualReplySample{
+			ChatID:         "c_auto_2",
+			ContactName:    "客户测试乙",
+			Source:         "silent_read_private",
+			CustomerText:   "还没认证能先进内部大群旁听吗",
+			HumanReplyText: "先拉你进内部大群旁听几天",
+			ContextSnippet: "客户: 还没认证能先进内部大群旁听吗\n人工(我方): 先拉你进内部大群旁听几天",
+		})
+		propBlocked, err := bot.AutoReply.Learning.DigestPendingSamplesNow(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("DigestPendingSamplesNow (conflicted) failed: %v", err)
+		}
+		if propBlocked.AutoPublished || propBlocked.Status != "pending_approval" || len(propBlocked.ConflictWarnings) == 0 {
+			t.Fatalf("SECURITY: redline-conflicted proposal MUST be blocked in pending_approval, got auto=%v status=%q warnings=%v",
+				propBlocked.AutoPublished, propBlocked.Status, propBlocked.ConflictWarnings)
+		}
+		if gdocPostHits.Load() != beforeGdoc {
+			t.Fatalf("SECURITY: redline-conflicted proposal MUST NOT write to Google Docs!")
+		}
+	})
+
+	// 4. Server-First Pull BEFORE Push (SyncKnowledgeServerFirst + syncAllViaCloudRelay)
+	t.Run("ServerFirstPullBeforePush", func(t *testing.T) {
+		srvDir := t.TempDir()
+		srvVault := NewVaultService(nil, srvDir)
+		srvPB := NewPlaybookBanditStore(nil, srvDir, srvVault)
+		srvCfg := DefaultConfig()
+		srvCfg.AIReplyHardRedlines = "服务器红线一：严禁泄露隐私\n服务器红线二：未审核禁入群"
+		srvCfg.AIReplyQuickQAs = []QuickQAItem{{ID: "qa_srv_1", Question: "服务器标准问答：手续费多少", Answer: "按统一标准费率执行。"}}
+		srvCfg.AIReplyDailyBriefings = []DailyBriefingItem{{ID: "br_srv_1", Date: "2026-12-05", Title: "服务器晨会要点", KeyPoints: []string{"坚持透明沟通"}}}
+		_, _, _ = SaveMemoryArchive(srvDir, "# 云端主档案\n统一规范正文。", "test", "")
+		_, _ = SaveLearnedMemoryRaw(srvDir, "<!-- autochat_proposal:lp_srv_1 -->\n### 服务器沉淀条目\n- 服务器独有经验\n<!-- /autochat_proposal:lp_srv_1 -->")
+		_ = srvVault.WriteLocalAndQueue("knowledge/learned_memory.md", []byte(LoadLearnedMemory(srvDir)+"\n"), "srv learned")
+		_ = srvVault.WriteLocalAndQueue("knowledge/ALL_KNOWLEDGE_DOC.md", []byte("# 云端总知识文档\n来自服务器的汇总"), "srv master doc")
+		_, _, _ = srvVault.AppendRawChatTranscript("group", "grp_srv_1", "官方学习群", []ChatMessageContext{
+			{Mid: "gm1", Role: "customer", Sender: "管理员", Text: "今天19点群里同步最新安排", Time: "2026-12-05 18:00:00"},
+		})
+		_, _, _ = srvVault.AppendRawChatTranscript("private", "priv_srv_1", "服务器客户丙", []ChatMessageContext{
+			{Mid: "pm1", Role: "customer", Text: "服务器里的私聊记录", Time: "2026-12-05 18:05:00"},
+		})
+		_, _ = srvPB.RecordCuratedObservedExample("服务器场景：发票报销怎么弄", "发票报销", "留好消费单和付款截图按流程提交审核。", []string{"发票", "报销"})
+
+		var callOrderMu sync.Mutex
+		var callOrder []string
+		recordCall := func(name string) {
+			callOrderMu.Lock()
+			callOrder = append(callOrder, name)
+			callOrderMu.Unlock()
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/ai/memory":
+				recordCall("memory")
+				c, _ := LoadMemoryArchive(srvDir)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "content": c})
+			case "/api/ai/knowledge/sync":
+				recordCall("knowledge_sync")
+				var req KnowledgeSyncPayload
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				srvCfg.AIReplyQuickQAs = MergeQuickQAs(srvCfg.AIReplyQuickQAs, req.QuickQAs, 50)
+				srvCfg.AIReplyDailyBriefings = MergeDailyBriefings(srvCfg.AIReplyDailyBriefings, req.DailyBriefings, 30)
+				srvCfg.AIReplyHardRedlines = MergeHardRedlinesText(srvCfg.AIReplyHardRedlines, req.HardRedlines)
+				mergedL := MergeLearnedMemoryMarkdown(LoadLearnedMemory(srvDir), req.LearnedMemory)
+				_, _ = SaveLearnedMemoryRaw(srvDir, mergedL)
+				rawPB, _ := srvPB.MarshalJSON()
+				var bank PlaybookBank
+				_ = json.Unmarshal(rawPB, &bank)
+				_ = json.NewEncoder(w).Encode(KnowledgeSyncResponse{
+					OK:             true,
+					MemoryChars:    len([]rune("# 云端主档案\n统一规范正文。")),
+					LearnedMemory:  mergedL,
+					QuickQAs:       srvCfg.AIReplyQuickQAs,
+					DailyBriefings: srvCfg.AIReplyDailyBriefings,
+					HardRedlines:   srvCfg.AIReplyHardRedlines,
+					PlaybookBank:   &bank,
+					MasterDoc:      "# 云端总知识文档\n来自服务器的汇总",
+				})
+			case "/api/ai/vault/manifest":
+				recordCall("manifest")
+				_ = json.NewEncoder(w).Encode(VaultManifestResponse{
+					Ok:    true,
+					Files: srvVault.BuildLocalVaultManifest(),
+					Vault: srvVault.Snapshot(srvCfg),
+				})
+			case "/api/ai/vault/relay-pull":
+				recordCall("relay_pull")
+				var req struct {
+					Hashes map[string]string `json:"hashes"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				_ = json.NewEncoder(w).Encode(VaultRelayPullResponse{
+					Ok:    true,
+					Files: srvVault.BuildRelayPullFiles(req.Hashes),
+					Vault: srvVault.Snapshot(srvCfg),
+				})
+			case "/api/ai/vault/relay-push":
+				recordCall("relay_push")
+				var req struct {
+					Files []VaultRelayFile `json:"files"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				acc, vSnap, pbSnap, _ := srvVault.ReceiveRelayPush(r.Context(), srvCfg, srvPB, req.Files)
+				_ = json.NewEncoder(w).Encode(VaultRelayPushResponse{
+					Ok:       true,
+					Accepted: acc,
+					Vault:    vSnap,
+					Playbook: pbSnap,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		// Setup desktop client with local-only settings + local-only learned block + local-only private chat
+		deskDir := t.TempDir()
+		deskVault := NewVaultService(nil, deskDir)
+		deskPB := NewPlaybookBanditStore(nil, deskDir, deskVault)
+		deskCfg := DefaultConfig()
+		deskCfg.SyncServerURL = srv.URL
+		deskCfg.SyncToken = "tok-v220"
+		deskCfg.BrowserPath = `C:\CustomLocal\chrome.exe`
+		deskCfg.StartAccountIndex = 77
+		deskCfg.AIReplyAccount = "local_agent_account"
+		_, _ = SaveLearnedMemoryRaw(deskDir, "<!-- autochat_proposal:lp_desk_1 -->\n### 桌面沉淀条目\n- 本机独有经验\n<!-- /autochat_proposal:lp_desk_1 -->")
+		_, _, _ = deskVault.AppendRawChatTranscript("private", "priv_desk_1", "本机客户丁", []ChatMessageContext{
+			{Mid: "dm1", Role: "customer", Text: "桌面端新深抓的聊天记录", Time: "2026-12-05 18:10:00"},
+		})
+
+		// A. Startup Server-First Knowledge Pull
+		mergedCfg, kstats, err := SyncKnowledgeServerFirst(context.Background(), deskDir, deskCfg, deskPB, true)
+		if err != nil {
+			t.Fatalf("SyncKnowledgeServerFirst failed: %v", err)
+		}
+		if !kstats.MemoryPulled || len(mergedCfg.AIReplyQuickQAs) != 1 || len(mergedCfg.AIReplyDailyBriefings) != 1 || !strings.Contains(mergedCfg.AIReplyHardRedlines, "服务器红线一") {
+			t.Fatalf("expected server knowledge pulled onto desktop, got stats=%+v cfgQAs=%d", kstats, len(mergedCfg.AIReplyQuickQAs))
+		}
+		// Local machine-specific settings MUST NEVER be overwritten!
+		if mergedCfg.BrowserPath != `C:\CustomLocal\chrome.exe` || mergedCfg.StartAccountIndex != 77 || mergedCfg.AIReplyAccount != "local_agent_account" {
+			t.Fatalf("local machine settings overwritten! browser=%q idx=%d acct=%q", mergedCfg.BrowserPath, mergedCfg.StartAccountIndex, mergedCfg.AIReplyAccount)
+		}
+		deskLearned := LoadLearnedMemory(deskDir)
+		if !strings.Contains(deskLearned, "服务器沉淀条目") || !strings.Contains(deskLearned, "桌面沉淀条目") {
+			t.Fatalf("expected lossless merged learned_memory.md containing BOTH server and desktop entries, got:\n%s", deskLearned)
+		}
+
+		// B. Vault Server-First Pull BEFORE Push!
+		pushed, pulled, err := deskVault.SyncAllWithGitHub(context.Background(), mergedCfg, deskPB)
+		if err != nil {
+			t.Fatalf("deskVault.SyncAllNow failed: %v", err)
+		}
+		if pulled < 2 || pushed < 1 {
+			t.Fatalf("expected server-first pull (>=2 remote files) AND push (>=1 local file), got pulled=%d pushed=%d", pulled, pushed)
+		}
+
+		// Verify strict call order: relay_pull MUST happen BEFORE relay_push!
+		pullIdx, pushIdx := -1, -1
+		for i, c := range callOrder {
+			if c == "relay_pull" && pullIdx < 0 {
+				pullIdx = i
+			}
+			if c == "relay_push" && pushIdx < 0 {
+				pushIdx = i
+			}
+		}
+		if pullIdx < 0 || pushIdx < 0 || pullIdx > pushIdx {
+			t.Fatalf("expected relay_pull strictly BEFORE relay_push, got order: %v", callOrder)
+		}
+
+		// Verify desktop pulled remote group chat, remote private chat, AND server received desktop's new chat!
+		deskManifest := deskVault.BuildLocalVaultManifest()
+		hasRemoteGroup, hasRemotePrivate, hasMasterDoc := false, false, false
+		for rel := range deskManifest {
+			if strings.HasPrefix(rel, "raw_chats/groups/") {
+				hasRemoteGroup = true
+			}
+			if strings.Contains(rel, "priv_srv_1") || strings.Contains(rel, "服务器客户丙") {
+				hasRemotePrivate = true
+			}
+			if rel == "knowledge/ALL_KNOWLEDGE_DOC.md" {
+				hasMasterDoc = true
+			}
+		}
+		if !hasRemoteGroup || !hasRemotePrivate || !hasMasterDoc {
+			t.Fatalf("expected desktop to pull remote group=%v private=%v masterDoc=%v; manifest=%v",
+				hasRemoteGroup, hasRemotePrivate, hasMasterDoc, deskManifest)
+		}
+		srvManifest := srvVault.BuildLocalVaultManifest()
+		hasDeskChatOnServer := false
+		for rel := range srvManifest {
+			if strings.Contains(rel, "本机客户丁") {
+				hasDeskChatOnServer = true
+			}
+		}
+		if !hasDeskChatOnServer {
+			t.Fatalf("expected desktop new chat backed up to server; server manifest=%v", srvManifest)
+		}
+	})
+}
