@@ -181,9 +181,11 @@ type Config struct {
 	AIReplySilentFullHistory      bool    `json:"ai_reply_silent_full_history"`       // scroll up to paginate full chat history beyond 20 messages during silent learning (default true)
 	AIReplySilentMaxPages         int     `json:"ai_reply_silent_max_pages"`          // max upward pagination pages per chat during deep backfill (1~50, default 20)
 	AIReplySilentMaxMessages      int     `json:"ai_reply_silent_max_messages"`       // max messages scraped per chat during full-history learning (40~1000, default 400)
-	AIReplySilentGroupEnabled     bool    `json:"ai_reply_silent_group_enabled"`      // scan muted/read group chats & official announcement groups (default true)
-	AIReplySilentGroupKeywords    string  `json:"ai_reply_silent_group_keywords"`     // keywords matching muted/read group chats to archive & learn
-	AIReplySilentGroupCooldownMin int     `json:"ai_reply_silent_group_cooldown_min"` // per-group anti-flood cooldown in minutes (5~240, default 20)
+	AIReplySilentGroupEnabled          bool    `json:"ai_reply_silent_group_enabled"`            // scan already-read group chats & official announcement groups (default true)
+	AIReplySilentAllowMutedGroupUnread bool    `json:"ai_reply_silent_allow_muted_group_unread"` // opt-in: allow silent learning to open muted groups that still have an unread dot (default false: strict zero-red-dot for ALL chats!)
+	AIReplySilentHotCooldownSec        int     `json:"ai_reply_silent_hot_cooldown_sec"`         // skip chats active within the last N seconds during automatic silent learning to avoid swallowing incoming burst red dots (0~600, default 90)
+	AIReplySilentGroupKeywords         string  `json:"ai_reply_silent_group_keywords"`           // keywords matching read group chats to archive & learn
+	AIReplySilentGroupCooldownMin      int     `json:"ai_reply_silent_group_cooldown_min"`       // per-group anti-flood cooldown in minutes (5~240, default 20)
 	AIReplyVaultAutoUpload        bool    `json:"ai_reply_vault_auto_upload"`         // auto-upload full scanned chat logs, playbook stats & approved knowledge to private GitHub repo (default true)
 	AIReplyVaultRepo              string  `json:"ai_reply_vault_repo"`                // private GitHub repository in owner/repo format
 	AIReplyVaultBranch            string  `json:"ai_reply_vault_branch"`              // target git branch (default "main")
@@ -317,9 +319,11 @@ func DefaultConfig() Config {
 		AIReplySilentFullHistory:      true,
 		AIReplySilentMaxPages:         20,
 		AIReplySilentMaxMessages:      400,
-		AIReplySilentGroupEnabled:     true,
-		AIReplySilentGroupKeywords:    "",
-		AIReplySilentGroupCooldownMin: 20,
+		AIReplySilentGroupEnabled:          true,
+		AIReplySilentAllowMutedGroupUnread: false,
+		AIReplySilentHotCooldownSec:        90,
+		AIReplySilentGroupKeywords:         "",
+		AIReplySilentGroupCooldownMin:      20,
 		AIReplyVaultAutoUpload:        true,
 		AIReplyVaultRepo:              "",
 		AIReplyVaultBranch:            "main",
@@ -791,6 +795,12 @@ func (c *Config) Normalize() {
 		c.AIReplySilentMaxMessages = 1000
 	}
 	c.AIReplySilentGroupKeywords = strings.TrimSpace(c.AIReplySilentGroupKeywords)
+	if c.AIReplySilentHotCooldownSec < 0 {
+		c.AIReplySilentHotCooldownSec = 90
+	}
+	if c.AIReplySilentHotCooldownSec > 600 {
+		c.AIReplySilentHotCooldownSec = 600
+	}
 	if c.AIReplySilentGroupCooldownMin <= 0 {
 		c.AIReplySilentGroupCooldownMin = 20
 	}

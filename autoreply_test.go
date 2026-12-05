@@ -3859,6 +3859,8 @@ document.getElementById("sendBtn").addEventListener("click", () => {
 		cfg.AIReplySilentLearnEnabled = true
 		cfg.AIReplySilentLearnIntervalMin = 2
 		cfg.AIReplySilentGroupEnabled = true
+		cfg.AIReplySilentAllowMutedGroupUnread = true // legacy v2.0.0 opt-in path
+		cfg.AIReplySilentHotCooldownSec = 0           // deterministic regardless of wall clock
 		cfg.AIReplySilentGroupKeywords = "官方通知群"
 		cfg.AIReplyVaultAutoUpload = true
 		cfg.AIReplyVaultRepo = "demo-org/private-vault"
@@ -5335,3 +5337,316 @@ func TestV220FullHistoryAutoLearnAndServerFirstSync(t *testing.T) {
 		}
 	})
 }
+
+func TestV222SilentLearnZeroRedDotPhysicalShield(t *testing.T) {
+	// 1. Default config MUST strictly block ALL unread dots (including muted groups) and enable 90s hot cooldown
+	def := DefaultConfig()
+	if def.AIReplySilentAllowMutedGroupUnread {
+		t.Fatalf("SECURITY: default AIReplySilentAllowMutedGroupUnread MUST be false (strict zero-red-dot)")
+	}
+	if def.AIReplySilentHotCooldownSec != 90 {
+		t.Fatalf("expected default AIReplySilentHotCooldownSec=90, got %d", def.AIReplySilentHotCooldownSec)
+	}
+	// Unit check UnreadChatItem.IsBlockedBySilentUnreadShield matrix
+	if !(UnreadChatItem{ChatMode: 1, NotReadCount: 1}).IsBlockedBySilentUnreadShield(true) {
+		t.Fatalf("private unread MUST ALWAYS be blocked even if muted-group opt-in is true")
+	}
+	if !(UnreadChatItem{ChatMode: 1, ReadFlag: 2}).IsBlockedBySilentUnreadShield(false) {
+		t.Fatalf("private readflag=2 (marked unread) MUST be blocked")
+	}
+	if !(UnreadChatItem{ChatMode: 1, DOMHasUnread: true}).IsBlockedBySilentUnreadShield(false) {
+		t.Fatalf("private DOM visible red dot MUST be blocked")
+	}
+	if !(UnreadChatItem{ChatMode: 2, MsgFreeFlag: 1, NotReadCount: 5}).IsBlockedBySilentUnreadShield(false) {
+		t.Fatalf("muted group with red dot MUST be blocked by default (allowMutedGroupUnread=false)")
+	}
+	if (UnreadChatItem{ChatMode: 2, MsgFreeFlag: 1, NotReadCount: 5}).IsBlockedBySilentUnreadShield(true) {
+		t.Fatalf("muted group without @me should be allowed ONLY when opt-in allowMutedGroupUnread=true")
+	}
+	if !(UnreadChatItem{ChatMode: 2, MsgFreeFlag: 1, AtReadFlag: 2}).IsBlockedBySilentUnreadShield(true) {
+		t.Fatalf("muted group with unread @me mention (atreadflag=2) MUST ALWAYS be blocked")
+	}
+
+	chromeBin := ""
+	for _, cand := range []string{"google-chrome", "chromium", "chromium-browser"} {
+		if p, err := exec.LookPath(cand); err == nil && p != "" {
+			chromeBin = p
+			break
+		}
+	}
+	if chromeBin == "" {
+		t.Skip("headless Chrome not installed in test environment")
+	}
+
+	now := time.Now()
+	ts30mAgo := now.Add(-30 * time.Minute).Format("2006-01-02 15:04:05")
+	ts20sAgo := now.Add(-20 * time.Second).Format("2006-01-02 15:04:05")
+	ts2mAgo := now.Add(-2 * time.Minute).Format("2006-01-02 15:04:05")
+
+	mockHTML := fmt.Sprintf(`<!doctype html><html><head><meta charset="utf-8"><style>
+		#msgcontainer { height: 180px; overflow-y: auto; border: 1px solid #ccc; }
+		li.msg-col { height: 28px; list-style: none; }
+		.chat-notread, .msgfreeNotread { display: inline-block; width: 14px; height: 14px; background: red; color: #fff; }
+	</style></head><body>
+		<div id="app">
+			<div id="tioim-chat-list"></div>
+			<ul id="msgcontainer"></ul>
+			<div id="chat-editor" contenteditable="true" style="height:24px;"></div>
+		</div>
+		<script>
+		window.__openedChats = [];
+		const ALL_MSGS = {
+			"chat_safe_old": [
+				{ mid: "s_1", type: 2, uid: "u_safe", nick: "VIP-安全已读老客", ct: 1, c: "请问系统怎么查提现进度", t: %q, singleshow: true },
+				{ mid: "s_2", type: 1, uid: "me_1", nick: "客服", ct: 1, c: "在个人中心账单记录里点提现明细就能实时看到进度", t: %q, singleshow: true }
+			],
+			"chat_scroll_watchdog": Array.from({length: 25}, (_, i) => ({
+				mid: "w_" + (i + 1), type: (i %% 2 === 0 ? 2 : 1), uid: (i %% 2 === 0 ? "u_w" : "me_1"),
+				nick: "VIP-翻页看门狗测试", ct: 1, c: "历史记录第" + (i + 1) + "条说明", t: %q, singleshow: true
+			}))
+		};
+		const chatList = [
+			{ id: "chat_priv_red", name: "VIP-未读私聊红点", chatmode: 1, notreadcount: 2, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "pr_1", lastmsguid: "u_pr", msgresume: "您好在吗", sendtime: %q },
+			{ id: "chat_marked_unread", name: "VIP-标为未读客户", chatmode: 1, notreadcount: 0, readflag: 2, atreadflag: 1, msgfreeflag: 2, lastmsgid: "mu_1", lastmsguid: "me_1", msgresume: "好的收到", sendtime: %q },
+			{ id: "chat_dom_badge", name: "VIP-DOM肉眼红点", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "db_1", lastmsguid: "me_1", msgresume: "明白", sendtime: %q },
+			{ id: "chat_muted_grp_dot", name: "官方通知群", chatmode: 2, notreadcount: 5, readflag: 1, atreadflag: 1, msgfreeflag: 1, lastmsgid: "mg_1", lastmsguid: "u_g", msgresume: "今晚通知", sendtime: %q },
+			{ id: "chat_at_grp", name: "官方通知群-艾特", chatmode: 2, notreadcount: 0, readflag: 1, atreadflag: 2, msgfreeflag: 1, lastmsgid: "at_1", lastmsguid: "u_g", msgresume: "@你 请确认", sendtime: %q },
+			{ id: "chat_hot_20s", name: "VIP-刚聊20秒热客", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "ht_1", lastmsguid: "me_1", msgresume: "稍等", sendtime: %q },
+			{ id: "chat_cust_2m", name: "VIP-客户刚发2分钟", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "c2_1", lastmsguid: "u_c2", msgresume: "我看一下截图", sendtime: %q },
+			{ id: "chat_open_now", name: "VIP-当前正打开窗口", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "op_1", lastmsguid: "me_1", msgresume: "好的", sendtime: %q },
+			{ id: "chat_race_unread", name: "VIP-竞态红点客", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "rc_1", lastmsguid: "me_1", msgresume: "旧消息", sendtime: %q },
+			{ id: "chat_race_mid", name: "VIP-竞态新ID客", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "rm_old", lastmsguid: "me_1", msgresume: "旧消息", sendtime: %q },
+			{ id: "chat_dup_red", name: "VIP-同名客户", chatmode: 1, notreadcount: 3, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "dp_1", lastmsguid: "u_dp", msgresume: "有红点的同名客", sendtime: %q },
+			{ id: "chat_safe_old", name: "VIP-安全已读老客", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "s_2", lastmsguid: "me_1", msgresume: "账单明细可查", sendtime: %q },
+			{ id: "chat_scroll_watchdog", name: "VIP-翻页看门狗测试", chatmode: 1, notreadcount: 0, readflag: 1, atreadflag: 1, msgfreeflag: 2, lastmsgid: "w_25", lastmsguid: "me_1", msgresume: "说明完成", sendtime: %q }
+		];
+		const ws = { chatOn: "chat_open_now", chatList: chatList, MessageList: [] };
+		const ul = document.getElementById("msgcontainer");
+		function renderDOMList() {
+			const box = document.getElementById("tioim-chat-list");
+			box.innerHTML = "";
+			for (const c of chatList) {
+				const d = document.createElement("div");
+				d.className = "chat-col";
+				d.dataset.chatId = c.id;
+				d.innerHTML = '<span class="chat-name">' + c.name + '</span>' +
+					((c.notreadcount > 0 || c.id === "chat_dom_badge") ? '<span class="chat-notread">' + (c.notreadcount || 1) + '</span>' : '');
+				box.appendChild(d);
+			}
+		}
+		renderDOMList();
+		let watchdogScrollFired = false;
+		function renderMsgs() {
+			ul.innerHTML = "";
+			for (const m of ws.MessageList) {
+				const li = document.createElement("li");
+				li.className = "msg-col";
+				li.setAttribute("mid", m.mid);
+				li.textContent = m.c;
+				ul.appendChild(li);
+			}
+		}
+		ul.addEventListener("scroll", () => {
+			if (ws.chatOn === "chat_scroll_watchdog" && ul.scrollTop <= 2 && !watchdogScrollFired) {
+				watchdogScrollFired = true;
+				// Simulate brand-new customer message arriving MID-SCROLL!
+				ws.MessageList.push({ mid: "w_26_NEW", type: 2, uid: "u_w", nick: "VIP-翻页看门狗测试", ct: 1, c: "我刚又发了一条新消息！", t: %q, singleshow: true });
+				renderMsgs();
+			}
+		});
+		const clComp = {
+			chatList: chatList,
+			chatColClick: function(item) {
+				window.__openedChats.push(item.id);
+				ws.chatOn = item.id;
+				item.notreadcount = 0;
+				const src = ALL_MSGS[item.id] || [];
+				ws.MessageList = item.id === "chat_scroll_watchdog" ? src.slice(5) : src.slice();
+				renderMsgs();
+				ul.scrollTop = ul.scrollHeight;
+			}
+		};
+		document.getElementById("app").__vue__ = {
+			$store: { state: { User: { currUid: "me_1" }, Ws: ws } },
+			$children: [clComp]
+		};
+		</script></body></html>`,
+		ts30mAgo, ts30mAgo, ts30mAgo,
+		ts30mAgo, ts30mAgo, ts30mAgo, ts30mAgo, ts30mAgo,
+		ts20sAgo, ts2mAgo, ts30mAgo,
+		ts30mAgo, ts30mAgo, ts30mAgo, ts30mAgo, ts30mAgo,
+		now.Format("2006-01-02 15:04:05"),
+	)
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(mockHTML))
+	}))
+	defer mockSrv.Close()
+
+	tmpDir := t.TempDir()
+	bot := NewBot(tmpDir, false)
+	defer bot.CloseBrowser()
+	svc := bot.AutoReply
+	cfg := DefaultConfig()
+	cfg.URL = mockSrv.URL
+	cfg.BrowserPath = chromeBin
+	cfg.AIReplyKeywords = "VIP"
+	cfg.AIReplySilentLearnEnabled = true
+	cfg.AIReplySilentGroupEnabled = true
+	cfg.AIReplySilentGroupKeywords = "官方通知群"
+	cfg.AIReplySilentAllowMutedGroupUnread = false // strict zero-red-dot default
+	cfg.AIReplySilentHotCooldownSec = 90
+	cfg.AIReplyExitChatAfterReply = false // keep JS window.__openedChats in memory for inspection
+	cfg.Normalize()
+
+	bCtx, _, err := bot.ensureBrowser(cfg, false)
+	if err != nil {
+		t.Fatalf("ensureBrowser failed: %v", err)
+	}
+	runCtx, runCancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer runCancel()
+
+	if _, err := chromedp.Run(bCtx, chromedp.Navigate(mockSrv.URL)); err != nil {
+		t.Fatalf("navigate failed: %v", err)
+	}
+
+	// Scenario A: Verify scanChatListFromBrowser accurately detects Vuex readflag/atreadflag + DOM visible red dot!
+	scanRes, err := scanChatListFromBrowser(bCtx)
+	if err != nil {
+		t.Fatalf("scanChatListFromBrowser failed: %v", err)
+	}
+	byID := make(map[string]UnreadChatItem)
+	for _, it := range scanRes.Items {
+		byID[it.ID] = it
+	}
+	if !byID["chat_marked_unread"].HasAnyUnread() || byID["chat_marked_unread"].ReadFlag != 2 {
+		t.Fatalf("expected chat_marked_unread ReadFlag=2 & HasAnyUnread=true, got %+v", byID["chat_marked_unread"])
+	}
+	if !byID["chat_dom_badge"].HasAnyUnread() || !byID["chat_dom_badge"].DOMHasUnread {
+		t.Fatalf("expected chat_dom_badge DOMHasUnread=true & HasAnyUnread=true, got %+v", byID["chat_dom_badge"])
+	}
+	if !byID["chat_at_grp"].HasAnyUnread() || byID["chat_at_grp"].AtReadFlag != 2 {
+		t.Fatalf("expected chat_at_grp AtReadFlag=2 & HasAnyUnread=true, got %+v", byID["chat_at_grp"])
+	}
+
+	// Scenario B: Simulate TOCTOU race right BEFORE clicking chat_race_unread (becomes unread!) and chat_race_mid (lastmsgid advances!)
+	_, _ = chromedp.Run(bCtx, chromedp.Evaluate[any](`(() => {
+		const cl = document.getElementById("app").__vue__.$store.state.Ws.chatList;
+		cl.find(c => c.id === "chat_race_unread").notreadcount = 1;
+		cl.find(c => c.id === "chat_race_mid").lastmsgid = "rm_brand_new";
+	})()`))
+
+	// Run dedicated silent learn cycle using the STALE pre-race scanRes!
+	svc.mu.Lock()
+	svc.silentBaselineReady = true
+	svc.mu.Unlock()
+	svc.opMu.Lock()
+	svc.maybeRunSilentReadLearnLocked(runCtx, bCtx, cfg, scanRes, true, true)
+	svc.opMu.Unlock()
+
+	opened, _ := chromedp.Run(bCtx, chromedp.Evaluate[[]string](`window.__openedChats`))
+	forbidden := map[string]string{
+		"chat_priv_red":      "private unread red dot",
+		"chat_marked_unread": "marked unread (readflag=2)",
+		"chat_dom_badge":     "DOM visible red dot badge",
+		"chat_muted_grp_dot": "muted group red dot (strict default)",
+		"chat_at_grp":        "group @me mention (atreadflag=2)",
+		"chat_hot_20s":       "hot chat within 90s cooldown",
+		"chat_cust_2m":       "recent customer-last chat (<5m)",
+		"chat_open_now":      "currently open active chat",
+		"chat_race_unread":   "TOCTOU race unread right before click",
+		"chat_race_mid":      "TOCTOU race lastmsgid mutation before click",
+		"chat_dup_red":       "duplicate-name red-dot neighbor",
+	}
+	openedSet := make(map[string]bool)
+	for _, id := range opened {
+		openedSet[id] = true
+		if why, bad := forbidden[id]; bad {
+			t.Fatalf("ZERO-RED-DOT SHIELD VIOLATION: silent learning opened forbidden chat %q (%s)! opened=%v", id, why, opened)
+		}
+	}
+	if !openedSet["chat_safe_old"] {
+		t.Fatalf("expected safe cooled-down already-read chat_safe_old to be harvested, opened=%v", opened)
+	}
+	// Verify TOCTOU race chat_race_unread STILL has its red dot intact (notreadcount == 1)!
+	raceUnreadAfter, _ := chromedp.Run(bCtx, chromedp.Evaluate[int](`document.getElementById("app").__vue__.$store.state.Ws.chatList.find(c=>c.id==="chat_race_unread").notreadcount`))
+	if raceUnreadAfter != 1 {
+		t.Fatalf("TOCTOU VIOLATION: chat_race_unread red dot was cleared! got notreadcount=%d", raceUnreadAfter)
+	}
+
+	// Scenario C: Duplicate-name exact-ID guard MUST NOT fall back to clicking chat_dup_red ("VIP-同名客户")!
+	_, skipDup, dupErr := openChatByIDInBrowserWithGuard(runCtx, bCtx, "chat_dup_missing_id", "VIP-同名客户", chatOpenGuard{
+		ForbidUnread:   true,
+		RequireExactID: true,
+	})
+	if dupErr != nil || skipDup != "SKIP_EXACT_ID_NOT_FOUND" {
+		t.Fatalf("expected exact-ID shield SKIP_EXACT_ID_NOT_FOUND, got skip=%q err=%v", skipDup, dupErr)
+	}
+
+	// Scenario D: Direct guarded click on DOM-only badge, muted group dot, and captureManualLeftIMReplyLocked / processFollowUpCandidateLocked MUST all abort with ZERO click!
+	_, skipDOM, _ := openChatByIDInBrowserWithGuard(runCtx, bCtx, "chat_dom_badge", "VIP-DOM肉眼红点", chatOpenGuard{ForbidUnread: true, RequireExactID: true})
+	if skipDOM != "SKIP_UNREAD_DOM_BADGE" {
+		t.Fatalf("expected SKIP_UNREAD_DOM_BADGE on chat_dom_badge, got %q", skipDOM)
+	}
+	_, skipAtEvenOptIn, _ := openChatByIDInBrowserWithGuard(runCtx, bCtx, "chat_at_grp", "官方通知群-艾特", chatOpenGuard{ForbidUnread: true, AllowMutedGroupUnread: true, RequireExactID: true})
+	if skipAtEvenOptIn != "SKIP_UNREAD_VUEX:atreadflag=2" {
+		t.Fatalf("expected SKIP_UNREAD_VUEX:atreadflag=2 even with muted-group opt-in, got %q", skipAtEvenOptIn)
+	}
+	svc.opMu.Lock()
+	svc.captureManualLeftIMReplyLocked(runCtx, bCtx, UnreadChatItem{ID: "chat_priv_red", Name: "VIP-未读私聊红点", LastMsgID: "pr_1"}, "VIP")
+	svc.processFollowUpCandidateLocked(runCtx, bCtx, cfg, FollowUpCandidate{ChatID: "chat_priv_red", ContactName: "VIP-未读私聊红点"}, false)
+	svc.opMu.Unlock()
+
+	// Verify Scenario B's mid-scroll watchdog aborted pagination on chat_scroll_watchdog (leaving DeepBackfilled=false!)
+	svc.mu.Lock()
+	wmWatchdog := svc.silentWatermarks["chat_scroll_watchdog"]
+	svc.mu.Unlock()
+	if wmWatchdog.DeepBackfilled {
+		t.Fatalf("expected chat_scroll_watchdog DeepBackfilled=false because mid-scroll watchdog aborted pagination, got %+v", wmWatchdog)
+	}
+
+	// Scenario E: Direct verification of mid-scroll new-message watchdog inside loadFullChatHistoryInBrowser!
+	_, _ = chromedp.Run(bCtx, chromedp.Evaluate[any](`watchdogScrollFired = false;`))
+	_, _, openWErr := openChatByIDInBrowserWithGuard(runCtx, bCtx, "chat_scroll_watchdog", "VIP-翻页看门狗测试", chatOpenGuard{ForbidUnread: true, RequireExactID: true})
+	if openWErr != nil {
+		t.Fatalf("open chat_scroll_watchdog failed: %v", openWErr)
+	}
+	_, _, newMsgArrived := loadFullChatHistoryInBrowser(runCtx, bCtx, "chat_scroll_watchdog", 5, 200, "", nil)
+	if !newMsgArrived {
+		t.Fatalf("expected loadFullChatHistoryInBrowser mid-scroll watchdog to detect w_26_NEW and return newMsgArrived=true")
+	}
+
+	// Scenario F: Verify 7-day catch-up (ScanSilentReadCandidates & HarvestSilentReadChats) also strictly shields private AND muted group red dots!
+	cands7d, scan7Err := svc.ScanSilentReadCandidates(runCtx, cfg, 7)
+	if scan7Err != nil {
+		t.Fatalf("ScanSilentReadCandidates failed: %v", scan7Err)
+	}
+	for _, cand := range cands7d {
+		if cand.ChatID == "chat_priv_red" || cand.ChatID == "chat_marked_unread" || cand.ChatID == "chat_dom_badge" ||
+			cand.ChatID == "chat_muted_grp_dot" || cand.ChatID == "chat_at_grp" || cand.ChatID == "chat_race_unread" || cand.ChatID == "chat_dup_red" {
+			t.Fatalf("7-day ScanSilentReadCandidates leaked forbidden unread chat %q", cand.ChatID)
+		}
+	}
+	harvested7d, _, h7Err := svc.HarvestSilentReadChats(runCtx, cfg, []string{
+		"chat_priv_red", "chat_marked_unread", "chat_dom_badge", "chat_muted_grp_dot", "chat_at_grp", "chat_race_unread",
+	}, false)
+	if h7Err != nil {
+		t.Fatalf("HarvestSilentReadChats failed: %v", h7Err)
+	}
+	if harvested7d != 0 {
+		t.Fatalf("expected HarvestSilentReadChats to harvest 0 forbidden unread/group chats, got %d", harvested7d)
+	}
+
+	// Final audit: NONE of the forbidden red-dot chats were EVER clicked throughout the entire test, and shield counter > 0!
+	openedFinal, _ := chromedp.Run(bCtx, chromedp.Evaluate[[]string](`window.__openedChats`))
+	for _, id := range openedFinal {
+		if why, bad := forbidden[id]; bad {
+			t.Fatalf("FINAL AUDIT VIOLATION: forbidden chat %q (%s) was clicked! openedFinal=%v", id, why, openedFinal)
+		}
+	}
+	if snap := svc.Snapshot(); snap.Status.SilentSkippedUnreadCount < 5 {
+		t.Fatalf("expected SilentSkippedUnreadCount >= 5 after shielding multiple unread/race/hot chats, got %d", snap.Status.SilentSkippedUnreadCount)
+	}
+}
+

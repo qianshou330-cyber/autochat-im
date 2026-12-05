@@ -74,12 +74,35 @@ type UnreadChatItem struct {
 	Name         string `json:"name"`
 	ChatMode     int    `json:"chatmode"` // 1=private, 2=group
 	NotReadCount int    `json:"notreadcount"`
+	ReadFlag     int    `json:"readflag,omitempty"`       // Tio-IM chat readflag (2 = explicitly unread / marked unread)
+	AtReadFlag   int    `json:"atreadflag,omitempty"`     // Tio-IM group @me unread flag (2 = unread @me mention)
+	DOMHasUnread bool   `json:"dom_has_unread,omitempty"` // visible DOM red-dot badge detected on this chat row
 	MsgFreeFlag  int    `json:"msgfreeflag"`
 	LastMsgID    string `json:"lastmsgid"`
 	LastMsgUID   string `json:"lastmsguid"`
 	MsgResume    string `json:"msgresume"`
 	SendTime     string `json:"sendtime,omitempty"`
 	ToReadFlag   int    `json:"toreadflag,omitempty"` // 1=peer read our message, 2=peer unread
+}
+
+// HasAnyUnread reports whether ANY Vuex or DOM unread/red-dot signal is active on this chat.
+func (c UnreadChatItem) HasAnyUnread() bool {
+	return c.NotReadCount > 0 || c.ReadFlag == 2 || c.AtReadFlag == 2 || c.DOMHasUnread
+}
+
+// IsBlockedBySilentUnreadShield reports whether silent learning MUST skip this chat to avoid
+// touching or clearing a red dot. Private chats (and any non-group chat) are ALWAYS strictly
+// blocked if ANY unread signal exists. Group chats are also strictly blocked by default; only
+// when allowMutedGroupUnread is explicitly opted in may a muted group (msgfreeflag==1) without
+// an unread @me mention (atreadflag!=2) be opened by silent learning.
+func (c UnreadChatItem) IsBlockedBySilentUnreadShield(allowMutedGroupUnread bool) bool {
+	if !c.HasAnyUnread() {
+		return false
+	}
+	if allowMutedGroupUnread && c.ChatMode == 2 && c.MsgFreeFlag == 1 && c.AtReadFlag != 2 {
+		return false
+	}
+	return true
 }
 
 // ReplyDraftItem represents one detected unread customer message or generated reply draft persisted in the queue.
@@ -134,23 +157,25 @@ type ReplyDraftItem struct {
 
 // AutoReplyStatus describes the current runtime state & counters of the standalone AI Red-Dot watcher.
 type AutoReplyStatus struct {
-	Running            bool   `json:"running"`
-	SilentLearnOnly    bool   `json:"silent_learn_only"`
-	Mode               string `json:"mode"` // "silent_learn" | "graduated_auto" | "draft" | "auto"
-	StateText          string `json:"state_text"`
-	LoggedInAccount    string `json:"logged_in_account,omitempty"`
-	LoggedInNick       string `json:"logged_in_nick,omitempty"`
-	WaitingVerify      bool   `json:"waiting_verify,omitempty"`
-	LastScanAt         string `json:"last_scan_at"`
-	LastSilentScanAt   string `json:"last_silent_scan_at,omitempty"`
-	SilentScannedChats int    `json:"silent_scanned_chats"`
-	TotalChatsSeen     int    `json:"total_chats_seen"`
-	DetectedCount      int    `json:"detected_count"`
-	PendingReview      int    `json:"pending_review"`
-	NeedsHumanCount    int    `json:"needs_human_count"`
-	SentCount          int    `json:"sent_count"`
-	SentThisHour       int    `json:"sent_this_hour"`
-	LastError          string `json:"last_error,omitempty"`
+	Running                  bool   `json:"running"`
+	SilentLearnOnly          bool   `json:"silent_learn_only"`
+	Mode                     string `json:"mode"` // "silent_learn" | "graduated_auto" | "draft" | "auto"
+	StateText                string `json:"state_text"`
+	LoggedInAccount          string `json:"logged_in_account,omitempty"`
+	LoggedInNick             string `json:"logged_in_nick,omitempty"`
+	WaitingVerify            bool   `json:"waiting_verify,omitempty"`
+	LastScanAt               string `json:"last_scan_at"`
+	LastSilentScanAt         string `json:"last_silent_scan_at,omitempty"`
+	SilentScannedChats       int    `json:"silent_scanned_chats"`
+	SilentSkippedUnreadCount int    `json:"silent_skipped_unread_count"`
+	LastSilentSkipReason     string `json:"last_silent_skip_reason,omitempty"`
+	TotalChatsSeen           int    `json:"total_chats_seen"`
+	DetectedCount            int    `json:"detected_count"`
+	PendingReview            int    `json:"pending_review"`
+	NeedsHumanCount          int    `json:"needs_human_count"`
+	SentCount                int    `json:"sent_count"`
+	SentThisHour             int    `json:"sent_this_hour"`
+	LastError                string `json:"last_error,omitempty"`
 }
 
 // AutoReplySnapshot is returned by GET /api/ai/state and embedded in /api/state.
@@ -1117,6 +1142,42 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 			}
 		}
 
+		const badgeSel = '.chat-notread, .msgfreeNotread, .el-badge__content, .red-dot, .unread-dot, .unread-badge, .notread-num, [data-unread="true"], [data-unread="1"]';
+		const isElVisible = (el) => {
+			if (!el) return false;
+			try {
+				const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+				if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) return false;
+			} catch (e) {}
+			return !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length > 0));
+		};
+		const colHasUnreadBadge = (col) => {
+			if (!col) return false;
+			const badges = col.querySelectorAll(badgeSel);
+			for (const b of badges) {
+				if (!isElVisible(b)) continue;
+				const txt = (b.innerText || b.textContent || '').trim();
+				if (txt === '0') continue;
+				return true;
+			}
+			return false;
+		};
+		const domUnreadIds = new Set();
+		const domUnreadNames = new Set();
+		const allDomCols = Array.from(document.querySelectorAll('#tioim-chat-list .chat-col'));
+		for (const col of allDomCols) {
+			if (!colHasUnreadBadge(col)) continue;
+			const vItem = col.__vue__ && (col.__vue__.item || col.__vue__.chat || col.__vue__.chatItem);
+			const colId = String(
+				col.dataset.chatId || col.dataset.id || col.getAttribute('chatlinkid') || col.getAttribute('data-chatlinkid') ||
+				(vItem && (vItem.id || vItem.chatlinkid)) || ''
+			);
+			const nameEl = col.querySelector('.chat-name');
+			const colName = nameEl ? (nameEl.innerText || nameEl.textContent || '').trim() : '';
+			if (colId) domUnreadIds.add(colId);
+			else if (colName) domUnreadNames.add(colName);
+		}
+
 		if (Array.isArray(chatList) && chatList.length > 0) {
 			return {
 				curruid: currUid,
@@ -1127,32 +1188,58 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 				active_last_text: activeLastText,
 				total: chatList.length,
 				source: 'vuex',
-				items: chatList.map(c => ({
-					id: String(c.id || c.chatlinkid || ''),
-					name: String(c.name || ''),
-					chatmode: Number(c.chatmode || 1),
-					notreadcount: Number(c.notreadcount || 0),
-					msgfreeflag: Number(c.msgfreeflag || 2),
-					lastmsgid: String(c.lastmsgid || ''),
-					lastmsguid: String(c.lastmsguid || ''),
-					msgresume: String(c.msgresume || ''),
-					sendtime: String(c.sendtime || c.t || c.updatetime || ''),
-					toreadflag: Number(c.toreadflag || 0)
-				}))
+				items: chatList.map(c => {
+					const cid = String(c.id || c.chatlinkid || '');
+					const cname = String(c.name || '').trim();
+					const nrc = Math.max(
+						Number(c.notreadcount || 0),
+						Number(c.unreadCount || 0),
+						Number(c.notReadCount || 0),
+						Number(c.notread || 0)
+					);
+					const rf = Number(c.readflag || 0);
+					const arf = Number(c.atreadflag || 0);
+					const domUnread = !!(
+						(cid && domUnreadIds.has(cid)) ||
+						(cname && domUnreadNames.has(cname))
+					);
+					return {
+						id: cid,
+						name: String(c.name || ''),
+						chatmode: Number(c.chatmode || 1),
+						notreadcount: nrc,
+						readflag: rf,
+						atreadflag: arf,
+						dom_has_unread: domUnread,
+						msgfreeflag: Number(c.msgfreeflag || 2),
+						lastmsgid: String(c.lastmsgid || ''),
+						lastmsguid: String(c.lastmsguid || ''),
+						msgresume: String(c.msgresume || ''),
+						sendtime: String(c.sendtime || c.t || c.updatetime || ''),
+						toreadflag: Number(c.toreadflag || 0)
+					};
+				})
 			};
 		}
 
 		// DOM fallback for non-Vue or mock pages
-		const cols = Array.from(document.querySelectorAll('#tioim-chat-list .chat-col'));
-		const items = cols.map((col, idx) => {
+		const items = allDomCols.map((col, idx) => {
 			const nameEl = col.querySelector('.chat-name');
 			const name = nameEl ? (nameEl.innerText || nameEl.textContent || '').trim() : '';
-			const badgeEl = col.querySelector('.chat-notread, .msgfreeNotread, .el-badge__content');
-			let unread = 0;
-			if (badgeEl) {
-				const raw = (badgeEl.innerText || badgeEl.textContent || '').replace(/[^0-9]/g, '');
-				unread = raw ? parseInt(raw, 10) : 1;
+			const badgeEl = col.querySelector(badgeSel);
+			let unread = Number(col.dataset.notreadcount || 0);
+			let domUnread = false;
+			if (badgeEl && isElVisible(badgeEl)) {
+				const txt = (badgeEl.innerText || badgeEl.textContent || '').trim();
+				if (txt !== '0') {
+					domUnread = true;
+					const raw = txt.replace(/[^0-9]/g, '');
+					const parsed = raw ? parseInt(raw, 10) : 1;
+					if (parsed > unread) unread = parsed;
+				}
 			}
+			const rf = Number(col.dataset.readflag || 0);
+			const arf = Number(col.dataset.atreadflag || 0);
 			const resumeEl = col.querySelector('.chat-last-bot, .chat-last-msg');
 			const resume = resumeEl ? (resumeEl.innerText || resumeEl.textContent || '').trim() : '';
 			const timeEl = col.querySelector('.chat-time, .chat-last-time');
@@ -1162,7 +1249,10 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 				name: name,
 				chatmode: Number(col.dataset.chatmode || 1),
 				notreadcount: unread,
-				msgfreeflag: 2,
+				readflag: rf,
+				atreadflag: arf,
+				dom_has_unread: domUnread,
+				msgfreeflag: Number(col.dataset.msgfreeflag || 2),
 				lastmsgid: String(col.dataset.lastmsgid || (resume + '_' + unread)),
 				lastmsguid: String(col.dataset.lastmsguid || ''),
 				msgresume: resume,
@@ -1185,8 +1275,72 @@ func scanChatListFromBrowser(browserCtx context.Context) (chatListScanResult, er
 	return chromedp.Run(ctx, chromedp.Evaluate[chatListScanResult](js))
 }
 
+// chatOpenGuard configures the single-frame atomic pre-click shield executed synchronously inside
+// the browser right before clicking any chat item (0ms TOCTOU gap).
+type chatOpenGuard struct {
+	ForbidUnread          bool   // hard block opening if ANY Vuex/DOM unread signal is detected
+	AllowMutedGroupUnread bool   // opt-in exception for muted groups (chatmode==2 && msgfreeflag==1 && atreadflag!=2)
+	ExpectedLastMid       string // if non-empty, abort with SKIP_NEW_MSG_RACE if live lastmsgid changed since scan
+	RequireExactID        bool   // disable loose contactName fallback to prevent duplicate-name red-dot collisions
+}
+
+type browserOpenAttemptResult struct {
+	Opened  string `json:"opened"`
+	Skipped string `json:"skipped"`
+}
+
 func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactName string) (string, error) {
-	js := fmt.Sprintf(`((chatID, contactName) => {
+	opened, _, err := openChatByIDInBrowserWithGuard(runCtx, browserCtx, chatID, contactName, chatOpenGuard{})
+	return opened, err
+}
+
+// openChatByIDInBrowserWithGuard opens a chat by ID while optionally running a synchronous single-tick
+// zero-red-dot atomic guard inside Chrome immediately before invoking chatColClick/click.
+// If the guard aborts to protect a red dot, it returns ("", skipReason, nil) with ZERO click executed!
+func openChatByIDInBrowserWithGuard(
+	runCtx, browserCtx context.Context,
+	chatID, contactName string,
+	guard chatOpenGuard,
+) (string, string, error) {
+	js := fmt.Sprintf(`((chatID, contactName, forbidUnread, allowMutedGrp, expectedLastMid, requireExactID) => {
+		const badgeSel = '.chat-notread, .msgfreeNotread, .el-badge__content, .red-dot, .unread-dot, .unread-badge, .notread-num, [data-unread="true"], [data-unread="1"]';
+		const isElVisible = (el) => {
+			if (!el) return false;
+			try {
+				const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+				if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) return false;
+			} catch (e) {}
+			return !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length > 0));
+		};
+		const colHasUnreadBadge = (col) => {
+			if (!col) return false;
+			const badges = col.querySelectorAll(badgeSel);
+			for (const b of badges) {
+				if (!isElVisible(b)) continue;
+				const txt = (b.innerText || b.textContent || '').trim();
+				if (txt === '0') continue;
+				return true;
+			}
+			return false;
+		};
+		const domUnreadIds = new Set();
+		const domUnreadNames = new Set();
+		const allCols = Array.from(document.querySelectorAll('#tioim-chat-list .chat-col'));
+		if (forbidUnread) {
+			for (const col of allCols) {
+				if (!colHasUnreadBadge(col)) continue;
+				const vItem = col.__vue__ && (col.__vue__.item || col.__vue__.chat || col.__vue__.chatItem);
+				const colId = String(
+					col.dataset.chatId || col.dataset.id || col.getAttribute('chatlinkid') || col.getAttribute('data-chatlinkid') ||
+					(vItem && (vItem.id || vItem.chatlinkid)) || ''
+				);
+				const nameEl = col.querySelector('.chat-name');
+				const colName = nameEl ? (nameEl.innerText || nameEl.textContent || '').trim() : '';
+				if (colId) domUnreadIds.add(colId);
+				else if (colName) domUnreadNames.add(colName);
+			}
+		}
+
 		const appVue = document.querySelector('#app') && document.querySelector('#app').__vue__;
 		const findComp = (vm, pred, d = 0) => {
 			if (!vm || d > 10) return null;
@@ -1202,41 +1356,99 @@ func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactNa
 		if (clComp) {
 			let item = null;
 			if (chatID) item = clComp.chatList.find(c => String(c.id || c.chatlinkid || '') === chatID);
-			if (!item && contactName) item = clComp.chatList.find(c => String(c.name || '') === contactName);
+			if (!item && !requireExactID && contactName) {
+				item = clComp.chatList.find(c => String(c.name || '') === contactName);
+			}
 			if (item) {
+				if (forbidUnread) {
+					const cid = String(item.id || item.chatlinkid || '');
+					const cname = String(item.name || '').trim();
+					const chatMode = Number(item.chatmode || 1);
+					const msgFree = Number(item.msgfreeflag || 2);
+					const nrc = Math.max(
+						Number(item.notreadcount || 0),
+						Number(item.unreadCount || 0),
+						Number(item.notReadCount || 0),
+						Number(item.notread || 0)
+					);
+					const rf = Number(item.readflag || 0);
+					const arf = Number(item.atreadflag || 0);
+					const domUnread = !!((cid && domUnreadIds.has(cid)) || (cname && domUnreadNames.has(cname)));
+					if (arf === 2) {
+						return { opened: '', skipped: 'SKIP_UNREAD_VUEX:atreadflag=2' };
+					}
+					const mutedAllowed = !!(allowMutedGrp && chatMode === 2 && msgFree === 1);
+					if (!mutedAllowed) {
+						if (nrc > 0) return { opened: '', skipped: 'SKIP_UNREAD_VUEX:notreadcount=' + nrc };
+						if (rf === 2) return { opened: '', skipped: 'SKIP_UNREAD_VUEX:readflag=2' };
+						if (domUnread) return { opened: '', skipped: 'SKIP_UNREAD_DOM_BADGE' };
+					}
+					const liveLastMid = String(item.lastmsgid || '');
+					if (expectedLastMid && liveLastMid && liveLastMid !== expectedLastMid) {
+						return { opened: '', skipped: 'SKIP_NEW_MSG_RACE:' + expectedLastMid + '->' + liveLastMid };
+					}
+				}
 				clComp.chatColClick(item);
-				return String(item.name || contactName || chatID);
+				return { opened: String(item.name || contactName || chatID), skipped: '' };
+			}
+			if (requireExactID) {
+				return { opened: '', skipped: 'SKIP_EXACT_ID_NOT_FOUND' };
 			}
 		}
 		// DOM fallback
-		const cols = Array.from(document.querySelectorAll('#tioim-chat-list .chat-col'));
-		for (const col of cols) {
-			const id = String(col.dataset.chatId || col.dataset.id || '');
+		for (const col of allCols) {
+			const id = String(col.dataset.chatId || col.dataset.id || col.getAttribute('chatlinkid') || '');
 			const nEl = col.querySelector('.chat-name');
 			const n = nEl ? (nEl.innerText || nEl.textContent || '').trim() : '';
-			if ((chatID && id === chatID) || (contactName && n === contactName)) {
+			const matched = requireExactID
+				? !!(chatID && id === chatID)
+				: !!((chatID && id === chatID) || (contactName && n === contactName));
+			if (matched) {
+				if (forbidUnread) {
+					const chatMode = Number(col.dataset.chatmode || 1);
+					const msgFree = Number(col.dataset.msgfreeflag || 2);
+					const nrc = Number(col.dataset.notreadcount || 0);
+					const rf = Number(col.dataset.readflag || 0);
+					const arf = Number(col.dataset.atreadflag || 0);
+					const hasDomBadge = colHasUnreadBadge(col);
+					if (arf === 2) return { opened: '', skipped: 'SKIP_UNREAD_DOM:atreadflag=2' };
+					const mutedAllowed = !!(allowMutedGrp && chatMode === 2 && msgFree === 1);
+					if (!mutedAllowed) {
+						if (nrc > 0) return { opened: '', skipped: 'SKIP_UNREAD_DOM:notreadcount=' + nrc };
+						if (rf === 2) return { opened: '', skipped: 'SKIP_UNREAD_DOM:readflag=2' };
+						if (hasDomBadge) return { opened: '', skipped: 'SKIP_UNREAD_DOM_BADGE' };
+					}
+					const domLastMid = String(col.dataset.lastmsgid || '');
+					if (expectedLastMid && domLastMid && domLastMid !== expectedLastMid) {
+						return { opened: '', skipped: 'SKIP_NEW_MSG_RACE:' + expectedLastMid + '->' + domLastMid };
+					}
+				}
 				col.click();
-				return n || contactName;
+				return { opened: n || contactName || chatID, skipped: '' };
 			}
 		}
-		return '';
-	})(%q, %q)`, chatID, contactName)
+		return { opened: '', skipped: '' };
+	})(%q, %q, %t, %t, %q, %t)`, chatID, contactName, guard.ForbidUnread, guard.AllowMutedGroupUnread, strings.TrimSpace(guard.ExpectedLastMid), guard.RequireExactID)
 
 	ctx, cancel := context.WithTimeout(browserCtx, 6*time.Second)
-	opened, err := chromedp.Run(ctx, chromedp.Evaluate[string](js))
+	res, err := chromedp.Run(ctx, chromedp.Evaluate[browserOpenAttemptResult](js))
 	cancel()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	if res.Skipped != "" {
+		return "", res.Skipped, nil
+	}
+	opened := res.Opened
 	if opened == "" {
-		return "", fmt.Errorf("未在会话列表中找到客户「%s」", contactName)
+		return "", "", fmt.Errorf("未在会话列表中找到客户「%s」", contactName)
 	}
 	// Wait for #chat-editor and message list to populate, then confirm message count & last mid stabilize
 	// across two consecutive 450ms checks (capped at 3.2s) so all recent 20 messages finish loading before scraping.
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		if runCtx.Err() != nil {
-			return "", context.Canceled
+			return "", "", context.Canceled
 		}
 		c2, cancel2 := context.WithTimeout(browserCtx, 3*time.Second)
 		ready, _ := chromedp.Run(c2, chromedp.Evaluate[bool](fmt.Sprintf(`((wantId) => {
@@ -1254,7 +1466,7 @@ func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactNa
 			break
 		}
 		if !sleepCtx(runCtx, 250*time.Millisecond) {
-			return "", context.Canceled
+			return "", "", context.Canceled
 		}
 	}
 
@@ -1263,7 +1475,7 @@ func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactNa
 	stableStreak := 0
 	for time.Now().Before(stableDeadline) {
 		if runCtx.Err() != nil {
-			return "", context.Canceled
+			return "", "", context.Canceled
 		}
 		c3, cancel3 := context.WithTimeout(browserCtx, 2*time.Second)
 		sig, _ := chromedp.Run(c3, chromedp.Evaluate[string](fmt.Sprintf(`((wantId) => {
@@ -1291,10 +1503,10 @@ func openChatByIDInBrowser(runCtx, browserCtx context.Context, chatID, contactNa
 			stableStreak = 0
 		}
 		if !sleepCtx(runCtx, 450*time.Millisecond) {
-			return "", context.Canceled
+			return "", "", context.Canceled
 		}
 	}
-	return opened, nil
+	return opened, "", nil
 }
 
 type chatHistoryPageState struct {
@@ -1306,14 +1518,15 @@ type chatHistoryPageState struct {
 
 // loadFullChatHistoryInBrowser breaks Tio-IM's default 20-message single-page limit during silent learning / catch-up:
 // it scrolls the message list container to top (plus Vue component pagination fallback) page by page until reaching
-// the earliest message, maxPages/maxMessages cap, stopBeforeMid watermark (for incremental scans), or user mouse yield.
+// the earliest message, maxPages/maxMessages cap, stopBeforeMid watermark (for incremental scans), user mouse yield,
+// OR an incoming brand-new message detected on newest_mid (newMsgArrived=true -> caller immediately exits chat!).
 func loadFullChatHistoryInBrowser(
 	runCtx, browserCtx context.Context,
 	chatID string,
 	maxPages, maxMessages int,
 	stopBeforeMid string,
 	shouldYield func() bool,
-) (pagesLoaded int, totalLoaded int) {
+) (pagesLoaded int, totalLoaded int, newMsgArrived bool) {
 	if maxPages <= 0 {
 		maxPages = 20
 	}
@@ -1447,11 +1660,12 @@ func loadFullChatHistoryInBrowser(
 
 	cur, ok := readState()
 	if !ok || cur.Count == 0 {
-		return 0, 0
+		return 0, 0, false
 	}
+	initialNewestMid := strings.TrimSpace(cur.NewestMid)
 	totalLoaded = cur.Count
 	if totalLoaded >= maxMessages || hasStopMidLoaded() {
-		return 0, totalLoaded
+		return 0, totalLoaded, false
 	}
 
 	noGrowthStreak := 0
@@ -1475,14 +1689,18 @@ func loadFullChatHistoryInBrowser(
 		waitDeadline := time.Now().Add(2200 * time.Millisecond)
 		for time.Now().Before(waitDeadline) {
 			if runCtx.Err() != nil {
-				return pagesLoaded, totalLoaded
+				return pagesLoaded, totalLoaded, newMsgArrived
 			}
 			if !sleepCtx(runCtx, 220*time.Millisecond) {
-				return pagesLoaded, totalLoaded
+				return pagesLoaded, totalLoaded, newMsgArrived
 			}
 			next, nok := readState()
 			if !nok {
 				continue
+			}
+			if initialNewestMid != "" && strings.TrimSpace(next.NewestMid) != "" && strings.TrimSpace(next.NewestMid) != initialNewestMid {
+				totalLoaded = next.Count
+				return pagesLoaded, totalLoaded, true
 			}
 			if next.Count > prevCount || (next.OldestMid != "" && next.OldestMid != prevOldest) {
 				cur = next
@@ -1502,7 +1720,7 @@ func loadFullChatHistoryInBrowser(
 			}
 		}
 	}
-	return pagesLoaded, totalLoaded
+	return pagesLoaded, totalLoaded, false
 }
 
 type scrapedActiveChat struct {
@@ -3187,9 +3405,45 @@ func effectiveSilentPrivateKeywords(cfg Config) []string {
 	return ParseKeywordList(merged)
 }
 
-// maybeRunSilentReadLearnLocked scans already-read zero-red-dot private chats (chatmode==1 && notreadcount==0)
-// and muted/read group chats (chatmode==2 && (msgfreeflag==1 || notreadcount==0)) whose lastmsgid advanced,
-// strictly yielding whenever the user interacted with left Chrome in the last 20 seconds.
+// recordSilentUnreadSkip increments the zero-red-dot shield counter and optionally emits a clear log entry.
+func (s *AutoReplyService) recordSilentUnreadSkip(contactName, reason string, logToUI bool) {
+	label := strings.TrimSpace(contactName)
+	if label == "" {
+		label = "未知会话"
+	}
+	summary := fmt.Sprintf("「%s」%s", label, reason)
+	s.mu.Lock()
+	s.status.SilentSkippedUnreadCount++
+	s.status.LastSilentSkipReason = summary
+	s.mu.Unlock()
+	if logToUI && s.bot != nil {
+		s.bot.Log("info", "🛡️ [静默学习红点护盾] 已拦截跳过「%s」（%s），零点击保留原始红点", label, reason)
+	}
+}
+
+func formatSilentSkipReasonCN(raw string) string {
+	switch {
+	case strings.HasPrefix(raw, "SKIP_UNREAD_VUEX:notreadcount="):
+		return "点击瞬间检测到未读红点(" + strings.TrimPrefix(raw, "SKIP_UNREAD_VUEX:") + ")"
+	case raw == "SKIP_UNREAD_VUEX:readflag=2" || raw == "SKIP_UNREAD_DOM:readflag=2":
+		return "会话处于标为未读状态(readflag=2)"
+	case raw == "SKIP_UNREAD_VUEX:atreadflag=2" || raw == "SKIP_UNREAD_DOM:atreadflag=2":
+		return "群聊含未读 @我 提醒(atreadflag=2)"
+	case strings.HasPrefix(raw, "SKIP_UNREAD_DOM"):
+		return "页面可见未读红点角标"
+	case strings.HasPrefix(raw, "SKIP_NEW_MSG_RACE:"):
+		return "点击前刚收到最新消息(防竞态吞红点)"
+	case raw == "SKIP_EXACT_ID_NOT_FOUND":
+		return "未匹配到精确会话 ID(禁用同名模糊回退)"
+	default:
+		return raw
+	}
+}
+
+// maybeRunSilentReadLearnLocked scans strictly zero-red-dot already-read private chats and group chats
+// (7-layer physical zero-red-dot shield: full Vuex+DOM unread block, strict group zero-red-dot default,
+// active-chat skip, 90s hot-chat cooldown, single-tick atomic pre-click JS guard, mid-scroll new-msg
+// watchdog, per-chat immediate exit, and inter-chat red-dot/user preemption).
 // Caller MUST hold s.opMu.
 func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 	runCtx, browserCtx context.Context,
@@ -3227,6 +3481,8 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 	grpKWs := ParseKeywordList(cfg.AIReplySilentGroupKeywords)
 	ignores := ParseKeywordList(cfg.AIReplyIgnoreKeywords)
 	grpCooldownSec := int64(cfg.AIReplySilentGroupCooldownMin) * 60
+	hotCooldown := time.Duration(cfg.AIReplySilentHotCooldownSec) * time.Second
+	allowMutedGrpUnread := cfg.AIReplySilentAllowMutedGroupUnread
 
 	type silentTarget struct {
 		chat   UnreadChatItem
@@ -3235,6 +3491,8 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 	}
 	var targets []silentTarget
 	var baselineUpdates []SilentLearnWatermark
+	skippedUnreadCnt := 0
+	lastSkipLabel := ""
 
 	s.mu.Lock()
 	for _, c := range scanRes.Items {
@@ -3244,14 +3502,15 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 		if _, ignored := MatchAnyKeyword(c.Name, ignores); ignored {
 			continue
 		}
+		// Never hijack or scroll a chat currently open in left Chrome!
+		if scanRes.ChatOn != "" && c.ID == scanRes.ChatOn {
+			continue
+		}
 
-		// Target Type 1: Already-read zero-red-dot private chat (NEVER touches unread red-dot private chats!)
+		// Target Type 1: Already-read zero-red-dot private chat (NEVER touches ANY unread/red-dot private chat!)
 		if c.ChatMode == 1 {
 			if !cfg.AIReplySilentLearnEnabled && !isDedicatedSilentMode {
 				continue
-			}
-			if c.NotReadCount > 0 {
-				continue // HARD GUARD: NEVER steal unread private red dots!
 			}
 			hitKw := ""
 			if len(privKWs) > 0 {
@@ -3262,6 +3521,11 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 				}
 			} else if !isDedicatedSilentMode {
 				continue
+			}
+			if c.IsBlockedBySilentUnreadShield(false) {
+				skippedUnreadCnt++
+				lastSkipLabel = fmt.Sprintf("「%s」未读红点(私聊硬拦截)", c.Name)
+				continue // HARD GUARD: NEVER steal unread private red dots (Vuex or DOM or readflag)!
 			}
 			wm, hasWM := s.silentWatermarks[c.ID]
 			if !baselineReady && !forceNow && !hasWM {
@@ -3290,20 +3554,38 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 				continue
 			}
 			isSelfLast := scanRes.CurrUID != "" && c.LastMsgUID != "" && c.LastMsgUID == scanRes.CurrUID
+			// Layer 3: Hot-chat cooldown guard (avoid opening an active live chat where a follow-up burst could be swallowed as read!)
+			if hotCooldown > 0 {
+				if ts, ok := parseTioSendTime(c.SendTime, now.Location()); ok {
+					age := now.Sub(ts)
+					if age >= -30*time.Second && age < hotCooldown {
+						skippedUnreadCnt++
+						lastSkipLabel = fmt.Sprintf("「%s」热聊冷静期(%ds内活跃)", c.Name, cfg.AIReplySilentHotCooldownSec)
+						continue
+					}
+					if !isSelfLast && age >= -30*time.Second && age < 5*time.Minute {
+						skippedUnreadCnt++
+						lastSkipLabel = fmt.Sprintf("「%s」客户刚发消息待人工回复(<5m)", c.Name)
+						continue
+					}
+				}
+			}
 			targets = append(targets, silentTarget{chat: c, hitKw: hitKw, isCust: !isSelfLast})
 			continue
 		}
 
-		// Target Type 2: Muted or already-read group chat / official announcement group
+		// Target Type 2: Already-read group chat / official announcement group (strict zero-red-dot by default!)
 		if c.ChatMode == 2 && cfg.AIReplySilentGroupEnabled {
-			if c.MsgFreeFlag != 1 && c.NotReadCount > 0 {
-				continue
-			}
 			if len(grpKWs) == 0 {
 				continue // Require explicit group keywords for automatic background group scanning
 			}
 			hitKw, ok := MatchAnyKeyword(c.Name, grpKWs)
 			if !ok {
+				continue
+			}
+			if c.IsBlockedBySilentUnreadShield(allowMutedGrpUnread) {
+				skippedUnreadCnt++
+				lastSkipLabel = fmt.Sprintf("「%s」群未读红点(零红点硬拦截)", c.Name)
 				continue
 			}
 			wm, hasWM := s.silentWatermarks[c.ID]
@@ -3325,7 +3607,23 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 			if hasWM && !forceNow && wm.LastGroupScanUnix > 0 && now.Unix()-wm.LastGroupScanUnix < grpCooldownSec && (!cfg.AIReplySilentFullHistory || wm.DeepBackfilled) {
 				continue // Anti-flood group cooldown
 			}
+			if hotCooldown > 0 {
+				if ts, ok := parseTioSendTime(c.SendTime, now.Location()); ok {
+					age := now.Sub(ts)
+					if age >= -30*time.Second && age < hotCooldown {
+						skippedUnreadCnt++
+						lastSkipLabel = fmt.Sprintf("「%s」群热聊冷静期(%ds内活跃)", c.Name, cfg.AIReplySilentHotCooldownSec)
+						continue
+					}
+				}
+			}
 			targets = append(targets, silentTarget{chat: c, hitKw: hitKw})
+		}
+	}
+	if skippedUnreadCnt > 0 {
+		s.status.SilentSkippedUnreadCount += skippedUnreadCnt
+		if lastSkipLabel != "" {
+			s.status.LastSilentSkipReason = lastSkipLabel
 		}
 	}
 	if len(baselineUpdates) > 0 {
@@ -3341,22 +3639,54 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 	s.mu.Unlock()
 
 	if len(baselineUpdates) > 0 && s.bot != nil {
-		s.bot.Log("info", "📚 静默学习水位线基线已建立（共登记 %d 个已读私聊/免打扰群；后续将自动深抓完整历史与新增对话）", len(baselineUpdates))
+		s.bot.Log("info", "📚 静默学习水位线基线已建立（共登记 %d 个零红点已读会话；后续将自动深抓完整历史与新增对话）", len(baselineUpdates))
 	}
 	if len(targets) == 0 {
 		return 0
 	}
 
+	monKWs := ParseKeywordList(cfg.AIReplyKeywords)
 	harvested := 0
 	for i, tg := range targets {
-		if i >= 3 || runCtx.Err() != nil {
+		if harvested >= 3 || i >= 12 || runCtx.Err() != nil {
 			break
 		}
 		if !forceNow && s.bot != nil && s.bot.Viewport != nil && s.bot.Viewport.IsUserRecentlyActive(20*time.Second) {
 			break
 		}
-		if ok := s.harvestSingleSilentChatLocked(runCtx, browserCtx, cfg, tg.chat, tg.hitKw); ok {
+		// Layer 7: Between chats in hybrid mode, yield immediately if a new monitored red dot just arrived!
+		if i > 0 && !isDedicatedSilentMode && len(monKWs) > 0 {
+			if quickScan, qerr := scanChatListFromBrowser(browserCtx); qerr == nil {
+				hasFreshRedDot := false
+				for _, item := range quickScan.Items {
+					if item.ChatMode == 1 && item.HasAnyUnread() {
+						if _, ign := MatchAnyKeyword(item.Name, ignores); !ign {
+							if _, m := MatchAnyKeyword(item.Name, monKWs); m {
+								hasFreshRedDot = true
+								break
+							}
+						}
+					}
+				}
+				if hasFreshRedDot {
+					if s.bot != nil {
+						s.bot.Log("info", "🛡️ [静默学习让路] 检测到新未读客户红点，立刻暂停本轮静默批抓并交还红点监控")
+					}
+					break
+				}
+			}
+		}
+
+		ok, openedWindow := s.harvestSingleSilentChatWithStateLocked(runCtx, browserCtx, cfg, tg.chat, tg.hitKw)
+		if ok {
 			harvested++
+		}
+		// Layer 6: Immediately exit back to idle after EACH single silently-opened chat so no window is ever left open swallowing new red dots!
+		if openedWindow && runCtx.Err() == nil && cfg.AIReplyExitChatAfterReply {
+			userBusy := s.bot != nil && s.bot.Viewport != nil && s.bot.Viewport.IsUserRecentlyActive(20*time.Second)
+			if !userBusy {
+				s.exitActiveChatWindowLocked(runCtx, browserCtx, cfg)
+			}
 		}
 	}
 	if harvested > 0 {
@@ -3364,25 +3694,45 @@ func (s *AutoReplyService) maybeRunSilentReadLearnLocked(
 		s.status.LastSilentScanAt = time.Now().Format("15:04:05")
 		s.status.SilentScannedChats += harvested
 		s.mu.Unlock()
-		if cfg.AIReplyExitChatAfterReply && runCtx.Err() == nil {
-			s.exitActiveChatWindowLocked(runCtx, browserCtx, cfg)
-		}
 	}
 	return harvested
 }
 
-// harvestSingleSilentChatLocked opens one already-read private chat or muted/read group chat,
+// harvestSingleSilentChatLocked opens one already-read zero-red-dot private or group chat,
 // optionally paginates upward to break the 20-message limit, auto-archives the complete transcript
 // to the Private Vault, extracts real human Q&A frequencies into PlaybookBanditStore (for private chats),
 // and feeds the full new conversation in chronological chunks into LearningService.
 // Caller MUST hold s.opMu.
 func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx context.Context, cfg Config, chat UnreadChatItem, hitKw string) bool {
+	ok, _ := s.harvestSingleSilentChatWithStateLocked(runCtx, browserCtx, cfg, chat, hitKw)
+	return ok
+}
+
+func (s *AutoReplyService) harvestSingleSilentChatWithStateLocked(runCtx, browserCtx context.Context, cfg Config, chat UnreadChatItem, hitKw string) (harvested bool, openedWindow bool) {
 	if chat.ID == "" {
-		return false
+		return false, false
 	}
-	if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
-		return false
+	// Pre-check snapshot metadata as defense-in-depth before even touching the browser
+	if chat.IsBlockedBySilentUnreadShield(cfg.AIReplySilentAllowMutedGroupUnread) {
+		s.recordSilentUnreadSkip(chat.Name, "快照检测到未读红点", true)
+		return false, false
 	}
+	// Layer 4: Single-tick synchronous browser atomic guard (0ms TOCTOU gap!) right before clicking!
+	guard := chatOpenGuard{
+		ForbidUnread:          true,
+		AllowMutedGroupUnread: cfg.AIReplySilentAllowMutedGroupUnread,
+		ExpectedLastMid:       strings.TrimSpace(chat.LastMsgID),
+		RequireExactID:        true,
+	}
+	_, skippedReason, err := openChatByIDInBrowserWithGuard(runCtx, browserCtx, chat.ID, chat.Name, guard)
+	if skippedReason != "" {
+		s.recordSilentUnreadSkip(chat.Name, formatSilentSkipReasonCN(skippedReason), true)
+		return false, false
+	}
+	if err != nil {
+		return false, false
+	}
+	openedWindow = true
 
 	s.mu.Lock()
 	prevWM, hasPrevWM := s.silentWatermarks[chat.ID]
@@ -3402,6 +3752,7 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 
 	pagesLoaded := 0
 	yieldedMidScroll := false
+	newMsgMidScroll := false
 	if cfg.AIReplySilentFullHistory {
 		maxPages := cfg.AIReplySilentMaxPages
 		if maxPages <= 0 {
@@ -3423,7 +3774,14 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 			return false
 		}
 		var loadedCount int
-		pagesLoaded, loadedCount = loadFullChatHistoryInBrowser(runCtx, browserCtx, chat.ID, maxPages, maxMsgs, stopBeforeMid, shouldYield)
+		pagesLoaded, loadedCount, newMsgMidScroll = loadFullChatHistoryInBrowser(runCtx, browserCtx, chat.ID, maxPages, maxMsgs, stopBeforeMid, shouldYield)
+		if newMsgMidScroll {
+			yieldedMidScroll = true
+			s.recordSilentUnreadSkip(chat.Name, "翻页期间检测到新消息到达，已立刻停翻退窗防吞红点", false)
+			if s.bot != nil {
+				s.bot.Log("warn", "🛡️ [静默学习看门狗] 深抓「%s」期间收到最新消息，已立即终止翻页并退出窗口，请人工留意该客户消息！", chat.Name)
+			}
+		}
 		if maxMsgs > fetchCnt {
 			fetchCnt = maxMsgs
 		}
@@ -3437,7 +3795,7 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 
 	scraped, err := scrapeActiveChatMessages(browserCtx, fetchCnt)
 	if err != nil || len(scraped.Messages) == 0 {
-		return false
+		return false, openedWindow
 	}
 	chatName := strings.TrimSpace(chat.Name)
 	if chatName == "" {
@@ -3601,7 +3959,7 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 		totalArchived = len(scraped.Messages)
 	}
 	deepBackfilled := prevWM.DeepBackfilled
-	if cfg.AIReplySilentFullHistory && !yieldedMidScroll && runCtx.Err() == nil {
+	if cfg.AIReplySilentFullHistory && !yieldedMidScroll && !newMsgMidScroll && runCtx.Err() == nil {
 		deepBackfilled = true
 	}
 	lastDistilled := strings.TrimSpace(scraped.Messages[len(scraped.Messages)-1].Mid)
@@ -3628,15 +3986,15 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 	if s.bot != nil && (addedMsgs > 0 || pbRecorded > 0 || chunksQueued > 0 || pagesLoaded > 0) {
 		kindLabel := "已读无红点私聊"
 		if chatType == "group" {
-			kindLabel = "免打扰/已读群聊"
+			kindLabel = "已读无红点群聊"
 		}
-		s.bot.Log("ok", "📚 深抓完整历史完成（%s「%s」）：翻页 +%d 页共抓 %d 条，新增归档 %d 条，提取干净问答 %d 轮，切分 %d 段送 AI 分类吸收",
+		s.bot.Log("ok", "📚 [静默学习] 深抓完整历史完成（%s「%s」）：翻页 +%d 页共抓 %d 条，新增归档 %d 条，提取干净问答 %d 轮，切分 %d 段送 AI 分类吸收",
 			kindLabel, chatName, pagesLoaded, len(scraped.Messages), addedMsgs, pbRecorded, chunksQueued)
 	}
-	return true
+	return true, openedWindow
 }
 
-// ScanSilentReadCandidates lists recently active already-read private chats & muted/read groups (default 7 days)
+// ScanSilentReadCandidates lists recently active already-read zero-red-dot private & group chats (default 7 days)
 // without opening any window (zero interference), so the user can batch-harvest history into Vault & Playbook.
 func (s *AutoReplyService) ScanSilentReadCandidates(ctx context.Context, cfg Config, days int) ([]SilentScanCandidate, error) {
 	cfg.Normalize()
@@ -3678,14 +4036,11 @@ func (s *AutoReplyService) ScanSilentReadCandidates(ctx context.Context, cfg Con
 		if _, ignored := MatchAnyKeyword(c.Name, ignores); ignored {
 			continue
 		}
-		// Never touch unread private red dots!
-		if c.ChatMode == 1 && c.NotReadCount > 0 {
-			continue
-		}
-		if c.ChatMode == 2 && c.MsgFreeFlag != 1 && c.NotReadCount > 0 {
-			continue
-		}
 		if c.ChatMode != 1 && c.ChatMode != 2 {
+			continue
+		}
+		// Strict zero-red-dot shield across BOTH private and group chats!
+		if c.IsBlockedBySilentUnreadShield(cfg.AIReplySilentAllowMutedGroupUnread) {
 			continue
 		}
 		if ts, ok := parseTioSendTime(c.SendTime, followUpNow().Location()); ok && ts.Before(cutoff) {
@@ -3730,13 +4085,13 @@ func (s *AutoReplyService) ScanSilentReadCandidates(ctx context.Context, cfg Con
 	return out, nil
 }
 
-// HarvestSilentReadChats batch-reads selected already-read private chats & muted/read groups,
+// HarvestSilentReadChats batch-reads selected already-read zero-red-dot private & group chats,
 // auto-uploads complete transcripts to Private GitHub Vault, records human reply frequencies,
 // and optionally triggers AI self-evolution proposal distillation immediately.
 func (s *AutoReplyService) HarvestSilentReadChats(ctx context.Context, cfg Config, chatIDs []string, triggerDigest bool) (int, AutoReplySnapshot, error) {
 	cfg.Normalize()
 	if len(chatIDs) == 0 {
-		return 0, s.Snapshot(), errors.New("请先勾选至少 1 个已读私聊或免打扰群会话")
+		return 0, s.Snapshot(), errors.New("请先勾选至少 1 个已读私聊或群聊会话")
 	}
 	if len(chatIDs) > 20 {
 		chatIDs = chatIDs[:20]
@@ -3767,11 +4122,17 @@ func (s *AutoReplyService) HarvestSilentReadChats(ctx context.Context, cfg Confi
 		if !ok {
 			continue
 		}
-		if c.ChatMode == 1 && c.NotReadCount > 0 {
-			continue // Never steal unread private red dots!
+		// Strict zero-red-dot shield across BOTH private and group chats!
+		if c.IsBlockedBySilentUnreadShield(cfg.AIReplySilentAllowMutedGroupUnread) {
+			s.recordSilentUnreadSkip(c.Name, "7天补学跳过未读红点会话", true)
+			continue
 		}
-		if s.harvestSingleSilentChatLocked(ctx, browserCtx, cfg, c, "历史补学") {
+		okH, openedWindow := s.harvestSingleSilentChatWithStateLocked(ctx, browserCtx, cfg, c, "历史补学")
+		if okH {
 			harvested++
+		}
+		if openedWindow && ctx.Err() == nil && cfg.AIReplyExitChatAfterReply {
+			s.exitActiveChatWindowLocked(ctx, browserCtx, cfg)
 		}
 	}
 	if harvested > 0 {
@@ -3779,9 +4140,6 @@ func (s *AutoReplyService) HarvestSilentReadChats(ctx context.Context, cfg Confi
 		s.status.LastSilentScanAt = time.Now().Format("15:04:05")
 		s.status.SilentScannedChats += harvested
 		s.mu.Unlock()
-		if cfg.AIReplyExitChatAfterReply && ctx.Err() == nil {
-			s.exitActiveChatWindowLocked(ctx, browserCtx, cfg)
-		}
 	}
 	s.opMu.Unlock()
 
@@ -3812,7 +4170,7 @@ func (s *AutoReplyService) exitActiveChatWindowLocked(runCtx, browserCtx context
 		return
 	}
 
-	s.bot.Log("info", "🔄 回复/读稿完成，自动刷新退出当前聊天窗口以恢复红点提示...")
+	s.bot.Log("info", "🔄 读稿/静默采集完成，自动刷新退出当前聊天窗口以恢复红点提示...")
 	relCtx, relCancel := context.WithTimeout(browserCtx, 15*time.Second)
 	stopWatch := context.AfterFunc(runCtx, relCancel)
 	err := chromedp.Do(relCtx, chromedp.Reload())
@@ -3837,12 +4195,23 @@ func (s *AutoReplyService) exitActiveChatWindowLocked(runCtx, browserCtx context
 // captureManualLeftIMReplyLocked scrapes a chat where the human just typed a direct reply in the left IM,
 // auto-archives it to the Private Vault, records human reply frequency in PlaybookBanditStore,
 // records the Q&A pair for hourly AI learning, and resolves any stale pending card for that customer.
+// Uses the single-tick atomic zero-red-dot guard so it NEVER steals a newly-arrived unread message!
 // Caller must hold s.opMu.
 func (s *AutoReplyService) captureManualLeftIMReplyLocked(runCtx, browserCtx context.Context, chat UnreadChatItem, hitKw string) {
 	if s.Learning == nil || chat.ID == "" {
 		return
 	}
-	if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
+	_, skippedReason, err := openChatByIDInBrowserWithGuard(runCtx, browserCtx, chat.ID, chat.Name, chatOpenGuard{
+		ForbidUnread:          true,
+		AllowMutedGroupUnread: false,
+		ExpectedLastMid:       strings.TrimSpace(chat.LastMsgID),
+		RequireExactID:        true,
+	})
+	if skippedReason != "" {
+		s.recordSilentUnreadSkip(chat.Name, "后台捕获人工回复时拦截红点："+formatSilentSkipReasonCN(skippedReason), true)
+		return
+	}
+	if err != nil {
 		return
 	}
 	scraped, err := scrapeActiveChatMessages(browserCtx, 16)
@@ -4079,7 +4448,7 @@ func (s *AutoReplyService) processMatchedChatLocked(
 	if !isDryRun && (s.IsSilentLearnOnly() || cfg.AIReplyMode == "silent_learn") {
 		return ReplyDraftItem{}
 	}
-	s.bot.Log("info", "🤖 命中红点客户「%s」（关键词：%s，未读 %d 条），正在抓取近 %d 条记录...", chat.Name, hitKw, chat.NotReadCount, cfg.AIReplyHistoryCount)
+	s.bot.Log("info", "🔴 [红点监听读稿] 命中红点客户「%s」（关键词：%s，未读 %d 条），正在抓取近 %d 条记录生成建议...", chat.Name, hitKw, chat.NotReadCount, cfg.AIReplyHistoryCount)
 
 	if !isDryRun && chat.ID != "" {
 		if _, err := openChatByIDInBrowser(runCtx, browserCtx, chat.ID, chat.Name); err != nil {
@@ -5465,7 +5834,15 @@ func (s *AutoReplyService) processFollowUpCandidateLocked(
 	cand FollowUpCandidate,
 	autoSend bool,
 ) ReplyDraftItem {
-	openedName, err := openChatByIDInBrowser(runCtx, browserCtx, cand.ChatID, cand.ContactName)
+	openedName, skippedReason, err := openChatByIDInBrowserWithGuard(runCtx, browserCtx, cand.ChatID, cand.ContactName, chatOpenGuard{
+		ForbidUnread:          true,
+		AllowMutedGroupUnread: false,
+		RequireExactID:        true,
+	})
+	if skippedReason != "" {
+		s.recordSilentUnreadSkip(cand.ContactName, "主动回访前检测到新红点已让路："+formatSilentSkipReasonCN(skippedReason), true)
+		return ReplyDraftItem{}
+	}
 	if err != nil {
 		s.bot.Log("warn", "🔔 打开静默客户「%s」会话失败: %v", cand.ContactName, err)
 		return ReplyDraftItem{}

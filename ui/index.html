@@ -3397,7 +3397,7 @@
                 </button>
               </div>
               <div id="aiSilentLockBanner" class="hidden" style="padding:7px 9px;border-radius:9px;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.35);color:#065f46;font-size:11.5px;font-weight:700;line-height:1.45;">
-                🔒 静默扫描学习模式已开启（已物理锁死绝对禁发）：绝不擅自回复消息、不碰未读红点，持续静默采集已读私聊与免打扰群 → 全自动上传私有仓库 → 统计人工真实回复频次与概率。
+                🔒 静默扫描学习模式已开启（物理禁发 + 7 重零红点护盾）：绝不擅自回复、单帧原子拦截私聊/群聊/免打扰群一切未读红点与热聊会话，每读完 1 个即刻退窗防吞红点。<span id="aiSilentShieldCounter" style="display:inline-block;margin-left:4px;color:#047857;"></span>
               </div>
               <div class="ai-sub-actions">
                 <button type="button" id="btnAIScanNow" class="btn btn-outline btn-xs" onclick="scanAIReplyNow()" title="立刻扫描一次左侧未读红点列表">立即扫描红点</button>
@@ -3502,9 +3502,9 @@
                   <input type="checkbox" id="ai_reply_auto_start_monitor" checked />
                   <span>🛡️ 启动桌面端自动开启红点监控（仅安全出选项，绝不擅自回复）</span>
                 </label>
-                <label class="check-item">
+                <label class="check-item" title="仅「启动 AI 红点监听」生效；「静默学习」永远受 7 重物理护盾保护，绝不点开任何未读红点">
                   <input type="checkbox" id="ai_reply_auto_open_in_draft" checked />
-                  <span>草稿模式自动读取聊天并预生成草稿（取消则保留原红点）</span>
+                  <span>红点监听自动点开命中客户生成大窗建议（取消则保留左屏原红点；静默学习永不点红点）</span>
                 </label>
                 <label class="check-item">
                   <input type="checkbox" id="ai_reply_exit_chat_after_reply" checked />
@@ -3942,7 +3942,7 @@
                     <input type="checkbox" id="ai_reply_silent_full_history" checked />
                     <span>📚 突破 20 条限制：自动向上翻页深抓完整聊天历史并分段全量吸收</span>
                   </label>
-                  <div class="row-2" style="gap:6px;">
+                  <div class="row-2" style="grid-template-columns:1fr 1fr 94px;gap:6px;">
                     <div>
                       <label class="field-label" title="首次深抓时单会话最多向上翻多少页（每页约 20 条，默认 20 页）">单会话最大翻页(页)</label>
                       <input type="number" id="ai_reply_silent_max_pages" min="1" max="50" value="20" />
@@ -3951,10 +3951,18 @@
                       <label class="field-label" title="单会话深抓消息条数上限（40~1000 条，默认 400 条）">单会话深抓上限(条)</label>
                       <input type="number" id="ai_reply_silent_max_messages" min="40" max="1000" value="400" />
                     </div>
+                    <div>
+                      <label class="field-label" title="跳过最近 N 秒内刚发过消息的热聊会话，防止深抓翻页期间吞掉对方追问红点（默认 90 秒）">热聊冷静(秒)</label>
+                      <input type="number" id="ai_reply_silent_hot_cooldown_sec" min="0" max="600" value="90" />
+                    </div>
                   </div>
                   <label class="check-item" style="color:#6d28d9;font-weight:700;">
                     <input type="checkbox" id="ai_reply_silent_group_enabled" checked />
-                    <span>静默采集免打扰 / 已读群聊与官方通知群（归档全群记录 + 提炼群讲话）</span>
+                    <span>静默采集已读无红点群聊与官方通知群（归档全群记录 + 提炼群讲话）</span>
+                  </label>
+                  <label class="check-item" style="color:#64748b;font-size:11.5px;" title="默认严格关闭：保证私聊、普通群、免打扰群一律零触碰任何未读红点；仅当你明确希望自动点开免打扰群小红点采集通知时才开启">
+                    <input type="checkbox" id="ai_reply_silent_allow_muted_group_unread" />
+                    <span>高级：允许静默学习点开带小红点的免打扰群（默认关闭 · 严守全零红点）</span>
                   </label>
                   <div class="row-2" style="grid-template-columns:1fr 86px;align-items:end;">
                     <div>
@@ -6571,7 +6579,9 @@ function doPost(e) {
         ai_reply_silent_full_history: chkVal('ai_reply_silent_full_history', true),
         ai_reply_silent_max_pages: numVal('ai_reply_silent_max_pages', 20, 1, 50),
         ai_reply_silent_max_messages: numVal('ai_reply_silent_max_messages', 400, 40, 1000),
+        ai_reply_silent_hot_cooldown_sec: numVal('ai_reply_silent_hot_cooldown_sec', 90, 0, 600),
         ai_reply_silent_group_enabled: chkVal('ai_reply_silent_group_enabled', true),
+        ai_reply_silent_allow_muted_group_unread: chkVal('ai_reply_silent_allow_muted_group_unread', false),
         ai_reply_silent_group_keywords: strVal('ai_reply_silent_group_keywords'),
         ai_reply_silent_group_cooldown_min: numVal('ai_reply_silent_group_cooldown_min', 20, 5, 240),
         ai_reply_vault_auto_upload: chkVal('ai_reply_vault_auto_upload', true),
@@ -6722,7 +6732,9 @@ function doPost(e) {
         setChk('ai_reply_silent_full_history', cfg.ai_reply_silent_full_history !== false);
         setEl('ai_reply_silent_max_pages', cfg.ai_reply_silent_max_pages ?? 20);
         setEl('ai_reply_silent_max_messages', cfg.ai_reply_silent_max_messages ?? 400);
+        setEl('ai_reply_silent_hot_cooldown_sec', cfg.ai_reply_silent_hot_cooldown_sec ?? 90);
         setChk('ai_reply_silent_group_enabled', cfg.ai_reply_silent_group_enabled !== false);
+        setChk('ai_reply_silent_allow_muted_group_unread', !!cfg.ai_reply_silent_allow_muted_group_unread);
         setEl('ai_reply_silent_group_keywords', cfg.ai_reply_silent_group_keywords || '');
         setEl('ai_reply_silent_group_cooldown_min', cfg.ai_reply_silent_group_cooldown_min ?? 20);
         setChk('ai_reply_vault_auto_upload', cfg.ai_reply_vault_auto_upload !== false);
@@ -7987,6 +7999,14 @@ function doPost(e) {
       const lockBanner = document.getElementById('aiSilentLockBanner');
       if (lockBanner) {
         lockBanner.classList.toggle('hidden', !aiSilentLearnRunning);
+        const shieldEl = document.getElementById('aiSilentShieldCounter');
+        if (shieldEl) {
+          const skipCnt = st.silent_skipped_unread_count || 0;
+          const skipReason = st.last_silent_skip_reason ? (' · 最近：' + st.last_silent_skip_reason) : '';
+          shieldEl.textContent = skipCnt > 0
+            ? ('🛡️ 已拦截跳过红点/热聊 ' + skipCnt + ' 次' + skipReason)
+            : '🛡️ 护盾待命中（已安全拦截 0 次红点）';
+        }
       }
 
       const stText = document.getElementById('aiWatcherStateText');
@@ -8004,8 +8024,10 @@ function doPost(e) {
       if (statsEl) {
         const pendingTotal = (st.pending_review || 0) + (st.needs_human_count || 0);
         const silentCnt = st.silent_scanned_chats || 0;
+        const skipCnt = st.silent_skipped_unread_count || 0;
         const silentPart = silentCnt > 0 ? (' · 静默学 <b>' + silentCnt + '</b>') : '';
-        statsEl.innerHTML = '待审 <b>' + pendingTotal + '</b> · 已发 <b>' + (st.sent_count || 0) + '</b>' + silentPart;
+        const shieldPart = skipCnt > 0 ? (' · 护盾拦红点 <b>' + skipCnt + '</b>') : '';
+        statsEl.innerHTML = '待审 <b>' + pendingTotal + '</b> · 已发 <b>' + (st.sent_count || 0) + '</b>' + silentPart + shieldPart;
       }
       updateAIOnlineAccountPill();
 
