@@ -1,7 +1,7 @@
 # AutoChat (`autochat-im`) 项目工程记忆 · 唯一事实来源
 
 > **最后更新**：2026-12-05  
-> **当前最新正式版**：`v2.2.0`（commit `0679007`，tag `v2.2.0`，GitHub Actions Run `#47509552950`；紧接 `v2.1.1` commit `5705be5`）  
+> **当前最新正式版**：`v2.2.1`（commit `545fc16`，tag `v2.2.1`，GitHub Actions Run `#47513308716`；紧接 `v2.2.0` commit `0679007`）  
 > **仓库属性**：`PUBLIC`（用于 Windows / Linux 客户端免 Token 在线自动更新，**严格零敏感信息、零凭据、零私有业务数据**）  
 > **私有运维记忆位置**：`qianshou330-cyber/autochat-ops-private`（`PRIVATE`，仅存放非明文密码的云端拓扑、共存服务保护约定与线上知识库盘点）
 
@@ -16,9 +16,9 @@
   - Windows 64 位单文件桌面版 `AutoChat.exe`（`-ldflags "-s -w -H windowsgui -X main.AppVersion=X.Y.Z"`）
   - Linux 64 位 24×7 云端托管版 `autochat-linux-amd64`（`--server --data-dir <DIR> --listen 0.0.0.0:18080` + `AUTOCHAT_AUTH_PASS`）
   - 自动更新清单 `latest.json`（含双平台下载地址与 SHA-256，由 `.github/workflows/` 在推送 `v*` tag 时自动构建发布）
-- **最新 `v2.2.0` 官方产物校验**：
-  - Windows `AutoChat.exe` SHA-256：`039b24b3d2fdc69d0a9eb4e8a5e53222aef3040a499b060e8fe4591a3b63c180`
-  - Linux `autochat-linux-amd64` SHA-256：`24b22d922ddb3705afbe928ce72fed421bb39fb048092d1755bb8d3bcfeadf52`
+- **最新 `v2.2.1` 官方产物校验**：
+  - Windows `AutoChat.exe` SHA-256：`04eb4672384874b43b8dc3c4247d5091ee711b89ebb93b4e37b43e181858f7ad`
+  - Linux `autochat-linux-amd64` SHA-256：`b5a6292cc1ae5f577f6b04455437ea652f5899e7066e7662259bb13846b5aef8`
 
 ---
 
@@ -42,7 +42,7 @@
 | `browser.go` / `envcheck.go` / `viewport.go` | 双轨浏览器探测与启动、便携版 Chrome 国内镜像自动下载、左屏实时可视化推流、空闲降频节能与 `IsUserRecentlyActive` 人工操作让路检测 |
 | `avatars.go` / `nicks.go` / `dining.go` | 本地头像库、双昵称库（300 零重复）与聚餐图无水印采集/一键发群 |
 | `updater.go` | GitHub Releases `latest.json` 检查、每 20 分钟后台巡检、SHA-256 校验与原子替换自重启 |
-| `ui/index.html` | 单文件「清透点阵白」Mindmap 6 导轨工作台（默认「① 人工选发学习(默认)」0自发、突破 20 条全量翻页深抓开关与页数/条数上限、0 冲突全自动入库与 Q&A 自动合并开关、「⚡ 已自动同步服务器/仓库」徽章+一键回滚、「📄 复制知识总文档」按钮、启动 3 秒优先从服务器拉取开关、多选项卡片与单条屏蔽、一键净化脏话术库与免口令云端快捷绑定卡片） |
+| `ui/index.html` | 单文件「清透点阵白」Mindmap 6 导轨工作台（**`v2.2.1` 大屏醒目「人工话术建议选发台」`#aiReplySpotlightModal` 支持贴右宽屏无遮挡直点左屏 / 居中超大屏双视图一键切换、新红点自动弹出+双音轻提示、全页签置顶玫瑰红暖橙待选横幅 `#aiPendingAlertBar` 与顶栏脉冲按钮 `#btnHeaderPendingReplies`、防 flex-shrink 挤压扩容侧栏队列 `#node-ai-queue`、`Alt+1~4`/`Ctrl+Enter`/`Esc` 严守 IME 防误发**；默认「① 人工选发学习(默认)」0自发、全量翻页深抓、0 冲突全自动入库、启动 3 秒优先从服务器拉取与免口令云端快捷绑定） |
 | `*_test.go` | 全量单元测试与竞态测试，核心 AI 回归位于 `autoreply_test.go`（截至 `TestV220FullHistoryAutoLearnAndServerFirstSync`） |
 
 ---
@@ -100,6 +100,7 @@
 10. **Gemini 3+/4 思考模型参数坑**：设 `thinkingLevel: "LOW"` + `4096` + 跳过 `p.Thought == true` 片段 + HTTP 400 自动剥离重试。
 11. **Linux 云端权限坑**：root 替换 `/opt/autochat/autochat` 或修改配置/密钥后务必 `chown autochat:autochat` + `chmod 600 config.json .vault_ssh_key`。
 12. **Google Drive CLI 导出子命令**：使用 `gdrive readonly export <ID> <OUT> --format md`。
+13. **侧栏 `.card-grow` 在多折叠节点共存时的 `flex-shrink` 挤压坑（`v2.2.1` 实机截图发现并根治）**：`.card-grow` 设 `flex: 1; min-height: 230px` 时，若上方 `#node-ai-ctrl` 展开，纵向滚动容器内的 `#node-ai-queue` 会被压缩至 `230px`（内层列表仅剩 ~140px）；必须为 `#node-ai-queue:not(.collapsed)` 显式设置 `flex: 0 0 auto; min-height: 460px;` 与 `#aiDraftList { min-height: 380px; max-height: 66vh; }`，并用无头 Chrome 断言实测渲染高度 `>= 360px`（实测 `594px`）。
 
 ---
 
@@ -127,6 +128,7 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 
 ## 六、版本演进日志与当前待办
 
+- `v2.2.1`（2026-12-05，`545fc16`）：大屏醒目「人工话术建议选发台」UI/UX 全面升级——新增全页签置顶高对比度玫瑰红→暖橙提醒横幅 `#aiPendingAlertBar` 与顶栏脉冲按钮 `#btnHeaderPendingReplies`（任何页签绝不漏看）；新增大屏浮窗 `#aiReplySpotlightModal` 支持双形态一键切换并持久化偏好：**默认「◨ 贴右宽屏大窗」（`840px` 宽、背景 `pointer-events: none` 透明无遮挡，左侧 42% 实时 IM 画面清晰可见且直接可点可滚）**与 **「⛶ 居中超大屏」（`1160px` 左右分栏：待选客户队列 + 巨幅候选话术卡）**；新客户待选话术到达自动弹出并播放柔和 Web Audio 双音提示（界面一键开关、绝不打断正在编辑的客户、发完顺滑切下一位、清空自动收起）；客户原话 `15.5px` 暖色大卡、候选话术 `15px` 分段气泡可视化预览、`38px` 翡翠绿高对比主按钮「⚡ 选这条并发送」、`112px` 大号微调框（与侧栏共享 `aiDraftEditBuffers` 实时双向同步，支持 `Alt+1~4`/`Ctrl+Enter`/`Esc` 并严守 `e.isComposing || e.keyCode === 229` 中文输入法防误发）；同步根治右侧侧栏 `#node-ai-queue` 被 `flex-shrink` 挤压的隐患（实测 `594px` 大视野 + 工具栏与卡片 `🔍 大窗选发` 入口）；经真实无头 Chrome（`1440×900`）全链路交互与视觉截图验收零报错。
 - `v2.2.0`（2026-12-05，`0679007`）：突破 20 条全量历史深抓 + 0 红线冲突全自动分类提炼入库 + 「优先从服务器拉取 · 优先备份到服务器」双向架构——新增 `loadFullChatHistoryInBrowser` 智能向上翻页引擎（默认 20 页 / 400 条、最高 1,000 条，`DeepBackfilled` 水位线首次全量回溯、后续增量遇旧水位线 0 翻页秒停，用户触屏 20s 即让路）；完整新增对话按 45 条 / 3,200 字有序分段送 `GenerateLearningDigestV2`（单样本 3,600 字 / 总预算 18,000 字，本地红线哨兵同审 `Markdown`、`KnowledgeQAs`、`PlaybookExamples`）；默认开启 `AIReplyLearnAutoPublish=true` + `AIReplyLearnAutoSyncQAs=true` + 15 分钟/满 3 段智能调度：0 红线冲突自动发布并写入分类仓库文档（`knowledge_qa.md`、`scene_playbooks.md`、`briefings/*.md`、`customer_profiles/*.md` 与汇总总文档 **`knowledge/ALL_KNOWLEDGE_DOC.md`**）、去重合并 `QuickQAs`（上限 50）与 `DailyBriefings`、注入纯净话术选项库（`ObservedCount=1, PickCount=0`，严守 `draft` 零擅自回复铁律），有冲突自动拦停待核对且自动发布项均支持 1 秒一键撤销回滚；新增 **`POST /api/ai/knowledge/sync`**、**`GET /api/ai/knowledge/master-doc`**、`SyncKnowledgeServerFirst`、`MergeLearnedMemoryMarkdown` 与桌面启动 3s 自动优先从服务器拉取最新知识（绝不覆盖本机路径/断点/账号密码）；反转 `syncAllViaCloudRelay` 为 **先 `relay-pull` 拉全量私聊/群聊/话术/分类文档 → 再 `relay-push` 备份增量到服务器**；新增实机无头 Chrome 65 条分页 E2E 回归测试 `TestV220FullHistoryAutoLearnAndServerFirstSync`。
 - `v2.1.1`（2026-12-05，`5705be5`）：话术库清洗纪元与防回流加固——为 `PlaybookBank` 新增 `purged_at` 清洗纪元与 `deleted_scene_ids` 墓碑，`mergePlaybookBanks` 在多端/云端/GitHub 双向合并时自动将旧版 `silent_human` `PickCount` 迁入 `ObservedCount`、剔除脏选项并严禁旧端复活已清理脏场景；旧版升级首次启动自动保存 `.bak.pre_v211` 并一次性净化历史脏库；补齐 `TestV210` 防回流/墓碑/启动自净化回归测试。
 - `v2.1.0`（2026-12-05，`6ed3356`）：自动采集学习深度净化 + 默认「① 人工选发学习(默认)」零自发模式——默认 `AIReplyMode = "draft"`（0 擅自回复）与桌面安全自动监控红点开关 `AIReplyAutoStartMonitor = true`（仅桌面端且处于 `draft` 模式生效，云端永不自启防顶号）；`ExtractHumanQATurns` 增加 15 分钟同方分窗与 30 分钟跨日/长间隔断链防错配；5 层通用话术净化守卫（拦系统通知/纯媒体占位/手机号/验证码/特定客户姓氏称呼/寒暄碎片）+ 90+ 语义领域锚点门禁；`ObservedCount` 与 `PickCount` 双计数彻底分离（静默采集绝不替人工毕业）；`LearningService.ApproveProposal` 自动把审批通过的 `PlaybookExamples` 注入候选选项库；新增 `POST /api/ai/playbook/cleanup` 与 UI「🧹 净化脏话术库」按钮、多选项卡片显示静默观察次数与单条「🚫 屏蔽」按钮；新增 `TestV210CleanSilentLearnAndDefaultOptionClickMode`。
@@ -142,6 +144,6 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 - `v1.0.0 ~ v1.5.6`（2026-11-29 ~ 2026-12-02）：双轨 Chrome 零白屏、Mindmap 6 导轨 UI、千号断点续跑防卡死、头像/昵称/聚餐发图、云端 24×7 模式与双向增量同步、AI 红点监听与每小时人工回复学习进化。
 
 ### 当前待办
-- [ ] （推荐）Windows 桌面端点击「检查更新」升级至 **`v2.2.0`**（升级后启动 3 秒内自动优先从服务器拉取最新全部私聊/群聊、10 条高权 Q&A、8 条硬红线、纯净话术库与分类知识总文档，并在静默学习时自动突破 20 条上限向上翻页补抓完整历史聊天！）。
-- [ ] （可选）在 Google Docs 主文档中部署内置的 24 行 Apps Script 并将地址填入云端配置，即可让 `v2.2.0` 全自动提炼成果零人工干预直写回 Google 文档。
-- [ ] （可选）在后续版本考虑在草稿审核卡片中增加可折叠的 `🧠 AI 内部审题（thought）` 透视徽章（仅管理员可见，绝不发给客户）。
+- [ ] （推荐）Windows 桌面端点击「检查更新」升级至 **`v2.2.1`**（立即解锁大屏醒目「人工话术建议选发台」、全页签置顶红橙待选提醒横幅与无遮挡贴右看左屏选发，同时继承 `v2.2.0` 启动 3 秒优先从服务器拉取全部最新知识与全量翻页深抓能力！）。
+- [ ] （可选）在 Google Docs 主文档中部署内置的 24 行 Apps Script 并将地址填入云端配置，即可让全自动提炼成果零人工干预直写回 Google 文档。
+- [ ] （可选）在后续版本考虑在草稿审核卡片与大屏选发台中增加可折叠的 `🧠 AI 内部审题（thought）` 透视徽章（仅管理员可见，绝不发给客户）。
