@@ -1836,30 +1836,43 @@
     .ai-draft-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
       flex: 1;
-      min-height: 120px;
-      max-height: 360px;
+      min-height: 200px;
+      max-height: 62vh;
       overflow-y: auto;
-      padding-right: 2px;
+      padding-right: 3px;
+    }
+    #node-ai-queue:not(.collapsed) {
+      flex: 0 0 auto;
+      min-height: 460px;
+    }
+    #node-ai-queue:not(.collapsed) #aiDraftList {
+      min-height: 380px;
+      max-height: 66vh;
     }
     .ai-draft-card {
       border: 1.5px solid var(--rp-border);
-      border-radius: 12px;
+      border-radius: 13px;
       background: #ffffff;
-      padding: 8px 9px;
+      padding: 10px 11px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      transition: border-color 0.15s ease;
+      gap: 7px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .ai-draft-card.is-human, .ai-draft-card.is-risk {
       border-color: #f59e0b;
+      border-left: 4px solid #f59e0b;
       background: #fffbeb;
+      box-shadow: 0 4px 14px rgba(245, 158, 11, 0.12);
     }
     .ai-draft-card.is-pending {
       border-color: #fb7185;
-      background: #fff1f2;
+      border-left: 4px solid #e11d48;
+      background: #fff5f6;
+      box-shadow: 0 4px 14px rgba(225, 29, 72, 0.11);
     }
     .ai-draft-card.is-sent {
       border-color: #bbf7d0;
@@ -1877,22 +1890,22 @@
       gap: 6px;
     }
     .ai-draft-name {
-      font-size: 12px;
+      font-size: 13.5px;
       font-weight: 800;
       color: var(--text);
-      line-height: 1.35;
-      word-break: break-all;
+      line-height: 1.38;
+      word-break: break-word;
     }
     .ai-draft-tags {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       flex-wrap: wrap;
     }
     .ai-tag {
-      font-size: 10px;
+      font-size: 10.5px;
       font-weight: 700;
-      padding: 1px 6px;
+      padding: 2px 7px;
       border-radius: 999px;
       background: #f1f5f9;
       color: #475569;
@@ -1935,7 +1948,7 @@
     .ai-fu-name { font-size: 12.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ai-fu-snippet { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ai-fu-tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-    .ai-draft-card.is-followup { border-left: 3px solid #7c3aed; }
+    .ai-draft-card.is-followup { border-left: 4px solid #7c3aed; }
     .ai-mem-test-box {
       border: 1px dashed #67e8f9;
       background: #f8fdff;
@@ -1992,35 +2005,37 @@
       word-break: break-word;
     }
     .ai-draft-cust {
-      font-size: 11.5px;
-      color: #334155;
-      background: rgba(248, 250, 252, 0.92);
-      border: 1px solid var(--rp-border);
-      border-radius: 8px;
-      padding: 5px 7px;
-      line-height: 1.45;
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      border-left: 3px solid #f97316;
+      border-radius: 9px;
+      padding: 7px 9px;
+      line-height: 1.5;
       white-space: pre-wrap;
       word-break: break-word;
     }
     .ai-draft-reason {
-      font-size: 10.5px;
+      font-size: 11.5px;
       color: var(--muted);
-      line-height: 1.4;
+      line-height: 1.45;
     }
     .ai-draft-edit {
-      min-height: 62px !important;
-      font-size: 12px !important;
+      min-height: 82px !important;
+      font-size: 13.5px !important;
       background: #ffffff !important;
-      line-height: 1.5;
+      line-height: 1.55;
     }
     .ai-draft-actions {
       display: flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
       flex-wrap: wrap;
     }
     .ai-draft-ctx summary {
-      font-size: 10.5px;
+      font-size: 11.5px;
       font-weight: 700;
       color: #475569;
       cursor: pointer;
@@ -2028,17 +2043,584 @@
     }
     .ai-draft-ctx-body {
       margin-top: 4px;
-      max-height: 130px;
+      max-height: 160px;
       overflow-y: auto;
       background: #f8fafc;
       border: 1px solid var(--rp-border);
-      border-radius: 7px;
-      padding: 5px 7px;
-      font-size: 10.5px;
-      line-height: 1.45;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      line-height: 1.5;
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 4px;
+    }
+
+    /* ---- v2.2.1 Global Prominent Pending-Reply Alert Banner & Header Pill ---- */
+    @keyframes aiReplyPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.45); }
+      50% { box-shadow: 0 0 0 7px rgba(225, 29, 72, 0); }
+    }
+    @keyframes aiDotPulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.35); opacity: 0.72; }
+    }
+    .header-reply-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1.5px solid #e11d48;
+      background: linear-gradient(135deg, #e11d48, #f97316);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform 0.14s ease, filter 0.14s ease;
+      animation: aiReplyPulse 1.8s infinite;
+      white-space: nowrap;
+    }
+    .header-reply-pill:hover { filter: brightness(1.06); transform: translateY(-1px); }
+    .header-reply-pill.hidden { display: none !important; }
+    .header-reply-pill .pill-num {
+      background: #ffffff;
+      color: #be123c;
+      border-radius: 999px;
+      padding: 0 7px;
+      font-size: 12px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.45;
+    }
+    .ai-pending-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 18px;
+      background: linear-gradient(90deg, #be123c 0%, #e11d48 48%, #ea580c 100%);
+      color: #ffffff;
+      font-size: 13.5px;
+      font-weight: 700;
+      box-shadow: 0 6px 18px rgba(190, 18, 60, 0.28);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+      flex-shrink: 0;
+      z-index: 35;
+    }
+    .ai-pending-banner.show { display: flex; }
+    .ai-pending-banner-l {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+    .ai-pending-live-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: #fef08a;
+      box-shadow: 0 0 0 3px rgba(254, 240, 138, 0.35);
+      flex-shrink: 0;
+      animation: aiDotPulse 1.3s ease-in-out infinite;
+    }
+    .ai-pending-banner-txt {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      line-height: 1.35;
+    }
+    .ai-pending-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .btn-pending-open {
+      background: #ffffff;
+      color: #be123c;
+      border: none;
+      border-radius: 999px;
+      padding: 6px 16px;
+      font-size: 13px;
+      font-weight: 900;
+      cursor: pointer;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.2);
+      transition: transform 0.14s ease, background 0.14s ease;
+    }
+    .btn-pending-open:hover { background: #fff1f2; transform: translateY(-1px); }
+    .btn-pending-ghost {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-pending-ghost:hover { background: rgba(255, 255, 255, 0.28); }
+
+    /* ---- v2.2.1 Large Spotlight Human Reply Picker Modal ---- */
+    .ai-picker-backdrop {
+      position: fixed;
+      inset: 0;
+      display: none;
+      z-index: 90;
+      transition: background 0.18s ease;
+    }
+    .ai-picker-backdrop.open { display: flex; }
+    .ai-picker-backdrop.mode-dock-right {
+      justify-content: flex-end;
+      align-items: center;
+      padding: 14px 16px;
+      background: transparent;
+      pointer-events: none;
+    }
+    .ai-picker-backdrop.mode-center-wide {
+      justify-content: center;
+      align-items: center;
+      padding: 18px;
+      background: rgba(15, 23, 42, 0.46);
+      backdrop-filter: blur(4px);
+      pointer-events: auto;
+    }
+    .ai-picker-dialog {
+      pointer-events: auto;
+      background: #ffffff;
+      border-radius: 18px;
+      border: 2px solid #fb7185;
+      box-shadow: 0 24px 64px rgba(15, 23, 42, 0.30), 0 0 0 4px rgba(251, 113, 133, 0.14);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      max-width: 96vw;
+      max-height: 94vh;
+    }
+    .ai-picker-backdrop.mode-dock-right .ai-picker-dialog {
+      width: min(840px, 58vw);
+      height: calc(100vh - 28px);
+      box-shadow: -14px 0 46px rgba(15, 23, 42, 0.28), 0 0 0 4px rgba(251, 113, 133, 0.16);
+    }
+    .ai-picker-backdrop.mode-center-wide .ai-picker-dialog {
+      width: min(1160px, 94vw);
+      height: min(90vh, 860px);
+    }
+    @media (max-width: 1100px) {
+      .ai-picker-backdrop.mode-dock-right .ai-picker-dialog {
+        width: min(760px, 78vw);
+      }
+    }
+    .ai-picker-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      background: linear-gradient(90deg, #fff1f2 0%, #fff7ed 55%, #ecfeff 100%);
+      border-bottom: 1.5px solid #fecdd3;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .ai-picker-head-l {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .ai-picker-title {
+      font-size: 16.5px;
+      font-weight: 900;
+      color: #0f172a;
+      margin: 0;
+      letter-spacing: -0.01em;
+    }
+    .ai-picker-count-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #e11d48;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+    .ai-picker-head-r {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ai-picker-toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ai-picker-toggle-pill input { margin: 0; accent-color: #e11d48; cursor: pointer; }
+    .ai-picker-hbtn {
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .ai-picker-hbtn:hover { background: #f8fafc; border-color: #64748b; }
+    .ai-picker-hbtn.close-btn { border-color: #fca5a5; color: #b91c1c; background: #fff5f5; }
+    .ai-picker-hbtn.close-btn:hover { background: #fee2e2; }
+    .ai-picker-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      background: #f8fafc;
+    }
+    .ai-picker-queue {
+      width: 244px;
+      flex-shrink: 0;
+      border-right: 1.5px solid #e2e8f0;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 10px;
+      gap: 8px;
+    }
+    .ai-picker-queue.hidden { display: none !important; }
+    .ai-picker-q-title {
+      font-size: 12px;
+      font-weight: 800;
+      color: #64748b;
+      padding: 2px 4px 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .ai-picker-q-item {
+      border: 1.5px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 10px 11px;
+      background: #f8fafc;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      text-align: left;
+      transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+    }
+    .ai-picker-q-item:hover { border-color: #fb7185; background: #fff5f6; }
+    .ai-picker-q-item.active {
+      border-color: #e11d48;
+      background: #fff1f2;
+      box-shadow: 0 4px 12px rgba(225, 29, 72, 0.14);
+    }
+    .ai-picker-q-name {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: #0f172a;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ai-picker-q-snip {
+      font-size: 12px;
+      color: #475569;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.4;
+    }
+    .ai-picker-stage {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 13px 18px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .ai-picker-cust-card {
+      background: #ffffff;
+      border: 1.5px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 11px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+    }
+    .ai-picker-cust-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .ai-picker-cust-name {
+      font-size: 16.5px;
+      font-weight: 900;
+      color: #0f172a;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .ai-picker-cust-msg {
+      background: #fff7ed;
+      border: 1.5px solid #fdba74;
+      border-left: 5px solid #ea580c;
+      border-radius: 11px;
+      padding: 9px 13px;
+      font-size: 15.5px;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .ai-picker-alert-box {
+      padding: 7px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.48;
+      white-space: pre-wrap;
+    }
+    .ai-picker-alert-box.warn { background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; }
+    .ai-picker-alert-box.danger { background: #fee2e2; border: 1px solid #ef4444; color: #991b1b; }
+    .ai-picker-alert-box.info { background: #ecfeff; border: 1px solid #22d3ee; color: #0e7490; }
+    .ai-picker-alert-box.violet { background: #f5f3ff; border: 1px solid #c4b5fd; color: #5b21b6; }
+    .ai-picker-sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ai-picker-sec-title {
+      font-size: 14.5px;
+      font-weight: 900;
+      color: #0e7490;
+    }
+    .ai-picker-kbd-hint {
+      font-size: 12px;
+      font-weight: 700;
+      color: #64748b;
+      background: #e2e8f0;
+      padding: 2px 9px;
+      border-radius: 999px;
+    }
+    .ai-picker-opt-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .ai-picker-opt-card {
+      background: #ffffff;
+      border: 1.5px solid #cbd5e1;
+      border-left: 5px solid #0891b2;
+      border-radius: 14px;
+      padding: 11px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 5px 16px rgba(15, 23, 42, 0.06);
+      transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+    }
+    .ai-picker-opt-card:hover {
+      border-color: #0891b2;
+      box-shadow: 0 8px 24px rgba(8, 145, 178, 0.14);
+      transform: translateY(-1px);
+    }
+    .ai-picker-opt-card.src-vault_raw_chat { border-left-color: #059669; }
+    .ai-picker-opt-card.src-doc_grounded { border-left-color: #7c3aed; }
+    .ai-picker-opt-card.src-ai_contextual { border-left-color: #2563eb; }
+    .ai-picker-opt-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ai-picker-opt-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .ai-picker-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 900;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .ai-picker-opt-segs {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ai-picker-seg-bubble {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #0f172a;
+      line-height: 1.58;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .ai-picker-opt-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 2px;
+    }
+    .ai-picker-opt-btns {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    .btn-pick-send-hero {
+      height: 38px;
+      padding: 0 18px;
+      border-radius: 10px;
+      border: none;
+      background: linear-gradient(135deg, #059669 0%, #0d9488 100%);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 900;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 12px rgba(5, 150, 105, 0.28);
+      transition: transform 0.12s ease, filter 0.14s ease;
+    }
+    .btn-pick-send-hero:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
+    .btn-pick-send-hero:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-pick-sub {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1.5px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .btn-pick-sub:hover:not(:disabled) { border-color: #0891b2; color: #0e7490; background: #ecfeff; }
+    .btn-pick-block {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid #fecaca;
+      background: #fff5f5;
+      color: #b91c1c;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-pick-block:hover:not(:disabled) { background: #fee2e2; border-color: #ef4444; }
+    .ai-picker-composer {
+      background: #ffffff;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 15px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+    }
+    .ai-picker-composer-label {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: #0f172a;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .ai-picker-textarea {
+      width: 100%;
+      min-height: 112px;
+      padding: 11px 13px;
+      border-radius: 11px;
+      border: 1.5px solid #94a3b8;
+      background: #ffffff;
+      font-size: 14.5px;
+      line-height: 1.65;
+      color: #0f172a;
+      resize: vertical;
+      font-family: inherit;
+    }
+    .ai-picker-textarea:focus {
+      outline: none;
+      border-color: #0891b2;
+      box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.16);
+    }
+    .ai-picker-composer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn-pick-confirm {
+      height: 40px;
+      padding: 0 22px;
+      border-radius: 11px;
+      border: none;
+      background: linear-gradient(135deg, #2563eb 0%, #0891b2 100%);
+      color: #ffffff;
+      font-size: 14.5px;
+      font-weight: 900;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      box-shadow: 0 5px 14px rgba(37, 99, 235, 0.28);
+    }
+    .btn-pick-confirm:hover:not(:disabled) { filter: brightness(1.06); }
+    .btn-pick-confirm:disabled { opacity: 0.55; cursor: not-allowed; }
+    @media (prefers-reduced-motion: reduce) {
+      .header-reply-pill, .ai-pending-live-dot { animation: none !important; }
     }
     .ai-ctx-self { color: #1d4ed8; }
     .ai-ctx-cust { color: #0f172a; }
@@ -2168,6 +2750,10 @@
     </div>
 
     <div class="header-right">
+      <button id="btnHeaderPendingReplies" class="header-reply-pill hidden" onclick="openAIReplyPicker()" title="打开大屏人工话术选发工作台">
+        <span>💬 待选话术</span>
+        <span id="headerPendingReplyNum" class="pill-num">0</span>
+      </button>
       <button id="btnEnvStatus" class="btn btn-outline btn-sm" onclick="openEnvModal(true)" title="查看浏览器内核环境或下载便携版 Chrome 内核">
         环境检测中...
       </button>
@@ -2181,12 +2767,24 @@
 
   <div id="updateBanner" class="update-banner">
     <div>
-      <strong>发现新版本 <span id="bannerVersion">v1.9.1</span></strong>
+      <strong>发现新版本 <span id="bannerVersion">v2.2.1</span></strong>
       <span style="margin-left:8px;opacity:0.92;">点击一键在线下载安装并自动重启，本地账号、断点进度与内置文本自动保留。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
       <button class="btn-banner" onclick="openUpdateModal(false)">查看并立即更新</button>
       <button class="btn-banner-ghost" onclick="dismissBanner()">稍后</button>
+    </div>
+  </div>
+
+  <!-- v2.2.1 Global Prominent Pending Human-Selection Reply Banner (visible across ALL tabs!) -->
+  <div id="aiPendingAlertBar" class="ai-pending-banner" role="status" aria-live="polite">
+    <div class="ai-pending-banner-l">
+      <span class="ai-pending-live-dot" aria-hidden="true"></span>
+      <span id="aiPendingBannerText" class="ai-pending-banner-txt">有待人工选择的话术建议</span>
+    </div>
+    <div class="ai-pending-banner-actions">
+      <button type="button" id="btnPendingBannerOpen" class="btn-pending-open" onclick="openAIReplyPicker()">✨ 打开大窗选发</button>
+      <button type="button" class="btn-pending-ghost" onclick="switchSidebarTab('ai');setTimeout(()=>jumpToMindNode('node-ai-queue'),60);">定位侧栏</button>
     </div>
   </div>
 
@@ -3087,7 +3685,10 @@
                   <button type="button" class="ai-filter-btn" data-aif="sent" onclick="setAIDraftFilter('sent')">已发送 <span id="aifSent">0</span></button>
                   <button type="button" class="ai-filter-btn" data-aif="all" onclick="setAIDraftFilter('all')">全部 <span id="aifAll">0</span></button>
                 </div>
-                <button type="button" class="btn btn-outline btn-xs" onclick="clearDoneAIDrafts()">清理已处理</button>
+                <div style="display:flex;gap:5px;align-items:center;">
+                  <button type="button" class="btn btn-primary btn-xs" style="background:linear-gradient(135deg,#e11d48,#f97316);border-color:#e11d48;font-weight:800;" onclick="openAIReplyPicker()" title="打开大屏醒目话术选发工作台">🔍 大窗选发</button>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="clearDoneAIDrafts()">清理已处理</button>
+                </div>
               </div>
               <div id="aiDraftList" class="ai-draft-list">
                 <div class="dining-gallery-empty" style="padding:18px 10px;">
@@ -3747,6 +4348,31 @@ function doPost(e) {
         </div>
       </div>
     </aside>
+  </div>
+
+  <!-- v2.2.1 Large Prominent Human Reply Suggestion Spotlight Workspace -->
+  <div id="aiReplySpotlightModal" class="ai-picker-backdrop mode-dock-right" role="dialog" aria-modal="true" aria-labelledby="aiPickerTitle" onclick="if(event.target===this) closeAIReplyPicker()">
+    <div class="ai-picker-dialog">
+      <div class="ai-picker-head">
+        <div class="ai-picker-head-l">
+          <h2 id="aiPickerTitle" class="ai-picker-title">🎯 人工话术建议选发台</h2>
+          <span id="aiPickerCountPill" class="ai-picker-count-pill">待处理 0 条</span>
+        </div>
+        <div class="ai-picker-head-r">
+          <label class="ai-picker-toggle-pill" title="收到新客户待选话术时自动弹出大窗（绝不打断正在编辑的客户）">
+            <input type="checkbox" id="chkPickerAutoPop" checked onchange="toggleAIReplyPickerAutoPop(this.checked)" />
+            <span>新消息自动弹出</span>
+          </label>
+          <button type="button" id="btnPickerSound" class="ai-picker-hbtn" onclick="toggleAIReplyPickerSound()" title="开关新消息轻提示音">🔔 提示音开</button>
+          <button type="button" id="btnPickerModeSwitch" class="ai-picker-hbtn" onclick="toggleAIReplyPickerMode()" title="在「贴右看左屏」与「居中超大屏」之间一键切换">⛶ 居中超大屏</button>
+          <button type="button" class="ai-picker-hbtn close-btn" onclick="closeAIReplyPicker()" title="收起大窗（快捷键 Esc）">× 收起 (Esc)</button>
+        </div>
+      </div>
+      <div class="ai-picker-body">
+        <aside id="aiPickerQueue" class="ai-picker-queue hidden" aria-label="待选话术客户队列"></aside>
+        <section id="aiPickerStage" class="ai-picker-stage" aria-live="polite"></section>
+      </div>
+    </div>
   </div>
 
   <!-- Avatar Lightbox Large Preview Modal -->
@@ -7438,20 +8064,695 @@ function doPost(e) {
       return st === 'unread_pending' || st === 'needs_review' || st === 'needs_human' || st === 'sending' || st === 'error';
     }
 
+    // ---- v2.2.1 Large Spotlight Human Reply Picker Engine ----
+    let aiPickerOpen = false;
+    let aiPickerActiveId = '';
+    let aiPickerMode = 'dock-right'; // 'dock-right' (keeps left IM visible) | 'center-wide'
+    let aiPickerAutoPop = true;
+    let aiPickerSound = true;
+    let aiDraftsHydrated = false;
+    let aiPrevPendingCount = 0;
+    const seenPendingDraftSig = new Map(); // draftId -> last alerted status
+
+    try {
+      const savedMode = localStorage.getItem('autochat_picker_mode');
+      if (savedMode === 'center-wide' || savedMode === 'dock-right') aiPickerMode = savedMode;
+      const savedAuto = localStorage.getItem('autochat_picker_autopop');
+      if (savedAuto === '0') aiPickerAutoPop = false;
+      const savedSnd = localStorage.getItem('autochat_picker_sound');
+      if (savedSnd === '0') aiPickerSound = false;
+    } catch (e) {}
+
+    function syncAIReplyPickerPrefsUI() {
+      const modal = document.getElementById('aiReplySpotlightModal');
+      if (modal) {
+        modal.classList.toggle('mode-dock-right', aiPickerMode !== 'center-wide');
+        modal.classList.toggle('mode-center-wide', aiPickerMode === 'center-wide');
+      }
+      const modeBtn = document.getElementById('btnPickerModeSwitch');
+      if (modeBtn) {
+        modeBtn.textContent = aiPickerMode === 'center-wide' ? '◨ 贴右看左屏' : '⛶ 居中超大屏';
+      }
+      const chk = document.getElementById('chkPickerAutoPop');
+      if (chk) chk.checked = aiPickerAutoPop;
+      const sndBtn = document.getElementById('btnPickerSound');
+      if (sndBtn) {
+        sndBtn.textContent = aiPickerSound ? '🔔 提示音开' : '🔇 已静音';
+      }
+    }
+
+    function toggleAIReplyPickerMode() {
+      aiPickerMode = (aiPickerMode === 'center-wide') ? 'dock-right' : 'center-wide';
+      try { localStorage.setItem('autochat_picker_mode', aiPickerMode); } catch (e) {}
+      syncAIReplyPickerPrefsUI();
+    }
+
+    function toggleAIReplyPickerAutoPop(val) {
+      aiPickerAutoPop = !!val;
+      try { localStorage.setItem('autochat_picker_autopop', aiPickerAutoPop ? '1' : '0'); } catch (e) {}
+      syncAIReplyPickerPrefsUI();
+      showToast(aiPickerAutoPop ? '已开启：收到新客户待选话术自动弹出大窗' : '已关闭自动弹窗（仍可在顶部红橙横幅一键打开大窗）');
+    }
+
+    function toggleAIReplyPickerSound() {
+      aiPickerSound = !aiPickerSound;
+      try { localStorage.setItem('autochat_picker_sound', aiPickerSound ? '1' : '0'); } catch (e) {}
+      syncAIReplyPickerPrefsUI();
+      if (aiPickerSound) playReplyAlertChime();
+    }
+
+    function playReplyAlertChime() {
+      if (!aiPickerSound) return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const playNote = (freq, startOffset, dur) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + startOffset);
+          gain.gain.setValueAtTime(0.001, now + startOffset);
+          gain.gain.exponentialRampToValueAtTime(0.11, now + startOffset + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + startOffset);
+          osc.stop(now + startOffset + dur + 0.02);
+        };
+        playNote(660, 0, 0.13);
+        playNote(880, 0.11, 0.17);
+        setTimeout(() => { try { ctx.close(); } catch (e) {} }, 450);
+      } catch (e) {}
+    }
+
+    function openAIReplyPicker(targetDraftId = '') {
+      syncAIReplyPickerPrefsUI();
+      const pending = aiDraftsCache.filter(d => isDraftPendingStatus(d.status));
+      if (targetDraftId) {
+        aiPickerActiveId = targetDraftId;
+      } else if (!aiPickerActiveId || !aiDraftsCache.some(d => d.id === aiPickerActiveId)) {
+        aiPickerActiveId = pending.length > 0 ? pending[0].id : (aiDraftsCache.length > 0 ? aiDraftsCache[0].id : '');
+      }
+      aiPickerOpen = true;
+      const modal = document.getElementById('aiReplySpotlightModal');
+      if (modal) modal.classList.add('open');
+      renderAIReplySpotlight();
+    }
+
+    function closeAIReplyPicker() {
+      aiPickerOpen = false;
+      const modal = document.getElementById('aiReplySpotlightModal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function renderAIPendingAlertBanner(pendingList) {
+      const cnt = pendingList.length;
+      const pillBtn = document.getElementById('btnHeaderPendingReplies');
+      const pillNum = document.getElementById('headerPendingReplyNum');
+      if (pillNum) pillNum.textContent = String(cnt);
+      if (pillBtn) pillBtn.classList.toggle('hidden', cnt <= 0);
+
+      const bar = document.getElementById('aiPendingAlertBar');
+      const txtEl = document.getElementById('aiPendingBannerText');
+      const openBtn = document.getElementById('btnPendingBannerOpen');
+      if (!bar) return;
+      if (cnt <= 0) {
+        bar.classList.remove('show');
+        return;
+      }
+      const first = pendingList[0];
+      const cname = (first && (first.contact_name || first.chat_id)) ? (first.contact_name || first.chat_id) : '客户';
+      const cmsg = (first && first.latest_customer_text) ? (' — “' + String(first.latest_customer_text).replace(/\s+/g, ' ').slice(0, 36) + (String(first.latest_customer_text).length > 36 ? '…' : '') + '”') : '';
+      if (txtEl) {
+        txtEl.textContent = '🔔 有 ' + cnt + ' 条客户消息等待你选择话术发送 · 最新：「' + cname + '」' + cmsg;
+      }
+      if (openBtn) {
+        openBtn.textContent = '✨ 打开大窗选发 (' + cnt + ')';
+      }
+      bar.classList.add('show');
+    }
+
+    function renderAIReplySpotlight() {
+      const modal = document.getElementById('aiReplySpotlightModal');
+      if (!modal || !aiPickerOpen) return;
+      syncAIReplyPickerPrefsUI();
+
+      // Snapshot active spotlight textarea focus & cursor to prevent SSE flicker interrupting edits
+      const activeEl = document.activeElement;
+      const focusedPickerId = (activeEl && activeEl.dataset && activeEl.dataset.pickerEditId) ? activeEl.dataset.pickerEditId : '';
+      const selStart = focusedPickerId ? activeEl.selectionStart : null;
+      const selEnd = focusedPickerId ? activeEl.selectionEnd : null;
+      if (focusedPickerId) {
+        aiDraftEditBuffers.set(focusedPickerId, activeEl.value);
+      }
+
+      const pending = aiDraftsCache.filter(d => isDraftPendingStatus(d.status));
+      const cntPill = document.getElementById('aiPickerCountPill');
+      if (cntPill) {
+        cntPill.textContent = pending.length > 0 ? ('待处理 ' + pending.length + ' 条') : '全部已处理';
+        cntPill.style.background = pending.length > 0 ? '#e11d48' : '#059669';
+      }
+
+      // Resolve active draft: prefer explicitly opened draft if still present; otherwise auto-advance to first pending
+      let item = aiDraftsCache.find(d => d.id === aiPickerActiveId);
+      if (!item || (!isDraftPendingStatus(item.status) && pending.length > 0)) {
+        if (pending.length > 0) {
+          item = pending[0];
+          aiPickerActiveId = item.id;
+        }
+      }
+
+      const queueEl = document.getElementById('aiPickerQueue');
+      const stageEl = document.getElementById('aiPickerStage');
+      if (!queueEl || !stageEl) return;
+
+      // Left pending queue rail (show whenever >= 2 pending items exist)
+      queueEl.innerHTML = '';
+      if (pending.length >= 2) {
+        queueEl.classList.remove('hidden');
+        const qHead = document.createElement('div');
+        qHead.className = 'ai-picker-q-title';
+        qHead.innerHTML = '<span>待选客户队列</span><span>' + pending.length + ' 位</span>';
+        queueEl.appendChild(qHead);
+
+        const qStMap = {
+          unread_pending: { text: '未读保红点', cls: 'rose' },
+          needs_review: { text: '待选发', cls: 'rose' },
+          needs_human: { text: '需手写', cls: 'amber' },
+          sending: { text: '发送中', cls: 'violet' },
+          error: { text: '待重试', cls: 'amber' }
+        };
+        for (const p of pending) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ai-picker-q-item' + (item && p.id === item.id ? ' active' : '');
+          btn.onclick = () => {
+            aiPickerActiveId = p.id;
+            renderAIReplySpotlight();
+          };
+          const nm = document.createElement('div');
+          nm.className = 'ai-picker-q-name';
+          nm.textContent = (p.is_dry_run ? '[试跑] ' : (p.is_followup ? '🔔 ' : '')) + (p.contact_name || p.chat_id || '未知客户');
+          btn.appendChild(nm);
+
+          const metaRow = document.createElement('div');
+          metaRow.style.cssText = 'display:flex;align-items:center;gap:4px;flex-wrap:wrap;';
+          const qs = qStMap[p.status] || { text: p.status, cls: '' };
+          const stSp = document.createElement('span');
+          stSp.className = 'ai-tag ' + qs.cls;
+          stSp.textContent = qs.text;
+          metaRow.appendChild(stSp);
+          if (Array.isArray(p.candidate_options) && p.candidate_options.length > 0) {
+            const oc = document.createElement('span');
+            oc.className = 'ai-tag cyan';
+            oc.textContent = p.candidate_options.length + ' 个选项';
+            metaRow.appendChild(oc);
+          }
+          btn.appendChild(metaRow);
+
+          if (p.latest_customer_text) {
+            const sn = document.createElement('div');
+            sn.className = 'ai-picker-q-snip';
+            sn.textContent = p.latest_customer_text;
+            btn.appendChild(sn);
+          }
+          queueEl.appendChild(btn);
+        }
+      } else {
+        queueEl.classList.add('hidden');
+      }
+
+      // Right main spotlight selection stage
+      stageEl.innerHTML = '';
+      if (!item) {
+        const emptyBox = document.createElement('div');
+        emptyBox.style.cssText = 'margin:auto;text-align:center;padding:36px 20px;color:#475569;display:flex;flex-direction:column;align-items:center;gap:12px;';
+        emptyBox.innerHTML = '<div style="font-size:40px;">🎉</div><div style="font-size:17px;font-weight:900;color:#0f172a;">当前没有待处理的话术建议</div><div style="font-size:13.5px;max-width:420px;line-height:1.6;">开启「▶ 启动 AI 红点监听」后，一旦指定关键词客户发来新消息，本大窗会自动弹出清晰候选话术供你 1 秒点发。</div>';
+        const cBtn = document.createElement('button');
+        cBtn.type = 'button';
+        cBtn.className = 'btn-pick-sub';
+        cBtn.textContent = '收起窗口';
+        cBtn.onclick = closeAIReplyPicker;
+        emptyBox.appendChild(cBtn);
+        stageEl.appendChild(emptyBox);
+        return;
+      }
+
+      const statusMetaMap = {
+        unread_pending: { text: '未读待读取(保红点)', cls: 'rose' },
+        needs_review: { text: '待人工选发', cls: 'rose' },
+        needs_human: { text: '需人工手写', cls: 'amber' },
+        sending: { text: '分段发送中...', cls: 'violet' },
+        sent: { text: '已发送', cls: 'emerald' },
+        manual_replied: { text: '已人工回复·待学', cls: 'emerald' },
+        dismissed: { text: '已忽略', cls: '' },
+        error: { text: '发送/生成失败', cls: 'amber' }
+      };
+      const tierBadgeMap = {
+        vault_graduated: { text: '🏛️ 1阶·已毕业概率自发', cls: 'emerald' },
+        vault_review: { text: '🏛️ 1阶·仓库命中待选', cls: 'cyan' },
+        doc_grounded: { text: '📚 2阶·文档有据待核', cls: 'violet' },
+        no_answer_human: { text: '❓ 3阶·无答案请人工', cls: 'amber' }
+      };
+
+      // 1. Hero Customer Context Card
+      const custCard = document.createElement('div');
+      custCard.className = 'ai-picker-cust-card';
+
+      const custTop = document.createElement('div');
+      custTop.className = 'ai-picker-cust-top';
+      const custName = document.createElement('div');
+      custName.className = 'ai-picker-cust-name';
+      custName.textContent = (item.is_dry_run ? '[试跑预览] ' : (item.is_followup ? '🔔 主动回访 · ' : '')) + (item.contact_name || item.chat_id || '未知联系人');
+      custTop.appendChild(custName);
+
+      const topRight = document.createElement('div');
+      topRight.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+      const stInfo = statusMetaMap[item.status] || { text: item.status || '-', cls: '' };
+      const stTag = document.createElement('span');
+      stTag.className = 'ai-tag ' + (stInfo.cls || '');
+      stTag.style.cssText = 'font-size:12px;padding:3px 10px;';
+      stTag.textContent = stInfo.text;
+      topRight.appendChild(stTag);
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'ai-picker-hbtn';
+      jumpBtn.textContent = '💬 切到左屏聊天';
+      jumpBtn.onclick = () => focusAIDraftChat(item.id);
+      topRight.appendChild(jumpBtn);
+      custTop.appendChild(topRight);
+      custCard.appendChild(custTop);
+
+      // Metadata badges
+      const tagsRow = document.createElement('div');
+      tagsRow.className = 'ai-draft-tags';
+      const addT = (txt, cls) => {
+        if (!txt) return;
+        const sp = document.createElement('span');
+        sp.className = 'ai-tag' + (cls ? (' ' + cls) : '');
+        sp.style.fontSize = '11.5px';
+        sp.textContent = txt;
+        tagsRow.appendChild(sp);
+      };
+      if (item.lookup_tier && tierBadgeMap[item.lookup_tier]) addT(tierBadgeMap[item.lookup_tier].text, tierBadgeMap[item.lookup_tier].cls);
+      if (item.matched_scene_title) {
+        const minS = item.scene_min_samples || 5;
+        const curS = item.scene_total_selections || 0;
+        const scTxt = item.matched_scene_score ? (' · ' + Math.round(item.matched_scene_score * 100) + '%') : '';
+        addT('场景：' + item.matched_scene_title + ' (' + curS + '/' + minS + scTxt + ')', curS >= minS ? 'emerald' : 'cyan');
+      }
+      if (item.matched_keyword) addT('命中关键词：' + item.matched_keyword, 'rose');
+      if (item.unread_count > 0) addT('未读 ' + item.unread_count + ' 条', 'amber');
+      if (item.matched_profile) addT('专属档案：' + item.matched_profile, 'violet');
+      if (item.vision_analyzed) addT('🖼️ 已识图×' + (item.vision_image_count || 1), 'cyan');
+      if (item.used_model) addT(item.used_model + (item.latency_ms ? (' · ' + item.latency_ms + 'ms') : ''), '');
+      if (item.updated_at) addT(item.updated_at, '');
+      custCard.appendChild(tagsRow);
+
+      // Customer latest message bubble (HUGE & unmistakable!)
+      if (item.latest_customer_text) {
+        const msgEl = document.createElement('div');
+        msgEl.className = 'ai-picker-cust-msg';
+        msgEl.textContent = '👤 客户刚发来：' + item.latest_customer_text;
+        custCard.appendChild(msgEl);
+      }
+
+      // Alerts / evidence / vision summary
+      if (item.risk_alert) {
+        const box = document.createElement('div');
+        box.className = 'ai-picker-alert-box danger';
+        box.textContent = '🛡️ 敏感词熔断触发（命中「' + (item.risk_keyword || '高风险词') + '」）：已拦截自动发送，请人工审核下方话术再决定发送。';
+        custCard.appendChild(box);
+      }
+      if (item.media_alert) {
+        const box = document.createElement('div');
+        box.className = (item.image_category === 'financial_verify' || item.status === 'needs_human' || !item.vision_analyzed) ? 'ai-picker-alert-box warn' : 'ai-picker-alert-box info';
+        box.textContent = item.vision_analyzed
+          ? ('🖼️ AI 识图摘要：' + (item.vision_summary || ('已分析 ' + (item.vision_image_count || 1) + ' 张图片')))
+          : ('⚠️ 客户发来媒体消息（' + (Array.isArray(item.media_types) && item.media_types.length ? item.media_types.join(' / ') : '图片/语音/文件') + '），请在左屏查看原图后选发或手写回复。');
+        custCard.appendChild(box);
+      }
+      if (item.doc_evidence) {
+        const box = document.createElement('div');
+        box.className = 'ai-picker-alert-box violet';
+        box.textContent = '📚 文档依据出处：' + item.doc_evidence;
+        custCard.appendChild(box);
+      }
+      if (item.status === 'needs_human' && !item.media_alert) {
+        const box = document.createElement('div');
+        box.className = 'ai-picker-alert-box warn';
+        box.textContent = '🙋 知识库暂无确切标准答复（或涉及查账/特批），已安全留空绝不编造；请在下方直接手写发送，系统将自动学习你的答复入库！';
+        custCard.appendChild(box);
+      }
+      if (item.intent_summary || item.reason) {
+        const note = document.createElement('div');
+        note.style.cssText = 'font-size:12.5px;color:#475569;line-height:1.5;';
+        note.textContent = [item.intent_summary ? ('意图：' + item.intent_summary) : '', item.reason ? ('策略：' + item.reason) : ''].filter(Boolean).join('  ｜  ');
+        custCard.appendChild(note);
+      }
+      if (item.error_msg) {
+        const errBox = document.createElement('div');
+        errBox.className = 'ai-picker-alert-box danger';
+        errBox.textContent = '提示：' + item.error_msg;
+        custCard.appendChild(errBox);
+      }
+
+      // Context messages collapsible
+      if (Array.isArray(item.context_messages) && item.context_messages.length > 0) {
+        const det = document.createElement('details');
+        det.className = 'ai-draft-ctx';
+        const sum = document.createElement('summary');
+        sum.style.fontSize = '12.5px';
+        sum.textContent = '💬 展开查看近 ' + item.context_messages.length + ' 条完整聊天上下文';
+        det.appendChild(sum);
+        const ctxBody = document.createElement('div');
+        ctxBody.className = 'ai-draft-ctx-body';
+        ctxBody.style.maxHeight = '210px';
+        ctxBody.style.fontSize = '12.5px';
+        for (const m of item.context_messages) {
+          const line = document.createElement('div');
+          line.className = m.role === 'self' ? 'ai-ctx-self' : 'ai-ctx-cust';
+          const who = m.role === 'self' ? '我' : (m.sender || '客户');
+          line.textContent = (m.time ? ('[' + m.time + '] ') : '') + who + '：' + (m.text || '');
+          ctxBody.appendChild(line);
+        }
+        det.appendChild(ctxBody);
+        custCard.appendChild(det);
+      }
+      stageEl.appendChild(custCard);
+
+      // 2. Unread-Pending Read Button OR Big Candidate Options
+      if (item.status === 'unread_pending') {
+        const actCard = document.createElement('div');
+        actCard.className = 'ai-picker-composer';
+        actCard.style.alignItems = 'flex-start';
+        const tip = document.createElement('div');
+        tip.style.cssText = 'font-size:14px;color:#334155;font-weight:700;line-height:1.6;';
+        tip.textContent = '当前为「保留红点」待读状态：点击下方按钮自动读取该客户近 20 条记录并立即生成多个大号可选话术建议。';
+        actCard.appendChild(tip);
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;';
+        const readBtn = document.createElement('button');
+        readBtn.type = 'button';
+        readBtn.className = 'btn-pick-confirm';
+        readBtn.textContent = '📖 读取消息并生成建议话术';
+        readBtn.onclick = () => fetchUnreadAIDraft(item.id, readBtn);
+        const disBtn = document.createElement('button');
+        disBtn.type = 'button';
+        disBtn.className = 'btn-pick-sub';
+        disBtn.textContent = '忽略此条';
+        disBtn.onclick = () => dismissAIDraft(item.id);
+        row.appendChild(readBtn);
+        row.appendChild(disBtn);
+        actCard.appendChild(row);
+        stageEl.appendChild(actCard);
+        return;
+      }
+
+      const opts = Array.isArray(item.candidate_options) ? item.candidate_options.filter(o => Array.isArray(o.segments) && o.segments.join('\n').trim() !== '') : [];
+      if (opts.length > 0 && (item.status === 'needs_review' || item.status === 'needs_human' || item.status === 'error')) {
+        const secHead = document.createElement('div');
+        secHead.className = 'ai-picker-sec-head';
+        secHead.innerHTML = '<span class="ai-picker-sec-title">🎯 精选话术建议（点一下立即按真人节奏分段发送并学习）</span><span class="ai-picker-kbd-hint">快捷键：Alt+1~' + Math.min(4, opts.length) + ' 极速选发</span>';
+        stageEl.appendChild(secHead);
+
+        const optList = document.createElement('div');
+        optList.className = 'ai-picker-opt-list';
+        const srcTagMap = {
+          vault_scene: { txt: '🏛️ 仓库人工原声', cls: 'cyan' },
+          vault_raw_chat: { txt: '💬 历史实聊原声', cls: 'emerald' },
+          doc_grounded: { txt: '📚 文档标准口径', cls: 'violet' },
+          ai_contextual: { txt: '✨ AI 结合上下文参考', cls: '' }
+        };
+        opts.forEach((opt, idx) => {
+          const segs = opt.segments.map(s => String(s || '').trim()).filter(Boolean);
+          const optText = segs.join('\n');
+          const pct = typeof opt.probability === 'number' && opt.probability > 0 ? Math.round(opt.probability * 100) : 0;
+
+          const card = document.createElement('div');
+          card.className = 'ai-picker-opt-card src-' + (opt.source || 'vault_scene');
+          card.dataset.pickerOptIndex = String(idx + 1);
+
+          const top = document.createElement('div');
+          top.className = 'ai-picker-opt-top';
+          const meta = document.createElement('div');
+          meta.className = 'ai-picker-opt-meta';
+          const numEl = document.createElement('span');
+          numEl.className = 'ai-picker-num';
+          numEl.textContent = String(idx + 1);
+          meta.appendChild(numEl);
+
+          const srcInfo = srcTagMap[opt.source] || { txt: opt.label || '候选话术', cls: '' };
+          const srcSp = document.createElement('span');
+          srcSp.className = 'ai-tag ' + srcInfo.cls;
+          srcSp.style.cssText = 'font-size:12px;padding:3px 9px;';
+          srcSp.textContent = srcInfo.txt;
+          meta.appendChild(srcSp);
+
+          const statSp = document.createElement('span');
+          statSp.style.cssText = 'font-size:12.5px;font-weight:700;color:#475569;';
+          const obsPart = (opt.observed_count > 0) ? (' · 静默观察 ' + opt.observed_count + ' 次') : '';
+          statSp.textContent = (opt.pick_count > 0)
+            ? ('人工选过 ' + opt.pick_count + (opt.total_picks > 0 ? ('/' + opt.total_picks) : '') + ' 次 (' + pct + '%)' + obsPart)
+            : (opt.observed_count > 0 ? ('人工选 0 次' + obsPart + '（点发即开始学习）') : '参考建议（点发后自动收录学习）');
+          meta.appendChild(statSp);
+
+          if (segs.length > 1) {
+            const segTag = document.createElement('span');
+            segTag.className = 'ai-tag emerald';
+            segTag.textContent = '分 ' + segs.length + ' 条气泡发送';
+            meta.appendChild(segTag);
+          }
+          top.appendChild(meta);
+          card.appendChild(top);
+
+          if (pct > 0) {
+            const barWrap = document.createElement('div');
+            barWrap.style.cssText = 'height:5px;border-radius:999px;background:rgba(14,116,144,0.12);overflow:hidden;';
+            const barFill = document.createElement('div');
+            barFill.style.cssText = 'height:100%;border-radius:999px;background:linear-gradient(90deg,#0891b2,#10b981);width:' + Math.max(5, Math.min(100, pct)) + '%;';
+            barWrap.appendChild(barFill);
+            card.appendChild(barWrap);
+          }
+
+          // Clear large segmented chat-bubble previews
+          const segWrap = document.createElement('div');
+          segWrap.className = 'ai-picker-opt-segs';
+          for (const sg of segs) {
+            const bub = document.createElement('div');
+            bub.className = 'ai-picker-seg-bubble';
+            bub.textContent = sg;
+            segWrap.appendChild(bub);
+          }
+          card.appendChild(segWrap);
+
+          // Prominent action buttons row
+          const foot = document.createElement('div');
+          foot.className = 'ai-picker-opt-foot';
+          const leftBtns = document.createElement('div');
+          leftBtns.className = 'ai-picker-opt-btns';
+
+          const pickBtn = document.createElement('button');
+          pickBtn.type = 'button';
+          pickBtn.className = 'btn-pick-send-hero';
+          pickBtn.dataset.pickerQuickSend = String(idx + 1);
+          pickBtn.textContent = '⚡ 选这条并发送' + (idx < 4 ? (' (Alt+' + (idx + 1) + ')') : '');
+          pickBtn.onclick = () => sendAIDraft(item.id, pickBtn, opt.option_id || '', optText);
+          leftBtns.appendChild(pickBtn);
+
+          const fillBtn = document.createElement('button');
+          fillBtn.type = 'button';
+          fillBtn.className = 'btn-pick-sub';
+          fillBtn.textContent = '✏️ 填入下方微调';
+          fillBtn.onclick = () => {
+            aiDraftEditBuffers.set(item.id, optText);
+            const pTa = stageEl.querySelector('textarea[data-picker-edit-id="' + item.id + '"]');
+            if (pTa) {
+              pTa.value = optText;
+              pTa.dataset.selectedOptionId = opt.option_id || '';
+              pTa.focus();
+              pTa.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            const sideTa = document.querySelector('textarea[data-draft-edit-id="' + item.id + '"]');
+            if (sideTa) {
+              sideTa.value = optText;
+              sideTa.dataset.selectedOptionId = opt.option_id || '';
+            }
+            showToast('已填入下方大输入框，微调后按 Ctrl+Enter 或点蓝钮即可发送');
+          };
+          leftBtns.appendChild(fillBtn);
+          foot.appendChild(leftBtns);
+
+          if (opt.source === 'vault_scene' && (opt.scene_id || item.matched_scene_id) && opt.option_id) {
+            const blkBtn = document.createElement('button');
+            blkBtn.type = 'button';
+            blkBtn.className = 'btn-pick-block';
+            blkBtn.title = '一键屏蔽此条话术选项，今后不再推荐';
+            blkBtn.textContent = '🚫 屏蔽此句';
+            blkBtn.onclick = async () => {
+              blkBtn.disabled = true;
+              await togglePlaybookOptionDisabled(opt.scene_id || item.matched_scene_id, opt.option_id, true);
+              card.style.opacity = '0.42';
+              blkBtn.textContent = '已屏蔽';
+            };
+            foot.appendChild(blkBtn);
+          }
+
+          card.appendChild(foot);
+          optList.appendChild(card);
+        });
+        stageEl.appendChild(optList);
+      }
+
+      // 3. Big Custom Edit / Hand-Write Composer
+      const comp = document.createElement('div');
+      comp.className = 'ai-picker-composer';
+      const lbl = document.createElement('label');
+      lbl.className = 'ai-picker-composer-label';
+      lbl.innerHTML = '<span>✍️ 人工微调或直接手写新回复（每行一条短消息，按真人节奏分段发出并学习）</span><span style="font-size:11.5px;color:#64748b;font-weight:700;">Ctrl + Enter 快速发送</span>';
+      comp.appendChild(lbl);
+
+      const ta = document.createElement('textarea');
+      ta.className = 'ai-picker-textarea';
+      ta.dataset.pickerEditId = item.id;
+      ta.placeholder = '可直接点上方「✏️ 填入下方微调」，或直接在此手写你的回复（每行一段），发送后系统自动学习入库…';
+      const serverText = Array.isArray(item.segments) ? item.segments.join('\n') : '';
+      ta.value = aiDraftEditBuffers.has(item.id) ? aiDraftEditBuffers.get(item.id) : serverText;
+      ta.disabled = item.status === 'sent' || item.status === 'sending';
+      ta.addEventListener('input', () => {
+        aiDraftEditBuffers.set(item.id, ta.value);
+        const sideTa = document.querySelector('textarea[data-draft-edit-id="' + item.id + '"]');
+        if (sideTa && sideTa !== ta) sideTa.value = ta.value;
+      });
+      ta.addEventListener('keydown', (e) => {
+        // Strict IME safety: never send while confirming Chinese IME composition!
+        if (e.isComposing || e.keyCode === 229) return;
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          const sendBtn = comp.querySelector('[data-picker-confirm-send="1"]');
+          if (sendBtn && !sendBtn.disabled) sendAIDraft(item.id, sendBtn, ta.dataset.selectedOptionId || '', ta.value);
+        }
+      });
+      comp.appendChild(ta);
+
+      const cFoot = document.createElement('div');
+      cFoot.className = 'ai-picker-composer-foot';
+      const leftAct = document.createElement('div');
+      leftAct.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;';
+      if (item.status === 'needs_review' || item.status === 'needs_human' || item.status === 'error') {
+        const sendBtn = document.createElement('button');
+        sendBtn.type = 'button';
+        sendBtn.className = 'btn-pick-confirm';
+        sendBtn.dataset.pickerConfirmSend = '1';
+        sendBtn.textContent = '🚀 确认分段发送并学习';
+        sendBtn.onclick = () => sendAIDraft(item.id, sendBtn, ta.dataset.selectedOptionId || '', ta.value);
+        leftAct.appendChild(sendBtn);
+
+        const regenBtn = document.createElement('button');
+        regenBtn.type = 'button';
+        regenBtn.className = 'btn-pick-sub';
+        regenBtn.textContent = '🔄 换个说法重写';
+        regenBtn.onclick = () => regenerateAIDraft(item.id, regenBtn);
+        leftAct.appendChild(regenBtn);
+      }
+      cFoot.appendChild(leftAct);
+
+      if (item.status === 'needs_review' || item.status === 'needs_human' || item.status === 'error') {
+        const disBtn = document.createElement('button');
+        disBtn.type = 'button';
+        disBtn.className = 'btn-pick-sub';
+        disBtn.style.color = '#64748b';
+        disBtn.textContent = '忽略此条';
+        disBtn.onclick = () => dismissAIDraft(item.id);
+        cFoot.appendChild(disBtn);
+      }
+      comp.appendChild(cFoot);
+      stageEl.appendChild(comp);
+
+      if (focusedPickerId && focusedPickerId === item.id) {
+        const targetTa = stageEl.querySelector('textarea[data-picker-edit-id="' + focusedPickerId + '"]');
+        if (targetTa && !targetTa.disabled) {
+          targetTa.focus();
+          if (typeof selStart === 'number' && typeof selEnd === 'number' && targetTa.setSelectionRange) {
+            try { targetTa.setSelectionRange(selStart, selEnd); } catch (e) {}
+          }
+        }
+      }
+    }
+
+    // Global keyboard handler for Spotlight Picker (Esc to close, Alt+1..4 to quick-send option)
+    document.addEventListener('keydown', (e) => {
+      if (!aiPickerOpen) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAIReplyPicker();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && ['1', '2', '3', '4'].includes(e.key)) {
+        const btn = document.querySelector('#aiPickerStage [data-picker-quick-send="' + e.key + '"]');
+        if (btn && !btn.disabled) {
+          e.preventDefault();
+          btn.click();
+        }
+      }
+    });
+
     function renderAIDrafts(drafts) {
       aiDraftsCache = Array.isArray(drafts) ? drafts : [];
 
-      let cntPending = 0, cntSent = 0;
+      const pendingList = [];
+      let cntSent = 0;
       for (const d of aiDraftsCache) {
-        if (isDraftPendingStatus(d.status)) cntPending++;
+        if (isDraftPendingStatus(d.status)) pendingList.push(d);
         else if (d.status === 'sent' || d.status === 'manual_replied') cntSent++;
       }
+      const cntPending = pendingList.length;
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
       setTxt('aifPending', cntPending);
       setTxt('aifSent', cntSent);
       setTxt('aifAll', aiDraftsCache.length);
 
-      // Snapshot active textarea focus & cursor before updating DOM
+      // Update Global Top Alert Banner & Header Pulsing Pill (visible on ALL tabs!)
+      renderAIPendingAlertBanner(pendingList);
+
+      // Detect genuinely NEW pending drafts (or unread_pending -> ready transitions) for auto-popup & chime!
+      const newlyArrived = [];
+      for (const p of pendingList) {
+        const prevSt = seenPendingDraftSig.get(p.id);
+        if (!prevSt || (prevSt === 'unread_pending' && (p.status === 'needs_review' || p.status === 'needs_human'))) {
+          newlyArrived.push(p);
+        }
+        seenPendingDraftSig.set(p.id, p.status);
+      }
+      if (!aiDraftsHydrated) {
+        aiDraftsHydrated = true;
+      } else if (newlyArrived.length > 0) {
+        playReplyAlertChime();
+        if (aiPickerOpen) {
+          const curStillPending = pendingList.some(p => p.id === aiPickerActiveId);
+          if (!curStillPending) {
+            aiPickerActiveId = newlyArrived[0].id;
+          } else if (newlyArrived[0].id !== aiPickerActiveId) {
+            showToast('🔔 新来待选话术：「' + (newlyArrived[0].contact_name || '客户') + '」，已加入左侧队列');
+          }
+          renderAIReplySpotlight();
+        } else if (aiPickerAutoPop) {
+          openAIReplyPicker(newlyArrived[0].id);
+        }
+      } else if (aiPickerOpen) {
+        if (pendingList.length === 0 && aiPrevPendingCount > 0) {
+          closeAIReplyPicker();
+          showToast('🎉 全部待选话术已处理完毕！');
+        } else {
+          renderAIReplySpotlight();
+        }
+      }
+      aiPrevPendingCount = cntPending;
+
+      // Snapshot active textarea focus & cursor before updating sidebar DOM
       const activeEl = document.activeElement;
       const focusedDraftId = (activeEl && activeEl.dataset && activeEl.dataset.draftEditId) ? activeEl.dataset.draftEditId : '';
       const selStart = focusedDraftId ? activeEl.selectionStart : null;
@@ -7510,7 +8811,7 @@ function doPost(e) {
         if (item.is_followup) cardCls += ' is-followup';
         card.className = cardCls;
 
-        // Head row
+        // Head row (with per-card prominent 🔍 大窗选发 button!)
         const head = document.createElement('div');
         head.className = 'ai-draft-head';
         const nameEl = document.createElement('div');
@@ -7518,11 +8819,23 @@ function doPost(e) {
         nameEl.textContent = (item.is_dry_run ? '[试跑] ' : (item.is_followup ? '🔔 ' : '')) + (item.contact_name || item.chat_id || '未知联系人');
         head.appendChild(nameEl);
 
+        const headRight = document.createElement('div');
+        headRight.style.cssText = 'display:flex;align-items:center;gap:5px;flex-shrink:0;';
+        if (isDraftPendingStatus(item.status)) {
+          const bigBtn = document.createElement('button');
+          bigBtn.type = 'button';
+          bigBtn.className = 'btn btn-primary btn-xs';
+          bigBtn.style.cssText = 'padding:2px 8px;font-size:11.5px;font-weight:800;background:linear-gradient(135deg,#e11d48,#f97316);border-color:#e11d48;';
+          bigBtn.textContent = '🔍 大窗选发';
+          bigBtn.onclick = () => openAIReplyPicker(item.id);
+          headRight.appendChild(bigBtn);
+        }
         const stInfo = statusMetaMap[item.status] || { text: item.status || '-', cls: '' };
         const stTag = document.createElement('span');
         stTag.className = 'ai-tag' + (stInfo.cls ? (' ' + stInfo.cls) : '');
         stTag.textContent = stInfo.text;
-        head.appendChild(stTag);
+        headRight.appendChild(stTag);
+        head.appendChild(headRight);
         card.appendChild(head);
 
         // Tags row
@@ -7632,7 +8945,7 @@ function doPost(e) {
         if (item.latest_customer_text) {
           const cust = document.createElement('div');
           cust.className = 'ai-draft-cust';
-          cust.textContent = '客户：' + item.latest_customer_text;
+          cust.textContent = '👤 客户：' + item.latest_customer_text;
           card.appendChild(cust);
         }
 
@@ -7655,14 +8968,14 @@ function doPost(e) {
           card.appendChild(errDiv);
         }
 
-        // Clickable Multi-Option Candidate Cards (Vault Playbook / Raw Chats / Doc Grounded)
+        // Clickable Multi-Option Candidate Cards (enlarged typography & clearer buttons in v2.2.1!)
         if (Array.isArray(item.candidate_options) && item.candidate_options.length > 0 &&
             (item.status === 'needs_review' || item.status === 'needs_human' || item.status === 'error')) {
           const optBox = document.createElement('div');
-          optBox.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:9px;background:rgba(15,23,42,0.03);border:1px dashed rgba(14,116,144,0.28);';
+          optBox.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:9px;border-radius:11px;background:rgba(14,116,144,0.04);border:1.5px dashed rgba(14,116,144,0.34);';
           const optHeader = document.createElement('div');
-          optHeader.style.cssText = 'font-size:11px;font-weight:800;color:#0e7490;display:flex;justify-content:space-between;align-items:center;';
-          optHeader.textContent = '🎯 候选回复选项（点「选这条并发送」立即分段发出并计入人工概率频率）：';
+          optHeader.style.cssText = 'font-size:12.5px;font-weight:800;color:#0e7490;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;';
+          optHeader.innerHTML = '<span>🎯 候选回复选项（点「⚡ 选这条并发送」立即分段发）</span>';
           optBox.appendChild(optHeader);
 
           const srcTagMap = {
@@ -7676,11 +8989,11 @@ function doPost(e) {
             if (!optText) continue;
             const pct = typeof opt.probability === 'number' && opt.probability > 0 ? Math.round(opt.probability * 100) : 0;
             const row = document.createElement('div');
-            row.style.cssText = 'padding:6px 7px;border-radius:8px;background:var(--surface);border:1px solid var(--border);display:flex;flex-direction:column;gap:4px;';
+            row.style.cssText = 'padding:9px 10px;border-radius:10px;background:#ffffff;border:1.5px solid #cbd5e1;border-left:4px solid #0891b2;display:flex;flex-direction:column;gap:6px;box-shadow:0 2px 6px rgba(15,23,42,0.04);';
             const top = document.createElement('div');
             top.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;';
             const lbl = document.createElement('span');
-            lbl.style.cssText = 'font-size:11px;font-weight:700;color:var(--text);';
+            lbl.style.cssText = 'font-size:12px;font-weight:800;color:var(--text);';
             const srcBadge = srcTagMap[opt.source] || opt.label || '候选';
             const obsPart = (opt.observed_count > 0) ? (' · 静默观察 ' + opt.observed_count + ' 次') : '';
             const pickMeta = (opt.pick_count > 0)
@@ -7689,27 +9002,37 @@ function doPost(e) {
             lbl.textContent = srcBadge + pickMeta;
             top.appendChild(lbl);
 
-            const btns = document.createElement('div');
-            btns.style.cssText = 'display:flex;gap:4px;flex-shrink:0;';
-            if (opt.source === 'vault_scene' && (opt.scene_id || item.matched_scene_id) && opt.option_id) {
-              const blkBtn = document.createElement('button');
-              blkBtn.type = 'button';
-              blkBtn.className = 'btn btn-outline btn-xs';
-              blkBtn.style.cssText = 'padding:1px 6px;font-size:11px;color:#b91c1c;border-color:rgba(239,68,68,0.35);';
-              blkBtn.title = '一键屏蔽此条话术选项，今后不再推荐';
-              blkBtn.textContent = '🚫 屏蔽';
-              blkBtn.onclick = async () => {
-                blkBtn.disabled = true;
-                await togglePlaybookOptionDisabled(opt.scene_id || item.matched_scene_id, opt.option_id, true);
-                row.style.opacity = '0.42';
-                blkBtn.textContent = '已屏蔽';
-              };
-              btns.appendChild(blkBtn);
+            if (pct > 0) {
+              const barWrap = document.createElement('div');
+              barWrap.style.cssText = 'height:4px;border-radius:999px;background:rgba(14,116,144,0.12);overflow:hidden;';
+              const barFill = document.createElement('div');
+              barFill.style.cssText = 'height:100%;border-radius:999px;background:linear-gradient(90deg,#0891b2,#10b981);width:' + Math.max(4, Math.min(100, pct)) + '%;';
+              barWrap.appendChild(barFill);
+              row.appendChild(top);
+              row.appendChild(barWrap);
+            } else {
+              row.appendChild(top);
             }
+
+            const body = document.createElement('div');
+            body.style.cssText = 'font-size:13.5px;font-weight:600;color:#0f172a;line-height:1.58;white-space:pre-wrap;word-break:break-word;background:#f8fafc;padding:7px 9px;border-radius:8px;border:1px solid #e2e8f0;';
+            body.textContent = optText;
+            row.appendChild(body);
+
+            const btns = document.createElement('div');
+            btns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
+            const pickSendBtn = document.createElement('button');
+            pickSendBtn.type = 'button';
+            pickSendBtn.className = 'btn btn-primary btn-xs';
+            pickSendBtn.style.cssText = 'padding:5px 12px;font-size:12.5px;font-weight:800;background:linear-gradient(135deg,#059669,#0d9488);border-color:#059669;';
+            pickSendBtn.textContent = '⚡ 选这条并发送';
+            pickSendBtn.onclick = () => sendAIDraft(item.id, pickSendBtn, opt.option_id || '', optText);
+            btns.appendChild(pickSendBtn);
+
             const fillBtn = document.createElement('button');
             fillBtn.type = 'button';
             fillBtn.className = 'btn btn-outline btn-xs';
-            fillBtn.style.cssText = 'padding:1px 6px;font-size:11px;';
+            fillBtn.style.cssText = 'padding:4px 9px;font-size:12px;font-weight:700;';
             fillBtn.textContent = '填入微调';
             fillBtn.onclick = () => {
               aiDraftEditBuffers.set(item.id, optText);
@@ -7721,30 +9044,24 @@ function doPost(e) {
               }
               showToast('已填入下方输入框，可微调后点确认发送');
             };
-            const pickSendBtn = document.createElement('button');
-            pickSendBtn.type = 'button';
-            pickSendBtn.className = 'btn btn-primary btn-xs';
-            pickSendBtn.style.cssText = 'padding:1px 7px;font-size:11px;';
-            pickSendBtn.textContent = '⚡ 选这条并发送';
-            pickSendBtn.onclick = () => sendAIDraft(item.id, pickSendBtn, opt.option_id || '', optText);
             btns.appendChild(fillBtn);
-            btns.appendChild(pickSendBtn);
-            top.appendChild(btns);
-            row.appendChild(top);
 
-            if (pct > 0) {
-              const barWrap = document.createElement('div');
-              barWrap.style.cssText = 'height:4px;border-radius:999px;background:rgba(14,116,144,0.12);overflow:hidden;';
-              const barFill = document.createElement('div');
-              barFill.style.cssText = 'height:100%;border-radius:999px;background:linear-gradient(90deg,#0891b2,#10b981);width:' + Math.max(4, Math.min(100, pct)) + '%;';
-              barWrap.appendChild(barFill);
-              row.appendChild(barWrap);
+            if (opt.source === 'vault_scene' && (opt.scene_id || item.matched_scene_id) && opt.option_id) {
+              const blkBtn = document.createElement('button');
+              blkBtn.type = 'button';
+              blkBtn.className = 'btn btn-outline btn-xs';
+              blkBtn.style.cssText = 'padding:4px 8px;font-size:11.5px;color:#b91c1c;border-color:rgba(239,68,68,0.35);margin-left:auto;';
+              blkBtn.title = '一键屏蔽此条话术选项，今后不再推荐';
+              blkBtn.textContent = '🚫 屏蔽';
+              blkBtn.onclick = async () => {
+                blkBtn.disabled = true;
+                await togglePlaybookOptionDisabled(opt.scene_id || item.matched_scene_id, opt.option_id, true);
+                row.style.opacity = '0.42';
+                blkBtn.textContent = '已屏蔽';
+              };
+              btns.appendChild(blkBtn);
             }
-
-            const body = document.createElement('div');
-            body.style.cssText = 'font-size:12px;color:var(--text);line-height:1.45;white-space:pre-wrap;word-break:break-word;';
-            body.textContent = optText;
-            row.appendChild(body);
+            row.appendChild(btns);
             optBox.appendChild(row);
           }
           card.appendChild(optBox);
@@ -7792,6 +9109,7 @@ function doPost(e) {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'btn ' + cls + ' btn-xs';
+          b.style.cssText = 'padding:5px 10px;font-size:12px;font-weight:700;';
           b.textContent = label;
           b.disabled = disabled;
           b.onclick = () => fn(b);
@@ -9829,7 +11147,8 @@ function doPost(e) {
     }
 
     async function sendAIDraft(draftId, btn, optionId = '', overrideText = '') {
-      const ta = document.querySelector('textarea[data-draft-edit-id="' + draftId + '"]');
+      const pickerTa = document.querySelector('#aiReplySpotlightModal.open textarea[data-picker-edit-id="' + draftId + '"]');
+      const ta = pickerTa || document.querySelector('textarea[data-draft-edit-id="' + draftId + '"]');
       const resolvedOptId = String(optionId || (ta && ta.dataset && ta.dataset.selectedOptionId) || '').trim();
       const editedText = String(overrideText || (ta ? ta.value : (aiDraftEditBuffers.get(draftId) || ''))).trim();
       if (!editedText) {
