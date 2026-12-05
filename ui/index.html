@@ -2842,13 +2842,13 @@
               </div>
 
               <div class="mode-tabs" style="grid-template-columns:repeat(3,1fr);">
-                <button type="button" id="aiModeGraduated" class="mode-tab active" onclick="setAIReplyMode('graduated_auto')">
-                  <strong>① 毕业准入(推荐)</strong>
-                  <span>仅满5次毕业句自发</span>
+                <button type="button" id="aiModeDraft" class="mode-tab active" onclick="setAIReplyMode('draft')">
+                  <strong>① 人工选发学习(默认)</strong>
+                  <span>0自发·出选项人工点发</span>
                 </button>
-                <button type="button" id="aiModeDraft" class="mode-tab" onclick="setAIReplyMode('draft')">
-                  <strong>② 全人工选发</strong>
-                  <span>全出选项人工点发</span>
+                <button type="button" id="aiModeGraduated" class="mode-tab" onclick="setAIReplyMode('graduated_auto')">
+                  <strong>② 毕业准入自发</strong>
+                  <span>仅人工选满5次自发</span>
                 </button>
                 <button type="button" id="aiModeAuto" class="mode-tab" onclick="setAIReplyMode('auto')">
                   <strong>③ 旧版全自动</strong>
@@ -2899,6 +2899,10 @@
                 <label class="check-item">
                   <input type="checkbox" id="ai_reply_alert_on_media" checked />
                   <span>非文本与查账防误发守卫（语音/视频/文件/红包及转账查账凭证始终标黄转人工）</span>
+                </label>
+                <label class="check-item" style="color:#065f46;font-weight:700;">
+                  <input type="checkbox" id="ai_reply_auto_start_monitor" checked />
+                  <span>🛡️ 启动桌面端自动开启红点监控（仅安全出选项，绝不擅自回复）</span>
                 </label>
                 <label class="check-item">
                   <input type="checkbox" id="ai_reply_auto_open_in_draft" checked />
@@ -3198,9 +3202,12 @@
               </div>
 
               <!-- Playbook Scene Probability Dashboard -->
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:6px;">
                 <span style="font-size:12px;font-weight:800;color:var(--text);">📊 关键词话术场景与人工概率仪表盘</span>
-                <span id="aiPlaybookSummaryPill" class="mini-badge">累计人工选择 0 次</span>
+                <div style="display:flex;align-items:center;gap:5px;">
+                  <button type="button" id="btnAIPlaybookCleanup" class="btn btn-outline btn-xs" style="padding:1px 7px;font-size:11px;" onclick="cleanupAIPlaybookNow()" title="自动清除旧版跨天错配、带特定人名/手机号或无意义2字碎片脏场景（完整保留原始聊天记录与精选场景）">🧹 净化脏话术库</button>
+                  <span id="aiPlaybookSummaryPill" class="mini-badge">累计人工选择 0 次</span>
+                </div>
               </div>
               <div id="aiPlaybookSceneList" class="ai-draft-list" style="min-height:48px;max-height:260px;">
                 <div class="dining-gallery-empty" style="padding:10px 8px;">
@@ -3888,10 +3895,10 @@ function doPost(e) {
     let lightboxIdx = -1;
 
     // Standalone AI Red-Dot Customer Service, Silent Learning & Private Vault state (v2.0.0)
-    let currentAIReplyMode = 'graduated_auto';
+    let currentAIReplyMode = 'draft';
     let aiWatcherRunning = false;
     let aiSilentLearnRunning = false;
-    let aiStatusSnapshot = { running: false, silent_learn_only: false, mode: 'graduated_auto', state_text: '未启动（需人工点击启动监听或静默学习）', pending_review: 0, needs_human_count: 0, sent_count: 0, silent_scanned_chats: 0 };
+    let aiStatusSnapshot = { running: false, silent_learn_only: false, mode: 'draft', state_text: '未启动（默认人工选发学习 · 0擅自回复）', pending_review: 0, needs_human_count: 0, sent_count: 0, silent_scanned_chats: 0 };
     let aiDraftsCache = [];
     let aiMemoryMetaCache = { has_content: false, char_count: 0 };
     let aiLearningCache = { enabled: true, interval_min: 60, pending_samples: 0, pending_approval: 0, proposals: [] };
@@ -4123,7 +4130,7 @@ function doPost(e) {
       // Tab 5 (AI Red-Dot Customer Service, Silent Learning & Private Vault) node summaries
       const aiModeLabel = currentAIReplyMode === 'auto'
         ? '旧版全自动'
-        : (currentAIReplyMode === 'draft' ? '全人工选发' : '毕业准入');
+        : (currentAIReplyMode === 'graduated_auto' ? '毕业准入' : '人工选发(0自发)');
       if (aiSilentLearnRunning) {
         setBadge('sumAIStatus', '🔒 静默学习中(禁发)');
       } else {
@@ -5886,6 +5893,7 @@ function doPost(e) {
         ai_reply_private_only: chkVal('ai_reply_private_only', true),
         ai_reply_alert_on_media: chkVal('ai_reply_alert_on_media', true),
         ai_reply_auto_vision_reply: chkVal('ai_reply_auto_vision_reply', true),
+        ai_reply_auto_start_monitor: chkVal('ai_reply_auto_start_monitor', true),
         ai_reply_auto_open_in_draft: chkVal('ai_reply_auto_open_in_draft', true),
         ai_reply_exit_chat_after_reply: chkVal('ai_reply_exit_chat_after_reply', true),
         ai_reply_split_segments: chkVal('ai_reply_split_segments', true),
@@ -6023,13 +6031,14 @@ function doPost(e) {
         setEl('ai_reply_account', cfg.ai_reply_account || '');
         setEl('ai_reply_password', cfg.ai_reply_password || '');
         setChk('ai_reply_auto_relogin', cfg.ai_reply_auto_relogin !== false);
-        setAIReplyMode(cfg.ai_reply_mode || 'graduated_auto', true);
+        setAIReplyMode(cfg.ai_reply_mode || 'draft', true);
         setEl('ai_reply_keywords', cfg.ai_reply_keywords || '');
         setEl('ai_reply_ignore_keywords', cfg.ai_reply_ignore_keywords || '');
         setEl('ai_reply_sensitive_keywords', cfg.ai_reply_sensitive_keywords || '退本, 退款, 报警, 骗子, 反诈, 投诉, 银行卡, 冻结, 公安, 派出所, 律师');
         setChk('ai_reply_private_only', cfg.ai_reply_private_only !== false);
         setChk('ai_reply_alert_on_media', cfg.ai_reply_alert_on_media !== false);
         setChk('ai_reply_auto_vision_reply', cfg.ai_reply_auto_vision_reply !== false);
+        setChk('ai_reply_auto_start_monitor', cfg.ai_reply_auto_start_monitor !== false);
         setChk('ai_reply_auto_open_in_draft', cfg.ai_reply_auto_open_in_draft !== false);
         setChk('ai_reply_exit_chat_after_reply', cfg.ai_reply_exit_chat_after_reply !== false);
         setChk('ai_reply_split_segments', cfg.ai_reply_split_segments !== false);
@@ -7217,8 +7226,8 @@ function doPost(e) {
 
     function setAIReplyMode(mode, silent = false) {
       if (mode === 'auto') currentAIReplyMode = 'auto';
-      else if (mode === 'draft') currentAIReplyMode = 'draft';
-      else currentAIReplyMode = 'graduated_auto';
+      else if (mode === 'graduated_auto') currentAIReplyMode = 'graduated_auto';
+      else currentAIReplyMode = 'draft';
       const gBtn = document.getElementById('aiModeGraduated');
       const dBtn = document.getElementById('aiModeDraft');
       const aBtn = document.getElementById('aiModeAuto');
@@ -7227,10 +7236,10 @@ function doPost(e) {
       if (aBtn) aBtn.classList.toggle('active', currentAIReplyMode === 'auto');
       updateRightNodeSummaries();
       if (!silent && !isApplyingConfig) {
-        if (currentAIReplyMode === 'graduated_auto') {
-          showToast('已切换为「① 毕业准入(推荐)」：仅满毕业门槛且经人工选过的话术按概率自发，其余全部出选项/草稿给人工点发');
-        } else if (currentAIReplyMode === 'draft') {
-          showToast('已切换为「② 全人工选发」：所有命中全部出选项/草稿给人工点发并累计概率，绝不自动发送');
+        if (currentAIReplyMode === 'draft') {
+          showToast('已切换为「① 人工选发学习(默认)」：监控指定关键词红点，0 擅自回复，出选项由你点一下自动发送并学习');
+        } else if (currentAIReplyMode === 'graduated_auto') {
+          showToast('已切换为「② 毕业准入自发」：仅人工亲手选满 5 次的毕业句按概率自发，其余全部出选项给人工点发');
         } else {
           showToast('已切换为「③ 旧版全自动」（命中图片、敏感词或无答案仍强制转人工审核）');
         }
@@ -7634,14 +7643,30 @@ function doPost(e) {
             const lbl = document.createElement('span');
             lbl.style.cssText = 'font-size:11px;font-weight:700;color:var(--text);';
             const srcBadge = srcTagMap[opt.source] || opt.label || '候选';
+            const obsPart = (opt.observed_count > 0) ? (' · 静默观察 ' + opt.observed_count + ' 次') : '';
             const pickMeta = (opt.pick_count > 0)
-              ? (' · 人工选过 ' + opt.pick_count + (opt.total_picks > 0 ? ('/' + opt.total_picks) : '') + ' 次 (' + pct + '%)')
-              : ' · 人工未选过 (0次 · 仅参考)';
+              ? (' · 人工选过 ' + opt.pick_count + (opt.total_picks > 0 ? ('/' + opt.total_picks) : '') + ' 次 (' + pct + '%)' + obsPart)
+              : (opt.observed_count > 0 ? (' · 人工选 0 次' + obsPart + '（待点发学习）') : ' · 人工未选过 (0次 · 仅参考)');
             lbl.textContent = srcBadge + pickMeta;
             top.appendChild(lbl);
 
             const btns = document.createElement('div');
             btns.style.cssText = 'display:flex;gap:4px;flex-shrink:0;';
+            if (opt.source === 'vault_scene' && (opt.scene_id || item.matched_scene_id) && opt.option_id) {
+              const blkBtn = document.createElement('button');
+              blkBtn.type = 'button';
+              blkBtn.className = 'btn btn-outline btn-xs';
+              blkBtn.style.cssText = 'padding:1px 6px;font-size:11px;color:#b91c1c;border-color:rgba(239,68,68,0.35);';
+              blkBtn.title = '一键屏蔽此条话术选项，今后不再推荐';
+              blkBtn.textContent = '🚫 屏蔽';
+              blkBtn.onclick = async () => {
+                blkBtn.disabled = true;
+                await togglePlaybookOptionDisabled(opt.scene_id || item.matched_scene_id, opt.option_id, true);
+                row.style.opacity = '0.42';
+                blkBtn.textContent = '已屏蔽';
+              };
+              btns.appendChild(blkBtn);
+            }
             const fillBtn = document.createElement('button');
             fillBtn.type = 'button';
             fillBtn.className = 'btn btn-outline btn-xs';
@@ -8140,10 +8165,11 @@ function doPost(e) {
 
             const stTag = document.createElement('span');
             const minS = sc.effective_min_samples || pb.min_samples_global || 5;
+            const obsScenePart = (sc.observed_total > 0) ? (' · 观察 ' + sc.observed_total + ' 次') : '';
             stTag.className = 'ai-tag ' + (sc.graduated ? 'emerald' : 'cyan');
             stTag.textContent = sc.graduated
-              ? ('🎓 已毕业 · ' + (sc.total_selections || 0) + '/' + minS + ' 次' + (sc.auto_enabled ? '' : '(已暂停自发)'))
-              : ('📚 训练中 · ' + (sc.total_selections || 0) + '/' + minS + ' 次');
+              ? ('🎓 已毕业 · 人工 ' + (sc.total_selections || 0) + '/' + minS + ' 次' + obsScenePart + (sc.auto_enabled ? '' : '(已暂停自发)'))
+              : ('📚 待点发 · 人工 ' + (sc.total_selections || 0) + '/' + minS + ' 次' + obsScenePart);
             head.appendChild(stTag);
             card.appendChild(head);
 
@@ -8168,7 +8194,8 @@ function doPost(e) {
               oTop.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
               const oStat = document.createElement('span');
               oStat.style.cssText = 'font-size:11px;font-weight:700;color:' + (opt.disabled ? 'var(--muted)' : '#065f46') + ';';
-              oStat.textContent = (opt.disabled ? '[已禁用] ' : '') + '选中 ' + (opt.pick_count || 0) + ' 次 · 概率 ' + pct + '%';
+              const oObsPart = (opt.observed_count > 0) ? (' · 观察 ' + opt.observed_count + ' 次') : '';
+              oStat.textContent = (opt.disabled ? '[已禁用] ' : '') + '人工选中 ' + (opt.pick_count || 0) + ' 次 · 概率 ' + pct + '%' + oObsPart;
               oTop.appendChild(oStat);
 
               const tBtn = document.createElement('button');
@@ -8462,6 +8489,30 @@ function doPost(e) {
       }
     }
 
+    async function cleanupAIPlaybookNow() {
+      if (!confirm('确认一键净化脏话术库吗？\n将自动清除旧版跨天错配、带特定客户姓名/手机号或无意义 2 字碎片脏场景，并将旧静默观察计数归位为「观察次数」（绝不删除任何原始聊天记录与精选场景）。')) return;
+      const btn = document.getElementById('btnAIPlaybookCleanup');
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '净化中...'; }
+      try {
+        const res = await fetch('/api/ai/playbook/cleanup', { method: 'POST' });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (data.ai_reply) renderAIReplyState(data.ai_reply);
+        if (data.playbook) renderAIPlaybookState(data.playbook);
+        if (data.ok) {
+          const c = data.cleanup || {};
+          showToast('🧹 净化完成：清理 ' + (c.removed_scenes || 0) + ' 个脏场景、' + (c.removed_options || 0) + ' 条脏选项，保留 ' + (c.remaining_scenes || 0) + ' 个高质场景！');
+        } else {
+          showToast('净化失败：' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('净化异常：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+      }
+    }
+
     async function scanSilentReadCandidatesUI(jumpToMemory) {
       if (jumpToMemory) jumpToMindNode('node-ai-memory');
       const btn = document.getElementById('btnAIScanSilent');
@@ -8750,7 +8801,7 @@ function doPost(e) {
           } else {
             if (data.ai_reply) renderAIReplyState(data.ai_reply);
             const acc = (cfg.ai_reply_account || '').trim();
-            const modeTxt = currentAIReplyMode === 'auto' ? '旧版全自动' : (currentAIReplyMode === 'draft' ? '全人工选发' : '毕业准入(推荐)');
+            const modeTxt = currentAIReplyMode === 'auto' ? '旧版全自动' : (currentAIReplyMode === 'graduated_auto' ? '毕业准入自发' : '人工选发学习(默认·0自发)');
             showToast('AI 红点客服已启动（' + (acc ? ('正在核验/自动登录 ' + acc + ' · ') : '') + modeTxt + '）');
           }
         }

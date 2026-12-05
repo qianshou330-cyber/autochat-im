@@ -118,7 +118,8 @@ type Config struct {
 	AIReplyAccount           string        `json:"ai_reply_account"`            // designated IM customer-service account (blank = reuse current browser login)
 	AIReplyPassword          string        `json:"ai_reply_password,omitempty"` // designated IM customer-service password (local/server private config only)
 	AIReplyAutoRelogin       bool          `json:"ai_reply_auto_relogin"`       // auto-relogin designated account if dropped back to login screen (24x7 guard)
-	AIReplyMode              string        `json:"ai_reply_mode"`               // "draft" (default) or "auto"
+	AIReplyAutoStartMonitor  bool          `json:"ai_reply_auto_start_monitor"` // desktop: auto-start red-dot monitoring on launch when keywords set & mode is safe "draft" (zero auto-send)
+	AIReplyMode              string        `json:"ai_reply_mode"`               // "draft" (default safe click-to-send learning), "graduated_auto", "auto", or "silent_learn"
 	AIReplyKeywords          string        `json:"ai_reply_keywords"`           // comma/newline separated OR keywords
 	AIReplyIgnoreKeywords    string        `json:"ai_reply_ignore_keywords"`    // optional blacklist keywords to skip
 	AIReplySensitiveKeywords string        `json:"ai_reply_sensitive_keywords"` // force human review in auto mode when customer mentions any of these
@@ -253,7 +254,8 @@ func DefaultConfig() Config {
 		AIReplyAccount:           "",
 		AIReplyPassword:          "",
 		AIReplyAutoRelogin:       true,
-		AIReplyMode:              "graduated_auto",
+		AIReplyAutoStartMonitor:  true,
+		AIReplyMode:              "draft",
 		AIReplyKeywords:          "",
 		AIReplyIgnoreKeywords:    "",
 		AIReplySensitiveKeywords: DefaultAIReplySensitiveKeywords,
@@ -481,7 +483,7 @@ func (c *Config) Normalize() {
 	c.AIReplyPassword = strings.Trim(c.AIReplyPassword, "\r\n")
 	c.AIReplyMode = strings.TrimSpace(strings.ToLower(c.AIReplyMode))
 	if c.AIReplyMode != "draft" && c.AIReplyMode != "auto" && c.AIReplyMode != "graduated_auto" && c.AIReplyMode != "silent_learn" {
-		c.AIReplyMode = "graduated_auto"
+		c.AIReplyMode = "draft"
 	}
 	c.AIReplyKeywords = strings.TrimSpace(c.AIReplyKeywords)
 	c.AIReplyIgnoreKeywords = strings.TrimSpace(c.AIReplyIgnoreKeywords)

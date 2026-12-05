@@ -212,6 +212,7 @@ func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
 	playbook := NewPlaybookBanditStore(bot, appDir, vault)
 	learning := NewLearningService(bot, appDir)
 	learning.SetVault(vault)
+	learning.SetPlaybook(playbook)
 	svc := &AutoReplyService{
 		bot:                bot,
 		appDir:             appDir,
@@ -219,7 +220,7 @@ func NewAutoReplyService(bot *Bot, appDir string) *AutoReplyService {
 		FollowUp:           NewFollowUpStore(appDir),
 		Vault:              vault,
 		Playbook:           playbook,
-		status:             AutoReplyStatus{Mode: "graduated_auto", StateText: "未启动（需人工点击启动监听或静默学习）"},
+		status:             AutoReplyStatus{Mode: "draft", StateText: "未启动（默认人工选发学习 · 0擅自回复）"},
 		drafts:             []ReplyDraftItem{},
 		seen:               make(map[string]int64),
 		aiSentMids:         make(map[string]int64),
@@ -461,11 +462,11 @@ func aiModeLabel(mode string) string {
 	case "silent_learn":
 		return "静默扫描学习模式（绝对禁发）"
 	case "graduated_auto":
-		return "严格毕业准入（仅毕业句概率自发）"
+		return "毕业准入自发（仅满5次毕业句自发）"
 	case "auto":
-		return "兼容旧版全自动模式"
+		return "旧版全自动模式"
 	default:
-		return "全人工审核模式"
+		return "人工选发学习(0自发)"
 	}
 }
 
@@ -3219,7 +3220,7 @@ func (s *AutoReplyService) harvestSingleSilentChatLocked(runCtx, browserCtx cont
 				pbRecorded++
 				if s.bot != nil {
 					minS := effectiveSceneMinSamples(sc, cfg)
-					s.bot.Log("info", "📊 静默学习统计人工回复 → 场景「%s」（累计 %d/%d 次，已入队同步私有仓库）", sc.Title, sc.TotalSelections, minS)
+					s.bot.Log("info", "📊 静默学习观察到干净人工回复 → 场景「%s」（静默观察 %d 次 · 人工点选 %d/%d 次，已入队同步私有仓库）", sc.Title, sc.ObservedTotal, sc.TotalSelections, minS)
 				}
 			}
 		}
@@ -3655,31 +3656,41 @@ func buildVaultCandidateOptions(cfg Config, scene *PlaybookScene, sceneScore flo
 	if scene != nil {
 		minS := effectiveSceneMinSamples(*scene, cfg)
 		grad := scene.TotalSelections >= minS
+		isCurated := strings.HasPrefix(scene.ID, "curated_")
 		for _, o := range scene.Options {
 			if o.Disabled || len(o.Segments) == 0 {
 				continue
 			}
-			fp := normalizeReplyFingerprint(strings.Join(o.Segments, "\n"))
+			joined := strings.Join(o.Segments, "\n")
+			if !isCurated && isNoisyOptionText(joined) {
+				continue
+			}
+			fp := normalizeReplyFingerprint(joined)
 			if _, dup := seenFP[fp]; dup {
 				continue
 			}
 			seenFP[fp] = struct{}{}
 			pct := int(o.Probability*100 + 0.5)
 			lbl := fmt.Sprintf("📚 仓库话术 · 人工选中 %d/%d 次 (%d%%)", o.PickCount, scene.TotalSelections, pct)
-			if o.PickCount == 0 {
-				lbl = "📚 仓库候选 · 尚未被人工选中 (0%)"
+			if o.PickCount > 0 && o.ObservedCount > 0 {
+				lbl = fmt.Sprintf("👤 人工原声 · 选过 %d/%d 次 (%d%%) · 观察 %d 次", o.PickCount, scene.TotalSelections, pct, o.ObservedCount)
+			} else if o.PickCount == 0 && o.ObservedCount > 0 {
+				lbl = fmt.Sprintf("👤 静默观察 %d 次 · 待人工点选 (0/%d)", o.ObservedCount, minS)
+			} else if o.PickCount == 0 {
+				lbl = fmt.Sprintf("📚 仓库候选 · 待人工点选 (0/%d)", minS)
 			}
 			opts = append(opts, ReplyCandidateOption{
-				OptionID:    o.ID,
-				SceneID:     scene.ID,
-				Source:      "vault_scene",
-				Label:       lbl,
-				Segments:    append([]string(nil), o.Segments...),
-				PickCount:   o.PickCount,
-				TotalPicks:  scene.TotalSelections,
-				Probability: o.Probability,
-				MatchScore:  sceneScore,
-				Graduated:   grad && o.PickCount >= cfg.AIReplyProbOptionMinPicks,
+				OptionID:      o.ID,
+				SceneID:       scene.ID,
+				Source:        "vault_scene",
+				Label:         lbl,
+				Segments:      append([]string(nil), o.Segments...),
+				PickCount:     o.PickCount,
+				ObservedCount: o.ObservedCount,
+				TotalPicks:    scene.TotalSelections,
+				Probability:   o.Probability,
+				MatchScore:    sceneScore,
+				Graduated:     grad && o.PickCount >= cfg.AIReplyProbOptionMinPicks,
 			})
 			if len(opts) >= 3 {
 				break
@@ -3695,7 +3706,11 @@ func buildVaultCandidateOptions(cfg Config, scene *PlaybookScene, sceneScore flo
 		if len(segs) == 0 {
 			continue
 		}
-		fp := normalizeReplyFingerprint(strings.Join(segs, "\n"))
+		joined := strings.Join(segs, "\n")
+		if isNoisyOptionText(joined) {
+			continue
+		}
+		fp := normalizeReplyFingerprint(joined)
 		if _, dup := seenFP[fp]; dup {
 			continue
 		}
@@ -4080,14 +4095,21 @@ func (s *AutoReplyService) processMatchedChatLocked(
 			if rem < 0 {
 				rem = 0
 			}
-			if item.ProbAuditNote != "" {
+			if cfg.AIReplyMode == "draft" {
+				item.Reason = fmt.Sprintf("🛡️ 人工选发学习模式（0擅自回复）：命中场景「%s」（人工选 %d/%d 次 · 观察 %d 次），请点击下方选项自动发送并学习",
+					matchedScene.Title, item.SceneTotalSelections, item.SceneMinSamples, matchedScene.ObservedTotal)
+			} else if item.ProbAuditNote != "" {
 				item.Reason = "📚 第1阶命中仓库话术（" + item.ProbAuditNote + "），请人工点选下方选项发送"
 			} else {
 				item.Reason = fmt.Sprintf("📚 第1阶命中仓库场景「%s」（已训练 %d/%d 次，再选 %d 次解锁按概率自发），请点击下方选项发送",
 					matchedScene.Title, item.SceneTotalSelections, item.SceneMinSamples, rem)
 			}
 		} else {
-			item.Reason = fmt.Sprintf("🗂️ 第1阶命中 %d 条历史实聊话术（尚未建立毕业场景），请人工点选发送并开始累计概率", len(rawVaultHits))
+			if cfg.AIReplyMode == "draft" {
+				item.Reason = fmt.Sprintf("🛡️ 人工选发学习模式（0擅自回复）：命中 %d 条历史实聊话术，请点击下方选项自动发送并开始学习", len(rawVaultHits))
+			} else {
+				item.Reason = fmt.Sprintf("🗂️ 第1阶命中 %d 条历史实聊话术（尚未建立毕业场景），请人工点选发送并开始累计概率", len(rawVaultHits))
+			}
 		}
 		s.mu.Lock()
 		if !isDryRun {
@@ -4233,6 +4255,12 @@ func (s *AutoReplyService) processMatchedChatLocked(
 
 	if item.RiskAlert {
 		item.Reason = fmt.Sprintf("⚠️ 命中高敏熔断词「%s」：已按档案生成安抚草稿，强制人工确认后方可发送", item.RiskKeyword)
+	} else if !shouldAutoSend && cfg.AIReplyMode == "draft" {
+		if strings.TrimSpace(item.DocEvidence) != "" {
+			item.Reason = fmt.Sprintf("🛡️ 人工选发学习模式（0擅自回复）：仓库未命中，已从文档找到参考答案（%s），请点击下方选项自动发送并入库学习", item.DocEvidence)
+		} else {
+			item.Reason = "🛡️ 人工选发学习模式（0擅自回复）：仓库未命中，已从记忆文档生成参考选项，请点击下方「⚡ 选这条并发送」或微调后发出并学习"
+		}
 	} else if !shouldAutoSend && cfg.AIReplyMode == "graduated_auto" {
 		if strings.TrimSpace(item.DocEvidence) != "" {
 			item.Reason = fmt.Sprintf("📄 第2阶：仓库未命中，已从文档找到依据（%s），因尚未满 %d 次毕业门槛，请人工审核点击发送并计 1 次训练", item.DocEvidence, cfg.AIReplyProbAutoMinSamples)
@@ -4660,7 +4688,7 @@ func (s *AutoReplyService) ConfirmSendDraftWithOption(ctx context.Context, cfg C
 		}
 	}
 
-	// Channel A: Capture human-handwritten (needs_human) or human-edited AI drafts for hourly learning!
+	// Channel A: Capture human-handwritten (needs_human), human-edited drafts, or alternate option clicks for hourly learning!
 	if cfg.AIReplyLearnEnabled && s.Learning != nil {
 		if origStatus == "needs_human" {
 			s.Learning.RecordManualSample(ManualReplySample{
@@ -4677,6 +4705,16 @@ func (s *AutoReplyService) ConfirmSendDraftWithOption(ctx context.Context, cfg C
 				ContactName:    item.ContactName,
 				MatchedKeyword: item.MatchedKeyword,
 				Source:         "draft_edited",
+				CustomerText:   item.LatestCustomerText,
+				AIOriginalText: origSegsText,
+				HumanReplyText: finalSegsText,
+			})
+		} else if chosenOptID != "" && finalSegsText != origSegsText {
+			s.Learning.RecordManualSample(ManualReplySample{
+				ChatID:         item.ChatID,
+				ContactName:    item.ContactName,
+				MatchedKeyword: item.MatchedKeyword,
+				Source:         "option_picked",
 				CustomerText:   item.LatestCustomerText,
 				AIOriginalText: origSegsText,
 				HumanReplyText: finalSegsText,

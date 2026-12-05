@@ -45,6 +45,8 @@ func (m ManualReplySample) SourceLabel() string {
 		return "人工在标黄卡片手写回复"
 	case "manual_left_im":
 		return "人工在左屏直接回复"
+	case "option_picked":
+		return "人工点选其他候选回复"
 	case "silent_read_private":
 		return "无红点已读私聊"
 	case "silent_read_group":
@@ -67,6 +69,7 @@ type LearningProposal struct {
 	ConflictWarnings   []string                   `json:"conflict_warnings,omitempty"`
 	ProfileUpdates     []LearnedProfileUpdate     `json:"profile_updates,omitempty"`
 	StyleOptimizations []string                   `json:"style_optimizations,omitempty"`
+	PlaybookExamples   []LearnedPlaybookExample   `json:"playbook_examples,omitempty"`
 	BriefingCandidates []LearnedBriefingCandidate `json:"briefing_candidates,omitempty"`
 	UsedChannel        string                     `json:"used_channel,omitempty"`
 	UsedModel          string                     `json:"used_model,omitempty"`
@@ -96,9 +99,10 @@ type LearningSnapshot struct {
 
 // LearningService captures manual/silent conversations, runs AI distillation, and gates archive commits on human approval.
 type LearningService struct {
-	bot    *Bot
-	appDir string
-	vault  *VaultService
+	bot      *Bot
+	appDir   string
+	vault    *VaultService
+	playbook *PlaybookBanditStore
 
 	mu           sync.Mutex
 	digestMu     sync.Mutex
@@ -127,6 +131,12 @@ func NewLearningService(bot *Bot, appDir string) *LearningService {
 func (l *LearningService) SetVault(v *VaultService) {
 	l.mu.Lock()
 	l.vault = v
+	l.mu.Unlock()
+}
+
+func (l *LearningService) SetPlaybook(pb *PlaybookBanditStore) {
+	l.mu.Lock()
+	l.playbook = pb
 	l.mu.Unlock()
 }
 
@@ -359,6 +369,7 @@ func (l *LearningService) DigestPendingSamplesNow(ctx context.Context, cfg Confi
 		ConflictWarnings:   digestRes.ConflictWarnings,
 		ProfileUpdates:     digestRes.ProfileUpdates,
 		StyleOptimizations: digestRes.StyleOptimizations,
+		PlaybookExamples:   digestRes.PlaybookExamples,
 		BriefingCandidates: digestRes.BriefingCandidates,
 		UsedChannel:        digestRes.UsedChannel,
 		UsedModel:          digestRes.UsedModel,
@@ -479,6 +490,23 @@ func (l *LearningService) ApproveProposal(ctx context.Context, cfg Config, propo
 				ReplySummary:  truncateRunes(pu.NextStrategy, 80),
 				MatchedTarget: pu.ContactName,
 			})
+		}
+	}
+
+	// Promote approved AI-distilled PlaybookExamples into PlaybookBanditStore as clean observed options (PickCount=0 until human clicks!)
+	l.mu.Lock()
+	pb := l.playbook
+	l.mu.Unlock()
+	if pb != nil && len(prop.PlaybookExamples) > 0 {
+		promoted := 0
+		for _, ex := range prop.PlaybookExamples {
+			if _, ok := pb.RecordCuratedObservedExample(ex.Scenario, ex.Scenario, ex.Reply, nil); ok {
+				promoted++
+			}
+		}
+		if promoted > 0 && l.bot != nil {
+			l.bot.Log("ok", "📚 已将进化提案中 %d 条干净实战话术同步注入候选选项库（待人工点选确认后计入毕业）", promoted)
+			l.bot.broadcast("ai_playbook", pb.Snapshot(cfg))
 		}
 	}
 

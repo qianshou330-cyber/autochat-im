@@ -3028,6 +3028,28 @@ func main() {
 		writeJSON(w, map[string]any{"ok": true, "bank": bank})
 	})
 
+	mux.HandleFunc("/api/ai/playbook/cleanup", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		res := bot.AutoReply.Playbook.PurgeNoisyScenes()
+		cfgMu.RLock()
+		c := cfg
+		cfgMu.RUnlock()
+		bot.Log("ok", "🧹 话术库一键净化完成：清理 %d 个脏场景、%d 条脏选项，迁移 %d 次旧静默计数，保留 %d 个高质场景（已排队同步私有库）",
+			res.RemovedScenes, res.RemovedOptions, res.MigratedSilentPicks, res.RemainingScenes)
+		bot.broadcast("ai_playbook", bot.AutoReply.Playbook.Snapshot(c))
+		bot.broadcast("ai_vault", bot.AutoReply.Vault.Snapshot(c))
+		bot.AutoReply.broadcastUpdate()
+		writeJSON(w, map[string]any{
+			"ok":       true,
+			"cleanup":  res,
+			"playbook": bot.AutoReply.Playbook.Snapshot(c),
+			"ai_reply": bot.AutoReply.Snapshot(),
+		})
+	})
+
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
 		lifecycle.MarkHTTPActivity(time.Now().UnixMilli())
 		w.WriteHeader(http.StatusNoContent)
@@ -3257,6 +3279,34 @@ func main() {
 			c := cfg
 			cfgMu.RUnlock()
 			_ = bot.Start(c)
+		}()
+	} else if !*serverMode && !*noBootBrowser {
+		// Safe Desktop Auto-Monitor (v2.1.0): ONLY on desktop (never --server cloud to prevent login kickout!),
+		// ONLY when keywords are configured AND mode is strictly zero-auto-send "draft"!
+		go func() {
+			time.Sleep(5 * time.Second)
+			cfgMu.RLock()
+			c := cfg
+			cfgMu.RUnlock()
+			c.Normalize()
+			if !c.AIReplyAutoStartMonitor || c.AIReplyMode != "draft" {
+				return
+			}
+			if len(ParseKeywordList(c.AIReplyKeywords)) == 0 {
+				return
+			}
+			hasLLMKey := strings.TrimSpace(c.AIReplyPrimaryKey) != "" || (c.AIReplyFallbackEnabled && strings.TrimSpace(c.AIReplyFallbackKey) != "")
+			if !hasLLMKey {
+				return
+			}
+			if st, _ := bot.Snapshot(); st.State != "idle" || bot.AutoReply.IsRunning() {
+				return
+			}
+			if err := bot.AutoReply.Start(c); err != nil {
+				bot.Log("info", "ℹ️ 桌面默认红点监控暂未自动拉起：%v（可稍后手动点击启动）", err)
+			} else {
+				bot.Log("ok", "🛡️ 已默认自动开启「人工选发学习」红点监控（仅监控指定关键词红点并出选项，0 擅自回复）")
+			}
 		}()
 	}
 

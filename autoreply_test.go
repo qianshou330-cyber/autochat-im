@@ -3563,10 +3563,10 @@ document.getElementById('app').__vue__ = {
 func TestV200SilentLearnLockVaultThreeTierWaterfallAndGraduation(t *testing.T) {
 	// 1. Default Config & Repo Slug Normalization
 	def := DefaultConfig()
-	if def.AIReplyMode != "graduated_auto" || !def.AIReplySilentLearnEnabled || !def.AIReplySilentGroupEnabled ||
+	if def.AIReplyMode != "draft" || !def.AIReplyAutoStartMonitor || !def.AIReplySilentLearnEnabled || !def.AIReplySilentGroupEnabled ||
 		!def.AIReplyVaultAutoUpload || !def.AIReplyPlaybookFirstEnabled || !def.AIReplyProbAutoEnabled ||
 		def.AIReplyProbAutoMinSamples != 5 || def.AIReplyProbOptionMinPicks != 1 || def.AIReplyProbAutoMinScore < 0.70 {
-		t.Fatalf("unexpected v2.0.0 DefaultConfig values: %+v", def)
+		t.Fatalf("unexpected v2.1.0 DefaultConfig values: %+v", def)
 	}
 	if slug := normalizeGitHubRepoSlug("https://github.com/demo-org/private-vault.git"); slug != "demo-org/private-vault" {
 		t.Fatalf("expected normalized repo slug demo-org/private-vault, got %q", slug)
@@ -3949,10 +3949,10 @@ document.getElementById("sendBtn").addEventListener("click", () => {
 			t.Fatalf("expected private chat, muted group chat, and playbook uploaded to private vault: priv=%v grp=%v pb=%v", hasPrivUpload, hasGrpUpload, hasPlaybookUpload)
 		}
 
-		// Verify silent human Q&A turn counted EXACTLY ONCE (not doubled on re-scan!)
+		// Verify silent human Q&A turn counted EXACTLY ONCE in ObservedTotal (NEVER auto-graduating TotalSelections!)
 		scWithdraw, scoreW, _ := svc.Playbook.MatchScene("提现提示余额不足怎么回事")
-		if scWithdraw == nil || scoreW < 0.72 || scWithdraw.TotalSelections != 1 {
-			t.Fatalf("expected silent human Q&A turn recorded exactly once (1/5), got scene=%+v score=%.2f", scWithdraw, scoreW)
+		if scWithdraw == nil || scoreW < 0.72 || scWithdraw.ObservedTotal != 1 || scWithdraw.TotalSelections != 0 {
+			t.Fatalf("expected silent human Q&A turn recorded once in ObservedTotal (obs=1, picks=0), got scene=%+v score=%.2f", scWithdraw, scoreW)
 		}
 
 		// Disengage Silent-Scan Learning Mode -> test strict 3-Tier Lookup Waterfall in graduated_auto mode!
@@ -3991,18 +3991,18 @@ document.getElementById("sendBtn").addEventListener("click", () => {
 			t.Fatalf("expected human confirmation of Tier 2 draft to record 1/5 in Playbook, got %+v", scPwd)
 		}
 
-		// TIER 1 UNGRADUATED (1/5 < 5): MUST stay needs_review with clickable options, NEVER auto-send!
+		// TIER 1 UNGRADUATED (0/5 picks, 1 observed < 5): MUST stay needs_review with clickable options, NEVER auto-send!
 		svc.opMu.Lock()
 		dTier1Pre := svc.processMatchedChatLocked(context.Background(), browserCtx, cfg, UnreadChatItem{
 			ID: "chat_tier1_grad", Name: "VIP-已毕业自发测试", ChatMode: 1, NotReadCount: 1, LastMsgID: "mt1_pre",
 		}, "VIP", false, "")
 		svc.opMu.Unlock()
 		if dTier1Pre.LookupTier != "vault_review" || dTier1Pre.Status != "needs_review" || len(dTier1Pre.CandidateOptions) == 0 {
-			t.Fatalf("Tier 1 ungraduated (1/5) MUST surface vault_review options, got tier=%q status=%q", dTier1Pre.LookupTier, dTier1Pre.Status)
+			t.Fatalf("Tier 1 ungraduated (0/5 picks) MUST surface vault_review options, got tier=%q status=%q", dTier1Pre.LookupTier, dTier1Pre.Status)
 		}
 
-		// Train scene up to 5 selections: Option A = 4 picks (80%), Option B = 1 pick (20%), plus unpicked AI Option C (0 picks)
-		for i := 0; i < 3; i++ {
+		// Train scene up to 5 explicit human selections: Option A = 4 picks (80%), Option B = 1 pick (20%), plus unpicked AI Option C (0 picks)
+		for i := 0; i < 4; i++ {
 			svc.Playbook.RecordCardSelection(scWithdraw.ID, scWithdraw.Options[0].ID, "提现提示余额不足怎么回事", scWithdraw.Title, scWithdraw.Options[0].Segments, "card_picked")
 		}
 		svc.Playbook.RecordCardSelection(scWithdraw.ID, "", "提现提示余额不足怎么回事", scWithdraw.Title, []string{"正在跟单期间余额会被临时占用，结算出来就能提"}, "card_edited")
@@ -4216,7 +4216,7 @@ document.getElementById("sendBtn").addEventListener("click", () => {
 	syncLocalDir := t.TempDir()
 	_, _ = SaveLearnedMemoryRaw(syncLocalDir, "## 本机进化记忆\n- 本机规则B")
 	localPB := NewPlaybookBanditStore(nil, syncLocalDir, NewVaultService(nil, syncLocalDir))
-	localPB.RecordObservedHumanTurn("本地独有问题怎么处理", []string{"本地独有回复"}, "loc:m1")
+	localPB.RecordObservedHumanTurn("本地提现手续费怎么处理", []string{"提现按正常规则扣除手续费，到账后会明细显示"}, "loc:m1")
 	if _, err := PushDataToRemoteServer(context.Background(), syncLocalDir, cloudSrv.URL, "tok", DefaultConfig(), nil); err != nil {
 		t.Fatalf("PushDataToRemoteServer failed: %v", err)
 	}
@@ -4562,6 +4562,199 @@ func TestV202RemoteSyncTriggersVaultBackfillAndBroadcast(t *testing.T) {
 		t.Fatalf("expected desktop vault snapshot to switch to verified cloud_relay, got %+v", dSnap)
 	}
 }
+
+func TestV210CleanSilentLearnAndDefaultOptionClickMode(t *testing.T) {
+	// 1. Default safe click-to-send mode + desktop auto-start monitor
+	def := DefaultConfig()
+	if def.AIReplyMode != "draft" || !def.AIReplyAutoStartMonitor {
+		t.Fatalf("expected v2.1.0 default mode=draft and auto_start_monitor=true, got mode=%q autoStart=%v", def.AIReplyMode, def.AIReplyAutoStartMonitor)
+	}
+	badCfg := Config{AIReplyMode: "unknown_mode"}
+	badCfg.Normalize()
+	if badCfg.AIReplyMode != "draft" {
+		t.Fatalf("expected Normalize to fall back unknown mode to draft, got %q", badCfg.AIReplyMode)
+	}
+
+	// 2. ExtractHumanQATurns: 30-min cross-day/long-gap guard + 15-min burst split
+	turns := ExtractHumanQATurns([]ChatMessageContext{
+		// Cross-day mispairing: customer yesterday 19:10 -> human next day 12:05 (MUST DROP!)
+		{Mid: "m1", Role: "customer", Text: "提现多久能到账呢", Time: "2026-12-01 19:10:00"},
+		{Mid: "m2", Role: "self", Text: "中午好吃过饭了吗，今天忙不忙", Time: "2026-12-02 12:05:00"},
+		// Same-day >30 min gap: 13:00 -> 13:45 (MUST DROP!)
+		{Mid: "m3", Role: "customer", Text: "聚餐报销要什么凭证", Time: "2026-12-02 13:00:00"},
+		{Mid: "m4", Role: "self", Text: "下午好，刚看到消息", Time: "2026-12-02 13:45:00"},
+		// Valid Q&A within 4 minutes (MUST KEEP!)
+		{Mid: "m5", Role: "customer", Text: "周末休市可以跟单吗", Time: "2026-12-02 14:00:00"},
+		{Mid: "m6", Role: "self", Text: "周末休市暂停跟单，可以选择日化理财产品", Time: "2026-12-02 14:04:00"},
+		// Same-sender burst split > 15 min: m7 at 15:00 is separate from m8 at 15:25
+		{Mid: "m7", Role: "customer", Text: "无关寒暄先问一下", Time: "2026-12-02 15:00:00"},
+		{Mid: "m8", Role: "customer", Text: "提现手续费是多少呀", Time: "2026-12-02 15:25:00"},
+		{Mid: "m9", Role: "self", Text: "提现按规则统一扣除手续费，发起页能看到明细", Time: "2026-12-02 15:28:00"},
+	})
+	if len(turns) != 2 {
+		t.Fatalf("expected exactly 2 valid <=30m turns (cross-day and 45m gap dropped), got %d: %+v", len(turns), turns)
+	}
+	if !strings.Contains(turns[0].CustomerText, "周末休市") || !strings.Contains(turns[1].CustomerText, "提现手续费") || strings.Contains(turns[1].CustomerText, "无关寒暄") {
+		t.Fatalf("unexpected extracted turns after 15m/30m guards: %+v", turns)
+	}
+
+	// 3. 5-Layer Reusable QA Purifier + Semantic Domain Anchor Gate
+	dir := t.TempDir()
+	vault := NewVaultService(nil, dir)
+	pb := NewPlaybookBanditStore(nil, dir, vault)
+
+	rejectedCases := []struct {
+		name string
+		q    string
+		a    []string
+	}{
+		{"system_invite", "用户A通过你的邀请码成功注册了平台", []string{"欢迎加入，有问题随时问我"}},
+		{"mobile_phone_in_reply", "提现联系哪个号码", []string{"你打这个手机 13812345678 联系就行"}},
+		{"dynamic_code", "登录收不到验证码怎么办", []string{"你的验证码：849201 赶紧填进去"}},
+		{"named_customer_salutation", "提现多久到账", []string{"张哥放心，正常当天到账的"}},
+		{"named_customer_sister", "聚餐怎么报销", []string{"李姐把消费小票发客服登记就行"}},
+		{"media_placeholder_only", "聚餐小票发给你看", []string{"[图片消息] [握手]"}},
+		{"chitchat_only", "吃过饭了吗", []string{"刚吃完，你吃了吗"}},
+		{"no_domain_anchor_fragment", "刚才路过公园看到花开了挺好看", []string{"是啊天气不错适合多出去走走"}},
+	}
+	for i, tc := range rejectedCases {
+		if _, ok := pb.RecordObservedHumanTurn(tc.q, tc.a, fmt.Sprintf("rej_%d", i)); ok {
+			t.Fatalf("case %q MUST be blocked by 5-layer purifier or anchor gate", tc.name)
+		}
+	}
+
+	// Generic salutations (老哥 / 大姐 / 哥) + clean domain-anchored Q&A MUST PASS!
+	if _, ok := pb.RecordObservedHumanTurn("提现大概多久到账呀", []string{"老哥放心，正常当天到账，最晚不超过72小时"}, "ok_generic_1"); !ok {
+		t.Fatalf("expected generic salutation 老哥 + domain-anchored Q&A to be accepted")
+	}
+
+	// 4. Dual-Counter Separation: 10 silent observations NEVER auto-graduate (PickCount remains 0!)
+	for i := 0; i < 10; i++ {
+		pb.RecordObservedHumanTurn("提现提示余额不足怎么回事", []string{"哥，目前有增值单在途占用额度，等结算结束就可以正常提现"}, fmt.Sprintf("obs_%d", i))
+	}
+	scObs, scoreObs, _ := pb.MatchScene("提现提示余额不足怎么回事")
+	if scObs == nil || scObs.ObservedTotal != 10 || scObs.TotalSelections != 0 {
+		t.Fatalf("expected 10 silent observations to set ObservedTotal=10 and TotalSelections=0, got %+v", scObs)
+	}
+	gradCfg := DefaultConfig()
+	gradCfg.AIReplyMode = "graduated_auto"
+	resBefore := pb.EvaluateGraduationAndSample(gradCfg, scObs, scoreObs, nil, rand.New(rand.NewSource(7)))
+	if resBefore.Allowed {
+		t.Fatalf("silent-observed scene with 0 human card clicks MUST NEVER graduate/auto-send! got %+v", resBefore)
+	}
+	// Candidate options MUST surface ObservedCount cleanly
+	opts := buildVaultCandidateOptions(def, scObs, scoreObs, nil)
+	if len(opts) == 0 || opts[0].ObservedCount != 10 || opts[0].PickCount != 0 {
+		t.Fatalf("expected candidate option with ObservedCount=10 PickCount=0, got %+v", opts)
+	}
+
+	// Explicit 5 human card clicks unlock graduation!
+	for i := 0; i < 5; i++ {
+		pb.RecordCardSelection(scObs.ID, scObs.Options[0].ID, "提现提示余额不足怎么回事", scObs.Title, scObs.Options[0].Segments, "card_picked")
+	}
+	scGrad, scoreGrad, _ := pb.MatchScene("提现提示余额不足怎么回事")
+	resAfter := pb.EvaluateGraduationAndSample(gradCfg, scGrad, scoreGrad, nil, rand.New(rand.NewSource(7)))
+	if !resAfter.Allowed || scGrad.TotalSelections != 5 {
+		t.Fatalf("expected 5 explicit human card clicks to unlock graduation, got allowed=%v block=%q picks=%d", resAfter.Allowed, resAfter.BlockReason, scGrad.TotalSelections)
+	}
+
+	// 5. PurgeNoisyScenes: cleans legacy fake graduations, named salutations & fragments while keeping curated_* and clean human-picked scenes
+	pb.mu.Lock()
+	pb.bank.Scenes = append(pb.bank.Scenes,
+		PlaybookScene{
+			ID:              "curated_demo_keep",
+			Title:           "精选示范场景",
+			Keywords:        []string{"推荐奖励", "底仓"},
+			SampleQuestions: []string{"推荐奖励能不能做底仓"},
+			TotalSelections: 2,
+			Options: []PlaybookOption{{
+				ID:        "opt_cur_1",
+				Segments:  []string{"可以的，推荐奖励可以直接作为底仓使用"},
+				Source:    "curated_manual",
+				PickCount: 2,
+			}},
+		},
+		PlaybookScene{
+			ID:              "sc_legacy_fake_grad",
+			Title:           "个是 / 是什",
+			Keywords:        []string{"个是", "是什"},
+			SampleQuestions: []string{"跟上了"},
+			TotalSelections: 23,
+			Options: []PlaybookOption{{
+				ID:        "opt_fake_1",
+				Segments:  []string{"中午好吃过饭了吗张哥"},
+				Source:    "silent_human",
+				PickCount: 23,
+			}},
+		},
+		PlaybookScene{
+			ID:              "sc_legacy_clean_silent",
+			Title:           "修改密码",
+			Keywords:        []string{"修改密码"},
+			SampleQuestions: []string{"怎么修改登录密码"},
+			TotalSelections: 8,
+			Options: []PlaybookOption{{
+				ID:        "opt_clean_s1",
+				Segments:  []string{"在我的页面进入安全设置就能直接修改登录密码"},
+				Source:    "silent_human",
+				PickCount: 8,
+			}},
+		},
+	)
+	pb.mu.Unlock()
+
+	cleanRes := pb.PurgeNoisyScenes()
+	if cleanRes.RemovedScenes < 1 || cleanRes.MigratedSilentPicks != 8 {
+		t.Fatalf("expected PurgeNoisyScenes to remove noisy fake scene and migrate 8 legacy silent picks, got %+v", cleanRes)
+	}
+	snapAfterClean := pb.Snapshot(def)
+	foundCurated, foundFake, foundCleanSilent := false, false, false
+	for _, sc := range snapAfterClean.Scenes {
+		switch sc.ID {
+		case "curated_demo_keep":
+			foundCurated = true
+		case "sc_legacy_fake_grad":
+			foundFake = true
+		case "sc_legacy_clean_silent":
+			foundCleanSilent = true
+			if sc.TotalSelections != 0 || sc.ObservedTotal != 8 {
+				t.Fatalf("expected legacy clean silent scene migrated to picks=0 obs=8, got picks=%d obs=%d", sc.TotalSelections, sc.ObservedTotal)
+			}
+		}
+	}
+	if !foundCurated || foundFake || !foundCleanSilent {
+		t.Fatalf("unexpected cleanup result: curated=%v fake=%v cleanSilent=%v", foundCurated, foundFake, foundCleanSilent)
+	}
+
+	// 6. LearningService.ApproveProposal automatically promotes PlaybookExamples into PlaybookBanditStore (ObservedCount=1, PickCount=0)
+	learnSvc := NewLearningService(nil, dir)
+	learnSvc.SetVault(vault)
+	learnSvc.SetPlaybook(pb)
+	prop := LearningProposal{
+		ID:       "prop_v210_bridge",
+		Status:   "pending_approval",
+		Heading:  "报销凭证说明",
+		Summary:  "提炼报销凭证标准话术",
+		Markdown: "## 报销凭证说明\n- 聚餐报销保留消费小票与付款截图发客服登记",
+		PlaybookExamples: []LearnedPlaybookExample{
+			{
+				Scenario: "聚餐报销需要提供哪些凭证",
+				Reply:    "把消费小票、付款截图和现场合照发给客服就能按规报销",
+			},
+		},
+	}
+	learnSvc.mu.Lock()
+	learnSvc.proposals = []LearningProposal{prop}
+	learnSvc.mu.Unlock()
+	if _, _, err := learnSvc.ApproveProposal(context.Background(), def, prop.ID, ""); err != nil {
+		t.Fatalf("ApproveProposal failed: %v", err)
+	}
+	scPromoted, scorePromoted, _ := pb.MatchScene("聚餐报销需要提供哪些凭证")
+	if scPromoted == nil || scorePromoted < 0.70 || scPromoted.ObservedTotal < 1 || scPromoted.TotalSelections != 0 {
+		t.Fatalf("expected ApproveProposal to bridge PlaybookExamples into PlaybookBanditStore with obs>=1 picks=0, got scene=%+v score=%.2f", scPromoted, scorePromoted)
+	}
+}
+
 
 
 
