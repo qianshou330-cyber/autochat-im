@@ -1,7 +1,7 @@
 # AutoChat (`autochat-im`) 项目工程记忆 · 唯一事实来源
 
-> **最后更新**：2026-12-04  
-> **当前最新正式版**：`v2.0.2`（commit `20fe0b7`，tag `v2.0.2`，GitHub Actions Run `#47265321883`）  
+> **最后更新**：2026-12-05  
+> **当前最新正式版**：`v2.1.1`（commit `5705be5`，tag `v2.1.1`，GitHub Actions Run `#47503760399`；紧接 `v2.1.0` commit `6ed3356`）  
 > **仓库属性**：`PUBLIC`（用于 Windows / Linux 客户端免 Token 在线自动更新，**严格零敏感信息、零凭据、零私有业务数据**）  
 > **私有运维记忆位置**：`qianshou330-cyber/autochat-ops-private`（`PRIVATE`，仅存放非明文密码的云端拓扑、共存服务保护约定与线上知识库盘点）
 
@@ -16,9 +16,9 @@
   - Windows 64 位单文件桌面版 `AutoChat.exe`（`-ldflags "-s -w -H windowsgui -X main.AppVersion=X.Y.Z"`）
   - Linux 64 位 24×7 云端托管版 `autochat-linux-amd64`（`--server --data-dir <DIR> --listen 0.0.0.0:18080` + `AUTOCHAT_AUTH_PASS`）
   - 自动更新清单 `latest.json`（含双平台下载地址与 SHA-256，由 `.github/workflows/` 在推送 `v*` tag 时自动构建发布）
-- **最新 `v2.0.2` 官方产物校验**：
-  - Windows `AutoChat.exe` SHA-256：`6feb127e664b68d3c0c284a61b38edac7cb9f471b59f4d3031faaa33a4641533`
-  - Linux `autochat-linux-amd64` SHA-256：`821d3dd2fdd4924b3bd7fc8d294995e2a77059ffd8c669c23f1f4ff0d152840e`
+- **最新 `v2.1.1` 官方产物校验**：
+  - Windows `AutoChat.exe` SHA-256：`088ee322a3bada10446df2448480b66de3f5ebcf8bce5460ab4e556bd911ce5d`
+  - Linux `autochat-linux-amd64` SHA-256：`6e48c7131c05d5197bb5806e193648eebc8fe10f9198b2deff347dea87ad33a9`
 
 ---
 
@@ -26,24 +26,24 @@
 
 | 文件 | 核心职责 |
 | :--- | :--- |
-| `main.go` | HTTP API、SSE 广播（含 `ai_vault` / `ai_playbook`）、静态内嵌 UI、`--server` / `--version` 入口、`/api/ai/*`（含静默学习启停 `/api/ai/silent-learn/*`、7 天补学、私有仓库测试/同步/三阶试搜、云端免密中转 `/api/ai/vault/{manifest,relay-push,relay-pull}`、话术概率库管理、提案一键同意/回滚/瘦身、`/api/ai/memory/learned` 与全量合并 `.md` 导出）、`/api/sync/*` |
-| `config.go` | `Config` 结构体（含默认 `AIReplyMode: "graduated_auto"`、主力 `gemini-3-flash-preview`、静默学习私聊/群聊、私有仓库与毕业概率门槛共 15 项 `v2.0.0` 配置、`QuickQAItem`、`DailyBriefingItem`、防抖 `2~60s`、拟人缓冲 `0~60s`）、`DefaultConfig()`、`Normalize()`、私有 `0600` 持久化 |
+| `main.go` | HTTP API、SSE 广播（含 `ai_vault` / `ai_playbook`）、静态内嵌 UI、`--server` / `--version` 入口、桌面安全红点自启监控（仅非 `--server` 且 `draft` 零自发模式）、`/api/ai/*`（含静默学习启停、7 天补学、私有仓库测试/同步/三阶试搜、云端免密中转、话术概率库管理与 `POST /api/ai/playbook/cleanup` 一键清洗、提案一键同意/回滚/瘦身、全量合并 `.md` 导出）、`/api/sync/*` |
+| `config.go` | `Config` 结构体（含默认 **`AIReplyMode: "draft"`** 与 **`AIReplyAutoStartMonitor: true`**、主力 `gemini-3-flash-preview`、静默学习私聊/群聊、私有仓库与毕业概率门槛、`QuickQAItem`、`DailyBriefingItem`、防抖 `2~60s`、拟人缓冲 `0~60s`）、`DefaultConfig()`、`Normalize()`、私有 `0600` 持久化 |
 | `vault_github.go` | 纯 Go 私有知识与聊天仓库核心：离线优先镜像 `data/vault_cache/`、上传前强制 `VerifyPrivateRepo`（校验 `private === true`）、`AppendRawChatTranscript` 按 `<!-- mid:xxx -->` 去重（存放 `raw_chats/{private,groups}/YYYY-MM/*.md`）、HTTP `409/422` 冲突自动无损合并重试、`StartAutoUploader`（含启动 6s 自动补传积压记录 + 12s 防抖上传）、`SearchRawChatQA`（`< 2ms`） |
 | `vault_relay.go` | **免填 GitHub 口令双通道同步引擎（`v2.0.1`）**：`ResolveTransportMode`（`git_ssh` → `github_pat` → `cloud_relay` → `local_only`）；桌面端复用现有 `sync_server_url` + `X-AutoChat-Token` 经 `/api/ai/vault/{manifest,relay-push,relay-pull}` 自动哈希比对补传全部积压私聊/群聊与话术库并支持换机拉回；云端单库免密 SSH Deploy Key（`data/.vault_ssh_key`，`0600`、永不导出）+ `VerifyNotPublicRepoAnonymous` 匿名非公开库硬校验 + `github.com:22`→`ssh.github.com:443` 自动回退 + `gitMu` 串行无损合并推送；`isValidVaultRelPath` 严格白名单（支持 `YYYY-MM` 月目录并拦截任何 `..` 或隐藏点路径） |
-| `playbook_bandit.go` | 关键词场景与经验概率话术库（`playbook_bank/scenes.json`）：中英 2-gram + 同义词 `MatchScene`、静默真实 `(客户问→人工答)` `ExtractHumanQATurns` / `RecordObservedHumanTurn`（按 `chatID:lastSelfMid` 防重复计数）、审稿点选 `RecordCardSelection`、7 项门禁 `EvaluateGraduationAndSample`（仅毕业场景 + 经人工选过句 + `>= 5%` 过滤 + 实时硬红线复检后按经验概率加权抽样）、多端 JSON 无损合并 |
+| `playbook_bandit.go` | 关键词场景与经验概率话术库（`playbook_bank/scenes.json`）：中英 2-gram + 同义词 `MatchScene`、**30 分钟防错配时间窗 + 15 分钟同方分窗** `ExtractHumanQATurns`、**5 层通用话术净化守卫**（拦截系统通知/媒体占位/手机号/验证码/特指单客姓氏称呼/无实质寒暄）+ **90+ 业务语义锚点门禁**、**观察/点选双计数彻底分离**（`ObservedCount` 仅排序永不毕业 vs `PickCount` 仅人工点发计毕业）、`RecordCuratedObservedExample`（承接 AI 提案提炼话术）、**`PurgeNoisyScenes()` + `purged_at` 清洗纪元 + `deleted_scene_ids` 墓碑 + 启动自动一次性升级净化**（彻底防旧端/远端合并回流复活脏场景与假毕业计数）、7 项门禁 `EvaluateGraduationAndSample` |
 | `memory_store.go` | 记忆档案读写、Google Docs `export?format=md` 同步、**切块隔离 v3**（`SplitMemoryArchiveChunks`，单客进展与 `客户进展`/`单客进展` 子节优先归 `kind="profile"` 且小档案含 profile 时仍强制按单客隔离）、**智能聚焦去噪装配**（`BuildFocusedMemoryPromptDetailed`，自我进化优化准则最高权置顶）、提案隐形锚点写入/1 秒无痕回滚（`AppendLearnedMemoryWithID`/`RevertLearnedMemoryProposal`）、`.bak` 备份保存与全量合并 `.md` 导出 |
 | `ai_client.go` | Gemini + OpenAI 兼容多通道调用（3 档免费 Gemini 预设 + Gemini 3+/4 思考模型 `thinkingLevel: LOW`/`4096` tokens/`thought` 过滤 + 同 Key 高智商级联 + 跨通道容灾 + 视觉自动升档）、严格有据文档审题（`StrictDocGrounding` / `AnswerFoundInDocs` / `DocEvidence`，无据诚实转人工）、5 板块结构化进化提炼 `GenerateLearningDigestV2` + `CheckTextAgainstHardRedlines` 冲突复检、`CompactLearnedMemoryWithAI` 记忆瘦身、六合一确定性质检哨兵与 5 层防 JSON/`thought` 泄露防火墙 |
-| `autoreply.go` | 独立 AI 红点监听引擎 + **独立静默扫描学习模式（`StartSilentLearning` + `sendSegmentsToChatLocked` 代码级物理禁发锁）** + 无红点已读私聊与免打扰/已读群巡检（`maybeRunSilentReadLearnLocked`、`ScanSilentReadCandidates`、`HarvestSilentReadChats`、持久化水位线 `autoreply_silent_watermarks.json`）+ **严格三阶瀑布流**（第 1 阶先搜仓库→第 2 阶再查文档→第 3 阶无答案留空标黄）与毕业句唯一概率自发、`ConfirmSendDraftWithOption`、纯 Go 多帧 GIF 白底 3 格分镜合成、多模态 4 图抓取与多轮视觉追问回溯、独立后台每 10 分钟记忆保鲜协程 |
+| `autoreply.go` | 独立 AI 红点监听引擎 + **独立静默扫描学习模式（`StartSilentLearning` + `sendSegmentsToChatLocked` 代码级物理禁发锁）** + 无红点已读私聊与免打扰/已读群巡检 + **默认 `draft` 零自发多选项点发闭环**（`buildVaultCandidateOptions` 实时防脏过滤并透传 `ObservedCount`，命中后出可点击选项+AI 参考版，人工点选/微调立即自动分段发并记入 `PickCount` 与学习样本）+ 严格三阶瀑布流与毕业句唯一概率自发、`ConfirmSendDraftWithOption`、纯 Go 多帧 GIF 白底 3 格分镜合成、多模态 4 图抓取与多轮视觉追问回溯、独立后台每 10 分钟记忆保鲜协程 |
 | `followup.go` | AI 主动回访静默客户引擎（静默满 3 天 + 单客 5 天冷却 + 连追 2 次自动停追、手动批量/定时全自动双模式、红点绝对抢占优先） |
-| `learning.go` | 人工改稿/手写/左屏直发/无红点私聊/免打扰群样本捕获与结构化 5 板块进化提炼、人工审核四轨同步入库（本地 + 私有仓库 + AutoChat 云端 + Google Docs）、`ApproveAllPending`（自动跳过红线冲突项）、`RevertProposal` 一键回滚、瘦身预览与应用 |
+| `learning.go` | 人工改稿/点选/手写/左屏直发/无红点私聊/免打扰群样本捕获与结构化 5 板块进化提炼、人工审核四轨同步入库（本地 + 私有仓库 + AutoChat 云端 + Google Docs）+ **自动将审批通过的 `PlaybookExamples` 注入 `PlaybookBanditStore`（`ObservedCount=1, PickCount=0`）**、`ApproveAllPending`（自动跳过红线冲突项）、`RevertProposal` 一键回滚、瘦身预览与应用 |
 | `sync.go` | 全量 `.zip` 导出导入（自动脱敏剥离 API Key、客服密码与 `AIReplyVaultToken`，严禁打包 `.vault_ssh_key`，同步打包 `memory_learned.md` / 水位线 / `scenes.json`）与桌面 ↔ 云端增量双向同步（含 `/api/ai/memory`、`/api/ai/memory/learned` 与 `/api/ai/playbook/scenes/sync`） |
 | `server_auth.go` | 云端模式公网门禁登录页、7 天 `HttpOnly` Cookie 鉴权、防爆破限流与同步 Token（`X-AutoChat-Token`）校验 |
 | `bot.go` | 批量账号切号发言引擎、群号自动查找/加群、充值金额三档随机、断点续跑、每 15 号无感重启 Chrome 防卡死、单号 3 分钟硬超时自愈 |
 | `browser.go` / `envcheck.go` / `viewport.go` | 双轨浏览器探测与启动、便携版 Chrome 国内镜像自动下载、左屏实时可视化推流、空闲降频节能与 `IsUserRecentlyActive` 人工操作让路检测 |
 | `avatars.go` / `nicks.go` / `dining.go` | 本地头像库、双昵称库（300 零重复）与聚餐图无水印采集/一键发群 |
 | `updater.go` | GitHub Releases `latest.json` 检查、每 20 分钟后台巡检、SHA-256 校验与原子替换自重启 |
-| `ui/index.html` | 单文件「清透点阵白」Mindmap 6 导轨工作台（含独立「📚 启动静默学习(绝对禁发)」按钮、三模式切换、草稿三阶徽章与多选项一键点发卡片、免口令全自动仓库横幅与折叠高级 GitHub 直连表单、场景概率仪表盘、7 天补学抽屉、冲突预警、一键回滚与记忆瘦身抽屉） |
-| `*_test.go` | 全量单元测试与竞态测试，核心 AI 回归位于 `autoreply_test.go`（截至 `TestV202RemoteSyncTriggersVaultBackfillAndBroadcast`） |
+| `ui/index.html` | 单文件「清透点阵白」Mindmap 6 导轨工作台（默认首显「① 人工选发学习(默认)」0自发模式、桌面自启红点监控开关、草稿多选项卡片显示人工点选+静默观察次数与单条「🚫 屏蔽」、话术仪表盘「🧹 净化脏话术库」一键按钮、独立「📚 启动静默学习(绝对禁发)」按钮、免口令全自动仓库横幅与快捷云端绑定卡片、7 天补学抽屉、冲突预警、一键回滚与记忆瘦身抽屉） |
+| `*_test.go` | 全量单元测试与竞态测试，核心 AI 回归位于 `autoreply_test.go`（截至 `TestV210CleanSilentLearnAndDefaultOptionClickMode`） |
 
 ---
 
@@ -74,10 +74,10 @@
 9. **静默扫描学习物理禁发锁 + 免口令云端中转与私有库硬校验（`v2.0.0` / `v2.0.1`）**：
    - `StartSilentLearning` 开启后，代码级双保险锁死：`runScanCycle` 仅运行静默学习通道绝不碰未读红点私聊，且 `sendSegmentsToChatLocked` 入口硬拦截一切发信请求；左屏 20s 内有人工操作自动让路；
    - 桌面端连接云端后默认走 `cloud_relay` 免填 GitHub Token，启动 6s 自动通过 `manifest` 哈希比对全量补传积压私聊/群聊（含 `raw_chats/{private,groups}/YYYY-MM/*.md`）；云端 `git_ssh` 与直连 `github_pat` 推送前均必须通过非公开库硬校验（`VerifyNotPublicRepoAnonymous` / `VerifyPrivateRepo`），任何公开库一律硬拒传；同 `mid` 去重 + 冲突无损合并重试。
-10. **严格三阶瀑布流 + 毕业句唯一概率自发（`v2.0.0`）**：
-    - 默认 `AIReplyMode = "graduated_auto"`：第 1 阶先搜私有仓库关键词 → 仅当场景达毕业门槛（默认 `>= 5` 次人工选择）且匹配度 `>= 0.72`、单句经人工选过 `>= 1` 次且占比 `>= 5%`、通过实时硬红线/高敏词/媒体/边界/防火墙复检，才按人工经验概率加权抽样自动发（`0` 次选中的 AI 句子抽中率严格为 `0%`）；未毕业命中永远出多选项给人工点选；
-    - 第 2 阶仓库未命中再查记忆文档库（`StrictDocGrounding: true`），文档命中只出参考草稿给人工核对（绝不自发），人工发完录入仓库记 `1/5`；
-    - 第 3 阶仓库与文档均无答案（`answer_found_in_docs == false`）坚决留空标黄请人工回复，严禁编造。
+10. **默认零自发人工选发学习 + 严格三阶瀑布流 + 毕业句唯一概率自发（`v2.0.0` / `v2.1.0` / `v2.1.1`）**：
+    - 默认 **`AIReplyMode = "draft"`（① 人工选发学习 · 0 擅自回复）** + `AIReplyAutoStartMonitor = true`（仅桌面端已配关键词且处于安全 `draft` 模式时启动 5s 自动拉起红点监控，`--server` 云端永不自启避免顶号）；所有命中均出多选项卡片（`👤 人工原声` / `📚 文档有据` / `✨ AI 参考`，支持单条 `🚫 屏蔽`），由人工点 1 下「⚡ 选这条并发送」自动分段发出并学习；
+    - **静默采集 5 层净化与双计数分离**：`ExtractHumanQATurns` 强制 15 分钟同方分窗与 30 分钟最大问答间隔（杜绝跨天错配）；5 层净化拦截系统通知/媒体占位/手机号/验证码/带特定姓氏称呼/寒暄碎片 + 90+ 业务语义锚点门禁；静默采集只增 `ObservedCount`（仅用于选项排序，**永远不替人工毕业**），唯有人工在审核卡片点发/微调才增 `PickCount`（`Source` 自动由 `silent_human` 升为人工来源）计入 `>= 5` 毕业门槛；
+    - 手动切至 `graduated_auto` 时遵循严格三阶瀑布流：第 1 阶仅当场景满 5 次人工点选毕业 + 匹配度 `>= 0.72` + 单句经人工选过 `>= 1` 次且占比 `>= 5%` + 通过实时红线/高敏词/媒体/边界/防火墙复检才按经验概率自发；第 2 阶文档有据命中只出参考选项绝不自发；第 3 阶无答案留空标黄转人工。
 
 ---
 
@@ -90,13 +90,16 @@
    - `BuildFocusedMemoryPromptDetailed` 原先在 `len(chunks) < 3 || profileCount < 2` 时走原文直出快路径，导致仅有 1 个客户学习进展的小档案串台给其他客户；现已收紧为仅 `profileCount == 0 && logCount == 0` 才直出。
 4. **`raw_chats/` 按月子目录（`YYYY-MM`）浅扫描漏文件坑（`v2.0.1` 单测拦截并根治）**：
    - `AppendRawChatTranscript` 落盘路径为 `raw_chats/{private,groups}/YYYY-MM/<file>.md`（3 个斜杠）；清单扫描 `BuildLocalVaultManifest` 与远端合并 `syncAllViaGitSSH` 必须使用 `filepath.WalkDir` 递归遍历，且 `isValidVaultRelPath` 严格限定第 3 级子目录仅允许合法 `YYYY-MM` 格式并拒绝所有隐藏点目录与任意深层子目录。
-5. **Check D 正则误伤合法句**：使用 `[^，。！？；\n但]{0,16}` 避免误伤合法过渡句。
-6. **`inferBriefingPointTopicLabel` 关键词优先级**：明确主题锚点置顶。
-7. **`TestV158` 提示词日期前缀断言**：`userPrompt` 必须保留精确 `【今日真实日期】：` 前缀。
-8. **Tio-IM 图片 / GIF 抓取与 `GIF8` 魔数坑**：Tier 1 必须校验 `GIF8` 魔数并拒收 `text/html`，防止 200 HTML 错页阻断 `coverurl` 回退。
-9. **Gemini 3+/4 思考模型参数坑**：设 `thinkingLevel: "LOW"` + `4096` + 跳过 `p.Thought == true` 片段 + HTTP 400 自动剥离重试。
-10. **Linux 云端权限坑**：root 替换 `/opt/autochat/autochat` 或修改配置/密钥后务必 `chown autochat:autochat` + `chmod 600 config.json .vault_ssh_key`。
-11. **Google Drive CLI 导出子命令**：使用 `gdrive readonly export <ID> <OUT> --format md`。
+5. **话术库一键清洗后被双向并集合并回流复活坑（`v2.1.1` 线上实测发现并根治）**：
+   - `syncAllViaGitSSH` / `MergeFromRemoteJSON` 原先对 `playbook_bank/scenes.json` 做无条件并集合并，导致一端清理脏场景或删除场景后，10 秒后的双向同步会把 GitHub 远端或未升级桌面端的旧脏场景与旧 `silent_human` 假毕业计数重新复活；
+   - 现为 `PlaybookBank` 引入 `purged_at` 清洗纪元与 `deleted_scene_ids` 墓碑：`mergePlaybookBanks` 强制忽略已删墓碑、对所有 `silent_human` 旧计数自动迁移至 `ObservedCount` 并剥离脏选项，且在 `sidePurgedAt < out.PurgedAt` 时绝不复活旧端未清洗的无人工点选场景；`recordOptionPickLocked` 在人工点选观察句时自动将其 `Source` 升级为人工来源防被误洗；旧版升级首次启动时自动保存 `.bak.pre_v211` 备份并执行一次性自净化。
+6. **Check D 正则误伤合法句**：使用 `[^，。！？；\n但]{0,16}` 避免误伤合法过渡句。
+7. **`inferBriefingPointTopicLabel` 关键词优先级**：明确主题锚点置顶。
+8. **`TestV158` 提示词日期前缀断言**：`userPrompt` 必须保留精确 `【今日真实日期】：` 前缀。
+9. **Tio-IM 图片 / GIF 抓取与 `GIF8` 魔数坑**：Tier 1 必须校验 `GIF8` 魔数并拒收 `text/html`，防止 200 HTML 错页阻断 `coverurl` 回退。
+10. **Gemini 3+/4 思考模型参数坑**：设 `thinkingLevel: "LOW"` + `4096` + 跳过 `p.Thought == true` 片段 + HTTP 400 自动剥离重试。
+11. **Linux 云端权限坑**：root 替换 `/opt/autochat/autochat` 或修改配置/密钥后务必 `chown autochat:autochat` + `chmod 600 config.json .vault_ssh_key`。
+12. **Google Drive CLI 导出子命令**：使用 `gdrive readonly export <ID> <OUT> --format md`。
 
 ---
 
@@ -124,9 +127,11 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 
 ## 六、版本演进日志与当前待办
 
+- `v2.1.1`（2026-12-05，`5705be5`）：话术库清洗纪元与防回流加固——为 `PlaybookBank` 新增 `purged_at` 清洗纪元与 `deleted_scene_ids` 墓碑，`mergePlaybookBanks` 在多端/云端/GitHub 双向合并时自动将旧版 `silent_human` `PickCount` 迁入 `ObservedCount`、剔除脏选项并严禁旧端复活已清理脏场景；旧版升级首次启动自动保存 `.bak.pre_v211` 并一次性净化历史脏库；补齐 `TestV210` 防回流/墓碑/启动自净化回归测试。
+- `v2.1.0`（2026-12-05，`6ed3356`）：自动采集学习深度净化 + 默认「① 人工选发学习(默认)」零自发模式——默认 `AIReplyMode = "draft"`（0 擅自回复）与桌面安全自动监控红点开关 `AIReplyAutoStartMonitor = true`（仅桌面端且处于 `draft` 模式生效，云端永不自启防顶号）；`ExtractHumanQATurns` 增加 15 分钟同方分窗与 30 分钟跨日/长间隔断链防错配；5 层通用话术净化守卫（拦系统通知/纯媒体占位/手机号/验证码/特定客户姓氏称呼/寒暄碎片）+ 90+ 语义领域锚点门禁；`ObservedCount` 与 `PickCount` 双计数彻底分离（静默采集绝不替人工毕业）；`LearningService.ApproveProposal` 自动把审批通过的 `PlaybookExamples` 注入候选选项库；新增 `POST /api/ai/playbook/cleanup` 与 UI「🧹 净化脏话术库」按钮、多选项卡片显示静默观察次数与单条「🚫 屏蔽」按钮；新增 `TestV210CleanSilentLearnAndDefaultOptionClickMode`。
 - `v2.0.2`（2026-12-04，`20fe0b7`）：私有知识仓库面板内嵌「☁️ 首次绑定你的云服务器」快捷绑定卡片（`#aiVaultQuickCloudBox` + `connectCloudAndSyncVaultNow()`，仅未连云端桌面端显示，填一次地址与密码点 1 下即完成保存+校验+全量补传并自动收起变翡翠绿横幅）；新增 `VaultService.NotifyTransportChanged()` 并补齐 `/api/sync/remote-push`、`/api/sync/remote-pull` 与 `/api/config`（含 `SyncToken` 变更）自动重置补传门禁、唤醒后台补传及广播 `ai_vault` 状态，`/api/ai/vault/test` 支持直传 `sync_server_url`/`sync_token`；新增回归 `TestV202RemoteSyncTriggersVaultBackfillAndBroadcast`。
 - `v2.0.1`（2026-12-03，`92f0cc1`）：免填复杂 GitHub 口令全自动上传架构（`vault_relay.go`）——桌面端复用现有云端连接走 `cloud_relay`（零 GitHub Token / 零仓库名输入），新增 `/api/ai/vault/{manifest,relay-push,relay-pull}` 端点与启动 6s 自动哈希比对补传全部离线积压私聊/群聊（支持 `YYYY-MM` 子目录与换机拉回）；云端支持单库免密 SSH Deploy Key（`git_ssh`，`data/.vault_ssh_key` 永不进导出包，推送前匿名 API 硬校验绝非公开库、`22→443` 回退与并发冲突无损合并）；前端折叠高级直连 GitHub 表单，展示翡翠绿免口令全自动状态横幅与一键跳转云端连接按钮。
-- `v2.0.0`（2026-12-03，`aa26994`）：独立「📚 启动静默学习(绝对禁发)」按钮与代码级物理禁发锁（0 擅自回复、不碰未读红点、扫描已读私聊与免打扰/已读群 + 近 7 天补学）；私有 GitHub 知识与全量聊天仓库引擎（`vault_github.go`，硬校验 `private: true`、默认全自动按 `mid` 去重上传、HTTP `409` 无损合并重试、离线镜像、导出剥离 Token）；关键词场景与经验概率话术库（`playbook_bandit.go`）+ 默认 `graduated_auto` 严格三阶瀑布流（先搜仓库→未毕业出多选项点发→满 5 次毕业且通过 7 项门禁按人工概率自发→搜不到再查文档且不自发→文档也无答案留空标黄转人工）；AI 自我进化 5 板块提炼 + 单客学习进展绝对零串台修复 + 红线冲突预警/批量同意跳过 + 一键回滚 + 记忆瘦身预览(`.bak`) + 四轨同步与云端双向同步。
+- `v2.0.0`（2026-12-03，`aa26994`）：独立「📚 启动静默学习(绝对禁发)」按钮与代码级物理禁发锁（0 擅自回复、不碰未读红点、扫描已读私聊与免打扰/已读群 + 近 7 天补学）；私有 GitHub 知识与全量聊天仓库引擎（`vault_github.go`，硬校验 `private: true`、默认全自动按 `mid` 去重上传、HTTP `409` 无损合并重试、离线镜像、导出剥离 Token）；关键词场景与经验概率话术库（`playbook_bandit.go`）+ 默认 `graduated_auto` 严格三阶瀑布流；AI 自我进化 5 板块提炼 + 单客学习进展绝对零串台修复 + 红线冲突预警/批量同意跳过 + 一键回滚 + 记忆瘦身预览(`.bak`) + 四轨同步与云端双向同步。
 - `v1.9.1`（2026-12-03，`23dc3a7`）：默认免费主力升级至 `gemini-3-flash-preview` + 3 档免费 Gemini 预设 + Gemini 3+/4 思考模型适配与高智商抗 503/429 级联；纯 Go 多帧 GIF 白底 3 格分镜合成器（`decodeGIFToVisionJPEG`）；Tio-IM `ct=15` 防误杀 + `coverurl` 回退 + `GIF8` 魔数校验；多轮视觉追问自动回溯带图 + 视觉防装傻/降级守卫。
 - `v1.9.0`（2026-12-03，`2f8cb7f`）：切块隔离 v3 + 同前缀单客身份隔离 + `10,000` 字聚焦去噪 + Top-8 / `4,200` 字检索 + JSON 首位 `thought` 内部审题链 + 慢思精读稳定度检测 + 防抖 `10s` + 全自动拟人缓冲 `4~9s` + Check D/E 红线哨兵 + 桌面一键拉取主档案。
 - `v1.8.0`（2026-12-03，`ba4dc75`）：每日讲话永久记忆库 + 中文日期/相对时间检索 + Google Docs `export?format=md` 后台每 10 分钟保鲜。
@@ -136,5 +141,5 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 - `v1.0.0 ~ v1.5.6`（2026-11-29 ~ 2026-12-02）：双轨 Chrome 零白屏、Mindmap 6 导轨 UI、千号断点续跑防卡死、头像/昵称/聚餐发图、云端 24×7 模式与双向增量同步、AI 红点监听与每小时人工回复学习进化。
 
 ### 当前待办
-- [ ] （可选）桌面端随时可点击「检查更新」升级至 `v2.0.2`（新电脑首次绑定云端时可直接在仓库面板一步完成免密绑定并自动补传）。
+- [ ] （推荐）桌面端点击「检查更新」升级至 **`v2.1.1`**（升级启动自动净化旧版脏话术库并切入「① 人工选发学习(默认)」零自发模式；可再点「从服务器拉取最新」同步最新 7 条 Q&A 与纯净话术库）。
 - [ ] （可选）在后续版本考虑在草稿审核卡片中增加可折叠的 `🧠 AI 内部审题（thought）` 透视徽章（仅管理员可见，绝不发给客户）。
