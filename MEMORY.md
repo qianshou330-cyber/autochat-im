@@ -1,7 +1,7 @@
 # AutoChat (`autochat-im`) 项目工程记忆 · 唯一事实来源
 
 > **最后更新**：2026-12-26  
-> **当前最新正式版**：`v2.2.4`（commit `45ac4b9`，tag `v2.2.4`，GitHub Actions Run `#51923004207`；紧接 `v2.2.3` commit `feca60a`）  
+> **当前最新正式版**：`v2.2.5`（commit `2a60e18`，tag `v2.2.5`，GitHub Actions Run `#51960572407`；紧接 `v2.2.4` commit `45ac4b9`）  
 > **仓库属性**：`PUBLIC`（用于 Windows / Linux 客户端免 Token 在线自动更新，**严格零敏感信息、零凭据、零私有业务数据**）  
 > **私有运维记忆位置**：`qianshou330-cyber/autochat-ops-private`（`PRIVATE`，仅存放非明文密码的云端拓扑、共存服务保护约定与线上知识库盘点）
 
@@ -16,9 +16,9 @@
   - Windows 64 位单文件桌面版 `AutoChat.exe`（`-ldflags "-s -w -H windowsgui -X main.AppVersion=X.Y.Z"`）
   - Linux 64 位 24×7 云端托管版 `autochat-linux-amd64`（`--server --data-dir <DIR> --listen 0.0.0.0:18080` + `AUTOCHAT_AUTH_PASS`）
   - 自动更新清单 `latest.json`（含双平台下载地址与 SHA-256，由 `.github/workflows/` 在推送 `v*` tag 时自动构建发布）
-- **最新 `v2.2.4` 官方产物校验**：
-  - Windows `AutoChat.exe` SHA-256：`d79cf826ef2178bec24924b425ca47e2187aa332f7ce0ca67a0f5ba6fe4ae7e9`
-  - Linux `autochat-linux-amd64` SHA-256：`092a49739914d950fe411244a01c38bba312869034c34eb97805ec3a4372160d`
+- **最新 `v2.2.5` 官方产物校验**：
+  - Windows `AutoChat.exe` SHA-256：`8fba69a7da94be4a741103f3c0f5cc99971c1745cb1e4795cd5067c0ae07896f`
+  - Linux `autochat-linux-amd64` SHA-256：`1c3bed096e30b6d8a69d6fac6293fea6049f8ae48d6002c3b20a4a45817b3dd9`
 
 ---
 
@@ -129,6 +129,7 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 
 ## 六、版本演进日志与当前待办
 
+- `v2.2.5`（2026-12-26，`2a60e18`）：三档联动新增「人民币③（随机候选池）」与同行行尾空值精准填充——为 `AmountTier` 新增 `RMB3` 字段（支持逗号/空格/斜杠分隔多候选值随机均匀采样，默认 `20000→700,1400,2100,2800,3500`、`16000→500,1000,1500,2000,2500`、`12000→200,400,600,800,1000`）；新增 `ParseTierValuePool` / `PickTierValueWithRand` / `ResolveAmountTier`（每条逻辑消息与 `SplitByLine` 拆行仅采样一次保证一致性）及 `isEligibleAmountMatch`（严格支持同行数字或行尾空值「人民币：」就地填入，绝不跨换行写到下一行自定义文案前，同行非数字文案、非货币计数如 `5次` 与第 4 行起人民币永远原样保留）；`LoadConfig` 新增 `backfillLegacyTierRMB3` 兼容老版 `config.json` 自动回填三档随机池（同时尊重 `v2.2.5+` 显式清空保存的 `""`）；前端 `ui/index.html` 升级紧凑档位卡片展示全宽可编辑 `人民币③` 随机池；新增 `TestV225AmountTierRMB3RandomPoolAndBlankSlot`。
 - `v2.2.4`（2026-12-26，`45ac4b9`）：三档随机金额精准防误改修复——根治旧正则 `\s*` 跨换行吞并空值行 + `(\d[\d,\.]*)?` 匹配空字符串 + 第 3 行起无上限导致在自定义文案（如空值「人民币：」下一行文案或同行自定义说明）前擅自补充数字的问题：`rechargeAmountRe`/`rmbAmountRe` 改为同行水平空白 `[ \t]*` + 强制至少 1 位数字 `(\d[\d,\.]*)`；新增 `isValidAmountSuffix` 边界校验拦截非货币计数单位（如 `5次`/`6天`/`50%`）；`ApplyAmountTierWithOffsets` 与 `bot.go` 同步严格限定仅替换第 1 处「充值金额：数字」与前 2 处「人民币：数字」（第 3 行起永远原样保留，且 `RMB2` 留空时不回退拷贝 `RMB1`）；同步修复 `ui/index.html` 中 `applyAmountTiers` 不再把手动清空的档位行复活为默认值；补齐 `TestV224AmountTierProtectsCustomCopyAndBlankRMB` 8 场景回归测试。
 - `v2.2.3`（2026-12-26，`feca60a`）：目标网址切换与旧域名透明自动迁移——旧站 `web.jasyqm.com` 返回 CloudFront 502 后，将默认目标登录网址统一升级为 **`https://web.wlxlts0.com/home`**（定义 `DefaultTargetURL` / `DefaultTargetOrigin` 常量）；在 `Config.Normalize()` 中新增 `isLegacyDeadTargetURL` 自动迁移逻辑，任何老版 `config.json` 或双向同步数据若仍包含失效旧域 `web.jasyqm.com` 自动透明切换为 `https://web.wlxlts0.com/home`（同时 100% 保留用户未来自定义的任意新域名）；同步更新多模态抓图兜底 `Referer`/`Origin`（`autoreply.go`）、前端地址栏与输入框默认值（`ui/index.html`）及单元测试 `TestV223TargetURLDefaultAndLegacyMigration`。
 - `v2.2.2`（2026-12-05，`7deaf1c`）：静默学习「7 重零红点物理护盾」——排查全部 6 处开窗路径彻底根治静默学习误点/吞红点漏洞：升级 `scanChatListFromBrowser` 联检全部 Vuex 未读字段（`notreadcount`/`unreadCount`/`notReadCount`/`notread`/`readflag=2`/`atreadflag=2`）与可见 DOM 红点角标；新增单帧同步 0ms 原子防点击锁 `openChatByIDInBrowserWithGuard`（`ForbidUnread` + `RequireExactID` 禁同名回退 + `ExpectedLastMid` 防新消息抢跑），统一覆盖静默学习、7 天补学、左屏人工捕获与主动回访；新增 `AIReplySilentAllowMutedGroupUnread`（**默认 `false`**：私聊/普通群/免打扰群全严格零红点，`@我` 群永远禁点）与 `AIReplySilentHotCooldownSec`（**默认 `90` 秒**热聊冷静期 + 客户刚发 5m 避让 + 当前打开窗跳过）；`loadFullChatHistoryInBrowser` 新增 `newest_mid` 翻页看门狗遇新消息立刻停翻退窗；每读完 1 个会话即刻退回空闲页 + 混合模式批次间新红点优先让路；前端 `#aiSilentLockBanner` 与状态栏实时展示 `🛡️ 已拦截跳过红点/热聊 N 次` 并清晰日志区分 `🔴 [红点监听读稿]` 与 `📚 [静默学习]`；新增实机无头 Chrome 7 场景红点攻防测试 `TestV222SilentLearnZeroRedDotPhysicalShield`。
@@ -148,6 +149,6 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 - `v1.0.0 ~ v1.5.6`（2026-11-29 ~ 2026-12-02）：双轨 Chrome 零白屏、Mindmap 6 导轨 UI、千号断点续跑防卡死、头像/昵称/聚餐发图、云端 24×7 模式与双向增量同步、AI 红点监听与每小时人工回复学习进化。
 
 ### 当前待办
-- [ ] （推荐）Windows 桌面端下载升级或点击「检查更新」升至 **`v2.2.4`**（同时包含 `https://web.wlxlts0.com/home` 新网址自动切换与三档金额防误改自定义文案修复）。
+- [ ] （推荐）Windows 桌面端下载升级或点击「检查更新」升至 **`v2.2.5`**（内置新网址 `https://web.wlxlts0.com/home` 自动切换、人民币③随机候选池自动分配与自定义文案严格防误改）。
 - [ ] （可选）在后续版本考虑升级旧版 `POST /api/sync/remote-push` 对 `QuickQAs` / `HardRedlines` / `DailyBriefings` 也强制走无损合并（避免旧桌面端手动点「推送配置」覆写云端更新的 Q&A）。
 - [ ] （可选）在 Google Docs 主文档中部署内置的 24 行 Apps Script 并将地址填入云端配置，即可让全自动提炼成果零人工干预直写回 Google 文档。
