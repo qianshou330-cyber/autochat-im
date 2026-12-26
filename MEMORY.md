@@ -1,7 +1,7 @@
 # AutoChat (`autochat-im`) 项目工程记忆 · 唯一事实来源
 
-> **最后更新**：2026-12-05  
-> **当前最新正式版**：`v2.2.2`（commit `7deaf1c`，tag `v2.2.2`，GitHub Actions Run `#47523744701`；紧接 `v2.2.1` commit `545fc16`）  
+> **最后更新**：2026-12-26  
+> **当前最新正式版**：`v2.2.3`（commit `feca60a`，tag `v2.2.3`，GitHub Actions Run `#51908037658`；紧接 `v2.2.2` commit `7deaf1c`）  
 > **仓库属性**：`PUBLIC`（用于 Windows / Linux 客户端免 Token 在线自动更新，**严格零敏感信息、零凭据、零私有业务数据**）  
 > **私有运维记忆位置**：`qianshou330-cyber/autochat-ops-private`（`PRIVATE`，仅存放非明文密码的云端拓扑、共存服务保护约定与线上知识库盘点）
 
@@ -10,15 +10,15 @@
 ## 一、项目概览与技术栈
 
 - **软件名称**：算力IM 自动登录发言助手（`AutoChat.exe` / `autochat-linux-amd64`），作者：`新一`
-- **目标站点**：`https://web.jasyqm.com/home`（基于 Vue / Vuex 的 Tio-IM 网页客户端）
+- **目标站点**：`https://web.wlxlts0.com/home`（基于 Vue / Vuex 的 Tio-IM 网页客户端；旧域名 `web.jasyqm.com` 已返回 CloudFront 502，`v2.2.3+` 启动与同步时自动透明迁移）
 - **技术栈**：Go 1.25 + `chromedp`（无头/可见双轨 Chromium 自动化）+ 单文件内嵌前端 `ui/index.html`（`go:embed`，离线 `Nunito Variable` 字体，零 Node/Python 运行时依赖）
 - **交付形态**：
   - Windows 64 位单文件桌面版 `AutoChat.exe`（`-ldflags "-s -w -H windowsgui -X main.AppVersion=X.Y.Z"`）
   - Linux 64 位 24×7 云端托管版 `autochat-linux-amd64`（`--server --data-dir <DIR> --listen 0.0.0.0:18080` + `AUTOCHAT_AUTH_PASS`）
   - 自动更新清单 `latest.json`（含双平台下载地址与 SHA-256，由 `.github/workflows/` 在推送 `v*` tag 时自动构建发布）
-- **最新 `v2.2.2` 官方产物校验**：
-  - Windows `AutoChat.exe` SHA-256：`5e49e619f37e79e670e6842f87c753983bc2099a9603a8b99ccdbd325579f292`
-  - Linux `autochat-linux-amd64` SHA-256：`cbeffe0d624d8752451487d34cef52643f69204dfd2d0ffdda7b5b67dd8907ad`
+- **最新 `v2.2.3` 官方产物校验**：
+  - Windows `AutoChat.exe` SHA-256：`911c49af17f50fdd595675ce2eb3cda871bfc2cf6b448f32fc8b01d0a3ab704c`
+  - Linux `autochat-linux-amd64` SHA-256：`c46cb80e162f097cbdbd5ad226d93f5446ff84144635e75b9b0a55ec4db59cb3`
 
 ---
 
@@ -129,6 +129,7 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 
 ## 六、版本演进日志与当前待办
 
+- `v2.2.3`（2026-12-26，`feca60a`）：目标网址切换与旧域名透明自动迁移——旧站 `web.jasyqm.com` 返回 CloudFront 502 后，将默认目标登录网址统一升级为 **`https://web.wlxlts0.com/home`**（定义 `DefaultTargetURL` / `DefaultTargetOrigin` 常量）；在 `Config.Normalize()` 中新增 `isLegacyDeadTargetURL` 自动迁移逻辑，任何老版 `config.json` 或双向同步数据若仍包含失效旧域 `web.jasyqm.com` 自动透明切换为 `https://web.wlxlts0.com/home`（同时 100% 保留用户未来自定义的任意新域名）；同步更新多模态抓图兜底 `Referer`/`Origin`（`autoreply.go`）、前端地址栏与输入框默认值（`ui/index.html`）及单元测试 `TestV223TargetURLDefaultAndLegacyMigration`。
 - `v2.2.2`（2026-12-05，`7deaf1c`）：静默学习「7 重零红点物理护盾」——排查全部 6 处开窗路径彻底根治静默学习误点/吞红点漏洞：升级 `scanChatListFromBrowser` 联检全部 Vuex 未读字段（`notreadcount`/`unreadCount`/`notReadCount`/`notread`/`readflag=2`/`atreadflag=2`）与可见 DOM 红点角标；新增单帧同步 0ms 原子防点击锁 `openChatByIDInBrowserWithGuard`（`ForbidUnread` + `RequireExactID` 禁同名回退 + `ExpectedLastMid` 防新消息抢跑），统一覆盖静默学习、7 天补学、左屏人工捕获与主动回访；新增 `AIReplySilentAllowMutedGroupUnread`（**默认 `false`**：私聊/普通群/免打扰群全严格零红点，`@我` 群永远禁点）与 `AIReplySilentHotCooldownSec`（**默认 `90` 秒**热聊冷静期 + 客户刚发 5m 避让 + 当前打开窗跳过）；`loadFullChatHistoryInBrowser` 新增 `newest_mid` 翻页看门狗遇新消息立刻停翻退窗；每读完 1 个会话即刻退回空闲页 + 混合模式批次间新红点优先让路；前端 `#aiSilentLockBanner` 与状态栏实时展示 `🛡️ 已拦截跳过红点/热聊 N 次` 并清晰日志区分 `🔴 [红点监听读稿]` 与 `📚 [静默学习]`；新增实机无头 Chrome 7 场景红点攻防测试 `TestV222SilentLearnZeroRedDotPhysicalShield`。
 - `v2.2.1`（2026-12-05，`545fc16`）：大屏醒目「人工话术建议选发台」UI/UX 全面升级——新增全页签置顶高对比度玫瑰红→暖橙提醒横幅 `#aiPendingAlertBar` 与顶栏脉冲按钮 `#btnHeaderPendingReplies`（任何页签绝不漏看）；新增大屏浮窗 `#aiReplySpotlightModal` 支持双形态一键切换并持久化偏好：**默认「◨ 贴右宽屏大窗」（`840px` 宽、背景 `pointer-events: none` 透明无遮挡，左侧 42% 实时 IM 画面清晰可见且直接可点可滚）**与 **「⛶ 居中超大屏」（`1160px` 左右分栏：待选客户队列 + 巨幅候选话术卡）**；新客户待选话术到达自动弹出并播放柔和 Web Audio 双音提示（界面一键开关、绝不打断正在编辑的客户、发完顺滑切下一位、清空自动收起）；客户原话 `15.5px` 暖色大卡、候选话术 `15px` 分段气泡可视化预览、`38px` 翡翠绿高对比主按钮「⚡ 选这条并发送」、`112px` 大号微调框（与侧栏共享 `aiDraftEditBuffers` 实时双向同步，支持 `Alt+1~4`/`Ctrl+Enter`/`Esc` 并严守 `e.isComposing || e.keyCode === 229` 中文输入法防误发）；同步根治右侧侧栏 `#node-ai-queue` 被 `flex-shrink` 挤压的隐患（实测 `594px` 大视野 + 工具栏与卡片 `🔍 大窗选发` 入口）；经真实无头 Chrome（`1440×900`）全链路交互与视觉截图验收零报错。
 - `v2.2.0`（2026-12-05，`0679007`）：突破 20 条全量历史深抓 + 0 红线冲突全自动分类提炼入库 + 「优先从服务器拉取 · 优先备份到服务器」双向架构——新增 `loadFullChatHistoryInBrowser` 智能向上翻页引擎（默认 20 页 / 400 条、最高 1,000 条，`DeepBackfilled` 水位线首次全量回溯、后续增量遇旧水位线 0 翻页秒停，用户触屏 20s 即让路）；完整新增对话按 45 条 / 3,200 字有序分段送 `GenerateLearningDigestV2`（单样本 3,600 字 / 总预算 18,000 字，本地红线哨兵同审 `Markdown`、`KnowledgeQAs`、`PlaybookExamples`）；默认开启 `AIReplyLearnAutoPublish=true` + `AIReplyLearnAutoSyncQAs=true` + 15 分钟/满 3 段智能调度：0 红线冲突自动发布并写入分类仓库文档（`knowledge_qa.md`、`scene_playbooks.md`、`briefings/*.md`、`customer_profiles/*.md` 与汇总总文档 **`knowledge/ALL_KNOWLEDGE_DOC.md`**）、去重合并 `QuickQAs`（上限 50）与 `DailyBriefings`、注入纯净话术选项库（`ObservedCount=1, PickCount=0`，严守 `draft` 零擅自回复铁律），有冲突自动拦停待核对且自动发布项均支持 1 秒一键撤销回滚；新增 **`POST /api/ai/knowledge/sync`**、**`GET /api/ai/knowledge/master-doc`**、`SyncKnowledgeServerFirst`、`MergeLearnedMemoryMarkdown` 与桌面启动 3s 自动优先从服务器拉取最新知识（绝不覆盖本机路径/断点/账号密码）；反转 `syncAllViaCloudRelay` 为 **先 `relay-pull` 拉全量私聊/群聊/话术/分类文档 → 再 `relay-push` 备份增量到服务器**；新增实机无头 Chrome 65 条分页 E2E 回归测试 `TestV220FullHistoryAutoLearnAndServerFirstSync`。
@@ -146,6 +147,6 @@ curl -fsSL https://github.com/qianshou330-cyber/autochat-im/releases/download/vX
 - `v1.0.0 ~ v1.5.6`（2026-11-29 ~ 2026-12-02）：双轨 Chrome 零白屏、Mindmap 6 导轨 UI、千号断点续跑防卡死、头像/昵称/聚餐发图、云端 24×7 模式与双向增量同步、AI 红点监听与每小时人工回复学习进化。
 
 ### 当前待办
-- [ ] （推荐）Windows 桌面端点击「检查更新」升级至 **`v2.2.2`**（升级后启动 3 秒自动从服务器拉取全部最新 10 条 Q&A、8 条红线、2 场讲话与 120 个纯净话术场景，立即生效 7 重零红点物理护盾与大屏醒目话术选发台！）。
+- [ ] （推荐）Windows 桌面端下载升级或点击「检查更新」升至 **`v2.2.3`**（启动后自动从失效旧站 `web.jasyqm.com` 切到新网址 `https://web.wlxlts0.com/home`，并自动拉取服务器全部最新知识库与纯净话术场景）。
 - [ ] （可选）在后续版本考虑升级旧版 `POST /api/sync/remote-push` 对 `QuickQAs` / `HardRedlines` / `DailyBriefings` 也强制走无损合并（避免旧桌面端手动点「推送配置」覆写云端更新的 Q&A）。
 - [ ] （可选）在 Google Docs 主文档中部署内置的 24 行 Apps Script 并将地址填入云端配置，即可让全自动提炼成果零人工干预直写回 Google 文档。
