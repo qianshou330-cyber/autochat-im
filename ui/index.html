@@ -1112,6 +1112,34 @@
       border-radius: 5px;
       min-width: 0;
     }
+    .amount-tier-card {
+      padding: 5px 6px;
+      border-radius: 7px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .amount-tier-subrow {
+      display: grid;
+      grid-template-columns: 56px 1fr;
+      gap: 4px;
+      align-items: center;
+      font-size: 10.5px;
+      color: #6d28d9;
+    }
+    .amount-tier-subrow span { font-weight: 600; white-space: nowrap; }
+    .amount-tier-subrow input {
+      padding: 3px 7px;
+      font-size: 11.5px;
+      text-align: left;
+      border: 1px solid #ddd6fe;
+      border-radius: 5px;
+      background: #fff;
+      min-width: 0;
+      font-variant-numeric: tabular-nums;
+    }
 
     /* Nickname & Avatar Pools */
     #nick_pool_text, #newbie_nick_pool_text { min-height: 58px; font-size: 12px; }
@@ -2958,26 +2986,44 @@
                 <span></span><span>充值金额</span><span>人民币①</span><span>人民币②</span>
               </div>
               <div class="amount-tier-grid">
-                <div class="amount-tier-row">
-                  <span>档位1</span>
-                  <input type="text" id="tier0_recharge" value="20000" />
-                  <input type="text" id="tier0_rmb1" value="3300" />
-                  <input type="text" id="tier0_rmb2" value="200" />
+                <div class="amount-tier-card">
+                  <div class="amount-tier-row">
+                    <span>档位1</span>
+                    <input type="text" id="tier0_recharge" value="20000" />
+                    <input type="text" id="tier0_rmb1" value="3300" />
+                    <input type="text" id="tier0_rmb2" value="200" />
+                  </div>
+                  <div class="amount-tier-subrow">
+                    <span>人民币③</span>
+                    <input type="text" id="tier0_rmb3" value="700,1400,2100,2800,3500" placeholder="留空不填；多个用逗号分隔随机选1个" />
+                  </div>
                 </div>
-                <div class="amount-tier-row">
-                  <span>档位2</span>
-                  <input type="text" id="tier1_recharge" value="16000" />
-                  <input type="text" id="tier1_rmb1" value="2500" />
-                  <input type="text" id="tier1_rmb2" value="160" />
+                <div class="amount-tier-card">
+                  <div class="amount-tier-row">
+                    <span>档位2</span>
+                    <input type="text" id="tier1_recharge" value="16000" />
+                    <input type="text" id="tier1_rmb1" value="2500" />
+                    <input type="text" id="tier1_rmb2" value="160" />
+                  </div>
+                  <div class="amount-tier-subrow">
+                    <span>人民币③</span>
+                    <input type="text" id="tier1_rmb3" value="500,1000,1500,2000,2500" placeholder="留空不填；多个用逗号分隔随机选1个" />
+                  </div>
                 </div>
-                <div class="amount-tier-row">
-                  <span>档位3</span>
-                  <input type="text" id="tier2_recharge" value="12000" />
-                  <input type="text" id="tier2_rmb1" value="2000" />
-                  <input type="text" id="tier2_rmb2" value="120" />
+                <div class="amount-tier-card">
+                  <div class="amount-tier-row">
+                    <span>档位3</span>
+                    <input type="text" id="tier2_recharge" value="12000" />
+                    <input type="text" id="tier2_rmb1" value="2000" />
+                    <input type="text" id="tier2_rmb2" value="120" />
+                  </div>
+                  <div class="amount-tier-subrow">
+                    <span>人民币③</span>
+                    <input type="text" id="tier2_rmb3" value="200,400,600,800,1000" placeholder="留空不填；多个用逗号分隔随机选1个" />
+                  </div>
                 </div>
               </div>
-              <div class="hint" style="margin-top:2px;">仅替换第 1 处「充值金额：数字」与前 2 处「人民币：数字」（或 {充值金额}/{人民币1}/{人民币2}），其余自定义文案、空值行或第 3 行起原样保留，绝不擅自补充数字；对应列留空则不替换。</div>
+              <div class="hint" style="margin-top:2px;">仅替换第 1 处「充值金额：」与前 3 处「人民币：」（支持行尾留空如第 3 行自动填入随机值，绝不跨行写到下一行自定义文案前；人民币③支持逗号分隔随机分配，留空则不填）。</div>
             </div>
           </div>
 
@@ -6437,9 +6483,9 @@ function doPost(e) {
 
     // ---- Config Collect, Apply & 1.5s Auto-Save Hot-Reload ----
     const DEFAULT_AMOUNT_TIERS = [
-      { recharge: '20000', rmb1: '3300', rmb2: '200' },
-      { recharge: '16000', rmb1: '2500', rmb2: '160' },
-      { recharge: '12000', rmb1: '2000', rmb2: '120' }
+      { recharge: '20000', rmb1: '3300', rmb2: '200', rmb3: '700,1400,2100,2800,3500' },
+      { recharge: '16000', rmb1: '2500', rmb2: '160', rmb3: '500,1000,1500,2000,2500' },
+      { recharge: '12000', rmb1: '2000', rmb2: '120', rmb3: '200,400,600,800,1000' }
     ];
 
     function readAmountTiers() {
@@ -6448,7 +6494,9 @@ function doPost(e) {
         const recharge = (document.getElementById('tier' + i + '_recharge').value || '').trim();
         const rmb1 = (document.getElementById('tier' + i + '_rmb1').value || '').trim();
         const rmb2 = (document.getElementById('tier' + i + '_rmb2').value || '').trim();
-        if (recharge || rmb1 || rmb2) tiers.push({ recharge, rmb1, rmb2 });
+        const rmb3El = document.getElementById('tier' + i + '_rmb3');
+        const rmb3 = rmb3El ? (rmb3El.value || '').trim() : '';
+        if (recharge || rmb1 || rmb2 || rmb3) tiers.push({ recharge, rmb1, rmb2, rmb3 });
       }
       return tiers.length > 0 ? tiers : DEFAULT_AMOUNT_TIERS;
     }
@@ -6456,17 +6504,19 @@ function doPost(e) {
     function applyAmountTiers(tiers) {
       const list = (Array.isArray(tiers) && tiers.length > 0) ? tiers : DEFAULT_AMOUNT_TIERS;
       for (let i = 0; i < 3; i++) {
-        const t = list[i] || { recharge: '', rmb1: '', rmb2: '' };
+        const t = list[i] || { recharge: '', rmb1: '', rmb2: '', rmb3: '' };
         document.getElementById('tier' + i + '_recharge').value = t.recharge || '';
         document.getElementById('tier' + i + '_rmb1').value = t.rmb1 || '';
         document.getElementById('tier' + i + '_rmb2').value = t.rmb2 || '';
+        const rmb3El = document.getElementById('tier' + i + '_rmb3');
+        if (rmb3El) rmb3El.value = t.rmb3 || '';
       }
     }
 
     function resetDefaultAmountTiers() {
       applyAmountTiers(DEFAULT_AMOUNT_TIERS);
       document.getElementById('auto_random_amount').checked = true;
-      showToast('已恢复默认三档（20000 / 16000 / 12000）');
+      showToast('已恢复默认三档（20000 / 16000 / 12000 及随机池）');
       scheduleAutoSave(true);
     }
 

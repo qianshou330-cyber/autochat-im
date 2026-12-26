@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unicode"
@@ -99,9 +103,9 @@ func TestAmountTierRecognitionAndReplacement(t *testing.T) {
 	if len(tiers) != 3 {
 		t.Fatalf("expected 3 default amount tiers, got %d", len(tiers))
 	}
-	if tiers[0] != (AmountTier{Recharge: "20000", RMB1: "3300", RMB2: "200"}) ||
-		tiers[1] != (AmountTier{Recharge: "16000", RMB1: "2500", RMB2: "160"}) ||
-		tiers[2] != (AmountTier{Recharge: "12000", RMB1: "2000", RMB2: "120"}) {
+	if tiers[0] != (AmountTier{Recharge: "20000", RMB1: "3300", RMB2: "200", RMB3: "700,1400,2100,2800,3500"}) ||
+		tiers[1] != (AmountTier{Recharge: "16000", RMB1: "2500", RMB2: "160", RMB3: "500,1000,1500,2000,2500"}) ||
+		tiers[2] != (AmountTier{Recharge: "12000", RMB1: "2000", RMB2: "120", RMB3: "200,400,600,800,1000"}) {
 		t.Fatalf("unexpected default amount tiers: %+v", tiers)
 	}
 
@@ -153,74 +157,146 @@ func TestAmountTierRecognitionAndReplacement(t *testing.T) {
 }
 
 func TestV224AmountTierProtectsCustomCopyAndBlankRMB(t *testing.T) {
-	tier3 := DefaultAmountTiers()[2] // 12000 / 2000 / 120
+	// Tier with explicit empty RMB3: 3rd RMB line (blank or numeric) must stay 100% untouched!
+	tierNoRMB3 := AmountTier{Recharge: "12000", RMB1: "2000", RMB2: "120", RMB3: ""}
 
-	// 1. Exact user regression: blank 3rd "人民币：" line followed by newline + custom "增值单：工作日5次，周末6次"
-	// Previously "\s*" crossed "\n" and "(\d[\d,\.]*)?" matched empty string, prepending "120" onto "增值单：..."!
+	// 1. Blank 3rd "人民币：" line with empty RMB3 + next-line custom "增值单：工作日5次，周末6次" must NOT prepend "120"!
 	exactBug := "💠 充值金额：20000\n\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：200\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
-	got, consumed := ApplyAmountTier(exactBug, tier3, 0)
+	got, _ := ApplyAmountTier(exactBug, tierNoRMB3, 0)
 	want := "💠 充值金额：12000\n\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：120\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
-	if consumed != 2 || got != want {
-		t.Fatalf("blank 3rd RMB + next-line custom copy:\n got=%q\nwant=%q (consumed=%d)", got, want, consumed)
+	if got != want {
+		t.Fatalf("blank 3rd RMB (empty RMB3) + next-line custom copy:\n got=%q\nwant=%q", got, want)
 	}
 
 	// 2. Non-numeric custom text on the SAME line after "人民币：" or "充值金额：" must NEVER get digits prepended!
 	sameLineCustom := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰额外奖励人民币：增值单：工作日5次，周末6次"
-	got2, c2 := ApplyAmountTier(sameLineCustom, tier3, 0)
+	got2, c2 := ApplyAmountTier(sameLineCustom, DefaultAmountTiers()[2], 0)
 	want2 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰额外奖励人民币：增值单：工作日5次，周末6次"
 	if c2 != 1 || got2 != want2 {
 		t.Fatalf("same-line non-numeric custom copy:\n got=%q\nwant=%q (consumed=%d)", got2, want2, c2)
 	}
 
-	// 3. Only 1 numeric RMB line + blank 2nd RMB line followed by next-line custom text: NEVER prepend onto next line!
-	twoLineBlank := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
-	got3, c3 := ApplyAmountTier(twoLineBlank, tier3, 0)
-	want3 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
-	if c3 != 1 || got3 != want3 {
-		t.Fatalf("blank 2nd RMB line must stay untouched:\n got=%q\nwant=%q (consumed=%d)", got3, want3, c3)
+	// 3. 4th custom numeric "人民币：500" and 2nd custom "充值金额：888" must NOT be overwritten!
+	extraNumeric := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：200\n💰三档奖励人民币：600\n💰第四行补助人民币：500\n📌 备用充值金额：888"
+	fixedTier := AmountTier{Recharge: "12000", RMB1: "2000", RMB2: "120", RMB3: "800"}
+	got4, _ := ApplyAmountTier(extraNumeric, fixedTier, 0)
+	want4 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：120\n💰三档奖励人民币：800\n💰第四行补助人民币：500\n📌 备用充值金额：888"
+	if got4 != want4 {
+		t.Fatalf("4th RMB / 2nd Recharge custom values must stay untouched:\n got=%q\nwant=%q", got4, want4)
 	}
 
-	// 4. 3rd custom numeric "人民币：500" and 2nd custom "充值金额：888" must NOT be overwritten!
-	extraNumeric := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：200\n💰额外补助人民币：500\n📌 备用充值金额：888"
-	got4, c4 := ApplyAmountTier(extraNumeric, tier3, 0)
-	want4 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：120\n💰额外补助人民币：500\n📌 备用充值金额：888"
-	if c4 != 2 || got4 != want4 {
-		t.Fatalf("3rd RMB / 2nd Recharge custom values must stay untouched:\n got=%q\nwant=%q (consumed=%d)", got4, want4, c4)
-	}
-
-	// 5. Non-monetary count right after "人民币：" (e.g. "5次，周末6次") must NEVER be replaced!
+	// 4. Non-monetary count right after "人民币：" (e.g. "5次，周末6次") must NEVER be replaced!
 	countText := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰增值单奖励人民币：5次，周末6次"
-	got5, c5 := ApplyAmountTier(countText, tier3, 0)
+	got5, c5 := ApplyAmountTier(countText, DefaultAmountTiers()[2], 0)
 	want5 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰增值单奖励人民币：5次，周末6次"
 	if c5 != 1 || got5 != want5 {
 		t.Fatalf("non-currency counter unit must stay untouched:\n got=%q\nwant=%q (consumed=%d)", got5, want5, c5)
 	}
 
-	// 6. Blank tier.RMB2 must leave the 2nd "人民币：" line untouched (NOT fall back to RMB1!)
-	partialTier := AmountTier{Recharge: "12000", RMB1: "2000", RMB2: ""}
-	got6, c6 := ApplyAmountTier("💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：500", partialTier, 0)
-	want6 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：500"
-	if c6 != 1 || got6 != want6 {
-		t.Fatalf("empty tier.RMB2 must not fall back to RMB1:\n got=%q\nwant=%q (consumed=%d)", got6, want6, c6)
+	// 5. Blank tier.RMB2 must leave the 2nd "人民币：" line untouched (NOT fall back to RMB1!) while still filling 3rd slot!
+	partialTier := AmountTier{Recharge: "12000", RMB1: "2000", RMB2: "", RMB3: "600"}
+	got6, _ := ApplyAmountTier("💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：500\n💰三档奖励人民币：", partialTier, 0)
+	want6 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：500\n💰三档奖励人民币：600"
+	if got6 != want6 {
+		t.Fatalf("empty tier.RMB2 must not fall back to RMB1:\n got=%q\nwant=%q", got6, want6)
 	}
 
-	// 7. HasAmountFields must be false for blank/non-numeric custom lines without explicit placeholders
-	if HasAmountFields("💰额外奖励人民币：\n增值单：工作日5次，周末6次") {
-		t.Fatalf("HasAmountFields must be false for blank/non-numeric custom RMB line")
+	// 6. HasAmountFields must be false for non-numeric same-line custom copy or non-currency counts
+	if HasAmountFields("💰额外奖励人民币：增值单：工作日5次，周末6次") {
+		t.Fatalf("HasAmountFields must be false for non-numeric same-line custom RMB text")
 	}
 	if HasAmountFields("💰增值单奖励人民币：5次，周末6次") {
 		t.Fatalf("HasAmountFields must be false for non-currency count line")
 	}
+}
 
-	// 8. SplitByLine with ApplyAmountTierWithOffsets protects 2nd 充值金额 and 3rd 人民币 lines
-	l1, r1, m1 := ApplyAmountTierWithOffsets("💠 充值金额：20000", tier3, 0, 0)
-	l2, r2, m2 := ApplyAmountTierWithOffsets("💰推荐人奖励人民币：3300", tier3, r1, m1)
-	l3, r3, m3 := ApplyAmountTierWithOffsets("💰上上级奖励人民币：200", tier3, r1+r2, m1+m2)
-	l4, _, _ := ApplyAmountTierWithOffsets("💰额外奖励人民币：500", tier3, r1+r2+r3, m1+m2+m3)
-	l5, _, _ := ApplyAmountTierWithOffsets("📌 备用充值金额：888", tier3, r1+r2+r3, m1+m2+m3)
-	if l1 != "💠 充值金额：12000" || l2 != "💰推荐人奖励人民币：2000" || l3 != "💰上上级奖励人民币：120" ||
-		l4 != "💰额外奖励人民币：500" || l5 != "📌 备用充值金额：888" {
-		t.Fatalf("SplitByLine protection failed: %q | %q | %q | %q | %q", l1, l2, l3, l4, l5)
+func TestV225AmountTierRMB3RandomPoolAndBlankSlot(t *testing.T) {
+	tiers := DefaultAmountTiers()
+	rng := rand.New(rand.NewSource(42))
+
+	// Verify each of the 3 default tiers samples strictly from its own exact RMB3 pool
+	// and places the sampled number RIGHT ON the blank 3rd "人民币：" line (NEVER onto the next "增值单：" line!)
+	expectedPools := map[string]map[string]bool{
+		"20000": {"700": true, "1400": true, "2100": true, "2800": true, "3500": true},
+		"16000": {"500": true, "1000": true, "1500": true, "2000": true, "2500": true},
+		"12000": {"200": true, "400": true, "600": true, "800": true, "1000": true},
+	}
+
+	tmpl := "💠 充值金额：20000\n\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：200\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
+
+	for _, tier := range tiers {
+		seen := make(map[string]bool)
+		allowed := expectedPools[tier.Recharge]
+		for iter := 0; iter < 150; iter++ {
+			resolved := ResolveAmountTier(tier, rng)
+			if !allowed[resolved.RMB3] {
+				t.Fatalf("tier %s sampled unexpected RMB3=%q", tier.Recharge, resolved.RMB3)
+			}
+			seen[resolved.RMB3] = true
+			got, _, _ := ApplyAmountTierWithOffsets(tmpl, resolved, 0, 0)
+			want := "💠 充值金额：" + resolved.Recharge + "\n\n💰推荐人奖励人民币：" + resolved.RMB1 + "\n💰上上级奖励人民币：" + resolved.RMB2 + "\n💰额外奖励人民币：" + resolved.RMB3 + "\n增值单：工作日5次，周末6次"
+			if got != want {
+				t.Fatalf("tier %s output mismatch:\n got=%q\nwant=%q", tier.Recharge, got, want)
+			}
+			if !strings.HasSuffix(got, "\n增值单：工作日5次，周末6次") {
+				t.Fatalf("next-line custom copy must stay clean with zero prepended digits: %q", got)
+			}
+		}
+		// Over 150 uniform draws from 5 candidates, all 5 values should appear
+		if len(seen) != len(allowed) {
+			t.Fatalf("tier %s expected all %d pool values to be sampled, got %v", tier.Recharge, len(allowed), seen)
+		}
+	}
+
+	// Verify SplitByLine consistency across all 4 slots + 4th-line protection
+	resolved16k := ResolveAmountTier(tiers[1], rand.New(rand.NewSource(7)))
+	l1, r1, m1 := ApplyAmountTierWithOffsets("💠 充值金额：20000", resolved16k, 0, 0)
+	l2, r2, m2 := ApplyAmountTierWithOffsets("💰推荐人奖励人民币：3300", resolved16k, r1, m1)
+	l3, r3, m3 := ApplyAmountTierWithOffsets("💰上上级奖励人民币：200", resolved16k, r1+r2, m1+m2)
+	l4, r4, m4 := ApplyAmountTierWithOffsets("💰额外奖励人民币：", resolved16k, r1+r2+r3, m1+m2+m3)
+	l5, _, _ := ApplyAmountTierWithOffsets("💰第四行补助人民币：999", resolved16k, r1+r2+r3+r4, m1+m2+m3+m4)
+	l6, _, _ := ApplyAmountTierWithOffsets("增值单：工作日5次，周末6次", resolved16k, r1+r2+r3+r4, m1+m2+m3+m4)
+	if l1 != "💠 充值金额：16000" || l2 != "💰推荐人奖励人民币：2500" || l3 != "💰上上级奖励人民币：160" ||
+		l4 != "💰额外奖励人民币："+resolved16k.RMB3 || l5 != "💰第四行补助人民币：999" || l6 != "增值单：工作日5次，周末6次" {
+		t.Fatalf("SplitByLine RMB3 mismatch: %q | %q | %q | %q | %q | %q", l1, l2, l3, l4, l5, l6)
+	}
+
+	// Verify explicit {人民币3} placeholder works
+	phGot, _ := ApplyAmountTier("充值金额：{充值金额}\n人民币：{人民币1}\n人民币：{人民币2}\n人民币：{人民币3}", resolved16k, 0)
+	phWant := "充值金额：16000\n人民币：2500\n人民币：160\n人民币：" + resolved16k.RMB3
+	if phGot != phWant {
+		t.Fatalf("explicit {人民币3} mismatch: got=%q want=%q", phGot, phWant)
+	}
+
+	// Verify legacy pre-v2.2.5 config.json (no "rmb3" key) auto-backfills the 3 default pools,
+	// whereas explicit "rmb3": "" saved by v2.2.5+ is preserved empty!
+	tmp := t.TempDir()
+	legacyPath := filepath.Join(tmp, "legacy_v224.json")
+	legacyJSON := `{"amount_tiers":[{"recharge":"20000","rmb1":"3300","rmb2":"200"},{"recharge":"16000","rmb1":"2500","rmb2":"160"},{"recharge":"12000","rmb1":"2000","rmb2":"120"}]}`
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyCfg, err := LoadConfig(legacyPath)
+	if err != nil {
+		t.Fatalf("LoadConfig legacy failed: %v", err)
+	}
+	if legacyCfg.AmountTiers[0].RMB3 != "700,1400,2100,2800,3500" ||
+		legacyCfg.AmountTiers[1].RMB3 != "500,1000,1500,2000,2500" ||
+		legacyCfg.AmountTiers[2].RMB3 != "200,400,600,800,1000" {
+		t.Fatalf("legacy config should auto-backfill default RMB3 pools, got %+v", legacyCfg.AmountTiers)
+	}
+
+	explicitEmptyPath := filepath.Join(tmp, "explicit_empty.json")
+	explicitEmptyJSON := `{"amount_tiers":[{"recharge":"20000","rmb1":"3300","rmb2":"200","rmb3":""},{"recharge":"16000","rmb1":"2500","rmb2":"160","rmb3":""},{"recharge":"12000","rmb1":"2000","rmb2":"120","rmb3":""}]}`
+	if err := os.WriteFile(explicitEmptyPath, []byte(explicitEmptyJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	emptyCfg, err := LoadConfig(explicitEmptyPath)
+	if err != nil {
+		t.Fatalf("LoadConfig explicit empty failed: %v", err)
+	}
+	if emptyCfg.AmountTiers[0].RMB3 != "" || emptyCfg.AmountTiers[1].RMB3 != "" || emptyCfg.AmountTiers[2].RMB3 != "" {
+		t.Fatalf("explicit empty rmb3 must stay empty, got %+v", emptyCfg.AmountTiers)
 	}
 }
 

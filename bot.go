@@ -3129,9 +3129,10 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 		}
 
 		// Pick a fresh random recharge/RMB tier at the start of each logical message block
-		// so split-by-line sends keep 充值金额 + 人民币1 + 人民币2 100% consistent.
+		// (and resolve any multi-value random pools like RMB3 once) so split-by-line sends
+		// keep 充值金额 + 人民币1 + 人民币2 + 人民币3 100% consistent.
 		if cfg.AutoRandomAmount && len(tiers) > 0 && (!cfg.SplitByLine || msgSlot == 0 || !hasActiveTier) {
-			activeTier = tiers[rand.Intn(len(tiers))]
+			activeTier = ResolveAmountTier(tiers[rng.Intn(len(tiers))], rng)
 			hasActiveTier = true
 			rechargeOffset = 0
 			rmbOffset = 0
@@ -3193,7 +3194,11 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 			rmbOffset += usedRMB
 			if !tierLogged && (usedRecharge > 0 || usedRMB > 0 || msg != beforeAmount) {
 				tierLogged = true
-				b.Log("info", "已随机匹配充值档位：充值金额 %s → 人民币 %s / %s", activeTier.Recharge, activeTier.RMB1, activeTier.RMB2)
+				if activeTier.RMB3 != "" {
+					b.Log("info", "已随机匹配充值档位：充值金额 %s → 人民币 %s / %s / %s", activeTier.Recharge, activeTier.RMB1, activeTier.RMB2, activeTier.RMB3)
+				} else {
+					b.Log("info", "已随机匹配充值档位：充值金额 %s → 人民币 %s / %s", activeTier.Recharge, activeTier.RMB1, activeTier.RMB2)
+				}
 			}
 		}
 

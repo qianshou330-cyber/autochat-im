@@ -1,7 +1,7 @@
 # 算力IM 自动登录发言助手 (AutoChat.exe)
 
 - **作者**：新一
-- **当前版本**：v2.2.4
+- **当前版本**：v2.2.5
 - **在线更新源**：`https://github.com/qianshou330-cyber/autochat-im/releases/latest`
 
 支持 **Windows 64 位单文件桌面版 (`AutoChat.exe`)** 与 **Ubuntu/Linux 64 位 24×7 云端托管版 (`autochat-linux-amd64`)**，均无需安装 Python/Node.js：

@@ -20,18 +20,34 @@ type AccountCred struct {
 	Password string `json:"password"`
 }
 
-// AmountTier defines one linked recharge & dual-RMB amount combination randomly picked when sending.
+// AmountTier defines one linked recharge & multi-RMB amount combination randomly picked when sending.
+// Any field (most commonly RMB3) may contain a comma/space/slash-separated candidate pool (e.g. "700,1400,2100,2800,3500")
+// from which one concrete value is uniformly sampled per message.
 type AmountTier struct {
 	Recharge string `json:"recharge"` // 充值金额，例如 20000 / 16000 / 12000
 	RMB1     string `json:"rmb1"`     // 第 1 个人民币金额，例如 3300 / 2500 / 2000
 	RMB2     string `json:"rmb2"`     // 第 2 个人民币金额，例如 200 / 160 / 120
+	RMB3     string `json:"rmb3"`     // 第 3 个人民币金额或随机候选池，例如 700,1400,2100,2800,3500
 }
 
 func DefaultAmountTiers() []AmountTier {
 	return []AmountTier{
-		{Recharge: "20000", RMB1: "3300", RMB2: "200"},
-		{Recharge: "16000", RMB1: "2500", RMB2: "160"},
-		{Recharge: "12000", RMB1: "2000", RMB2: "120"},
+		{Recharge: "20000", RMB1: "3300", RMB2: "200", RMB3: "700,1400,2100,2800,3500"},
+		{Recharge: "16000", RMB1: "2500", RMB2: "160", RMB3: "500,1000,1500,2000,2500"},
+		{Recharge: "12000", RMB1: "2000", RMB2: "120", RMB3: "200,400,600,800,1000"},
+	}
+}
+
+func defaultRMB3ForRecharge(recharge string) string {
+	switch strings.TrimSpace(recharge) {
+	case "20000":
+		return "700,1400,2100,2800,3500"
+	case "16000":
+		return "500,1000,1500,2000,2500"
+	case "12000":
+		return "200,400,600,800,1000"
+	default:
+		return ""
 	}
 }
 
@@ -472,7 +488,8 @@ func (c *Config) Normalize() {
 		t.Recharge = strings.TrimSpace(t.Recharge)
 		t.RMB1 = strings.TrimSpace(t.RMB1)
 		t.RMB2 = strings.TrimSpace(t.RMB2)
-		if t.Recharge == "" && t.RMB1 == "" && t.RMB2 == "" {
+		t.RMB3 = strings.TrimSpace(t.RMB3)
+		if t.Recharge == "" && t.RMB1 == "" && t.RMB2 == "" && t.RMB3 == "" {
 			continue
 		}
 		cleanTiers = append(cleanTiers, t)
@@ -952,12 +969,57 @@ var (
 	multiSepRe       = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
 	referrerLineRe   = regexp.MustCompile(`(?m)(^|[^被])(推荐人(?:昵称)?\s*[:：]\s*)([^\r\n]*)`)
 	newbieLineRe     = regexp.MustCompile(`(?m)((?:新伙伴|新人(?:昵称)?|新成员|新朋友|新同学|新会员|新用户|新同事|新加入|新进群|被推荐人|受邀人|伙伴)\s*[:：]\s*)([^\r\n]*)`)
-	// Strictly require horizontal whitespace only (never cross newlines!) AND at least one digit right after the colon,
-	// so blank lines ("💰额外奖励人民币：\n增值单：...") or non-numeric custom copy never get unsolicited digits prepended.
-	rechargeAmountRe = regexp.MustCompile(`(?m)(充值金额[ \t]*[:：][ \t]*)(\d[\d,\.]*)`)
-	rmbAmountRe      = regexp.MustCompile(`(?m)(人民币[ \t]*[:：][ \t]*)(\d[\d,\.]*)`)
+	// Strictly require horizontal whitespace only (never cross newlines!) so a blank line
+	// ("💰额外奖励人民币：\n增值单：...") ends BEFORE \n and fills right on that line — NEVER on the next line!
+	rechargeAmountRe = regexp.MustCompile(`(?m)(充值金额[ \t]*[:：][ \t]*)(\d[\d,\.]*)?`)
+	rmbAmountRe      = regexp.MustCompile(`(?m)(人民币[ \t]*[:：][ \t]*)(\d[\d,\.]*)?`)
+	tierPoolSplitRe  = regexp.MustCompile(`[,，/、;；|\s]+`)
 	nickSplitRe      = regexp.MustCompile(`[,，、;；|\t]+`)
 )
+
+// ParseTierValuePool splits a tier field specification into candidate values
+// (e.g. "700,1400,2100,2800,3500" -> ["700", "1400", "2100", "2800", "3500"]).
+func ParseTierValuePool(spec string) []string {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return nil
+	}
+	parts := tierPoolSplitRe.Split(s, -1)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PickTierValueWithRand samples one concrete value from a single value or multi-value pool.
+func PickTierValueWithRand(spec string, rng *rand.Rand) string {
+	pool := ParseTierValuePool(spec)
+	if len(pool) == 0 {
+		return ""
+	}
+	if len(pool) == 1 {
+		return pool[0]
+	}
+	if rng != nil {
+		return pool[rng.Intn(len(pool))]
+	}
+	return pool[rand.Intn(len(pool))]
+}
+
+// ResolveAmountTier collapses any multi-value random pools in tier into single concrete values
+// so a single logical message (including SplitByLine sends) stays 100% self-consistent.
+func ResolveAmountTier(tier AmountTier, rng *rand.Rand) AmountTier {
+	return AmountTier{
+		Recharge: PickTierValueWithRand(tier.Recharge, rng),
+		RMB1:     PickTierValueWithRand(tier.RMB1, rng),
+		RMB2:     PickTierValueWithRand(tier.RMB2, rng),
+		RMB3:     PickTierValueWithRand(tier.RMB3, rng),
+	}
+}
 
 // isValidAmountSuffix checks that the characters immediately following a matched amount number
 // represent a genuine monetary value boundary (EOL, space, punctuation, or currency unit) rather
@@ -989,26 +1051,46 @@ func isValidAmountSuffix(rest string) bool {
 	return false
 }
 
-func hasValidNumericAmountMatch(raw string, re *regexp.Regexp) bool {
+// isEligibleAmountMatch checks whether one regex match is either:
+//  1. A numeric amount followed by a valid monetary/punctuation/EOL boundary, OR
+//  2. A strictly blank slot at end-of-line ("人民币：" followed immediately by \r/\n/EOF).
+//
+// Custom non-numeric copy on the same line ("人民币：增值单：工作日5次") and explicit "{...}"
+// placeholders are strictly excluded so unsolicited digits are NEVER prepended onto custom text.
+func isEligibleAmountMatch(raw string, loc []int) bool {
+	if len(loc) < 6 {
+		return false
+	}
+	mEnd := loc[1]
+	numStart, numEnd := loc[4], loc[5]
+	hasDigits := numStart >= 0 && numEnd > numStart
+	rest := raw[mEnd:]
+	if rest != "" && rest[0] == '{' {
+		return false
+	}
+	if hasDigits {
+		return isValidAmountSuffix(rest)
+	}
+	return rest == "" || rest[0] == '\n' || rest[0] == '\r'
+}
+
+func hasEligibleAmountMatch(raw string, re *regexp.Regexp) bool {
 	locs := re.FindAllStringSubmatchIndex(raw, -1)
 	for _, loc := range locs {
-		mEnd := loc[1]
-		if mEnd < len(raw) && raw[mEnd] == '{' {
-			continue
-		}
-		if isValidAmountSuffix(raw[mEnd:]) {
+		if isEligibleAmountMatch(raw, loc) {
 			return true
 		}
 	}
 	return false
 }
 
-// HasAmountFields reports whether raw message text contains recognizable numeric "充值金额" / "人民币" fields or explicit placeholders.
+// HasAmountFields reports whether raw message text contains recognizable "充值金额" / "人民币"
+// numeric or blank-at-EOL fields, or explicit placeholders ({充值金额}, {人民币1..3}).
 func HasAmountFields(raw string) bool {
-	if hasValidNumericAmountMatch(raw, rechargeAmountRe) || hasValidNumericAmountMatch(raw, rmbAmountRe) {
+	if hasEligibleAmountMatch(raw, rechargeAmountRe) || hasEligibleAmountMatch(raw, rmbAmountRe) {
 		return true
 	}
-	for _, tok := range []string{"{recharge}", "{充值金额}", "{rmb1}", "{人民币1}", "{rmb2}", "{人民币2}"} {
+	for _, tok := range []string{"{recharge}", "{充值金额}", "{rmb1}", "{人民币1}", "{rmb2}", "{人民币2}", "{rmb3}", "{人民币3}"} {
 		if strings.Contains(raw, tok) {
 			return true
 		}
@@ -1016,7 +1098,7 @@ func HasAmountFields(raw string) bool {
 	return false
 }
 
-func replaceAmountField(text string, re *regexp.Regexp, valueForMatch func(matchIndex int) string) (string, int) {
+func replaceAmountField(text string, re *regexp.Regexp, valueForSlot func(slotIndex int) string) (string, int) {
 	locs := re.FindAllStringSubmatchIndex(text, -1)
 	if len(locs) == 0 {
 		return text, 0
@@ -1024,23 +1106,17 @@ func replaceAmountField(text string, re *regexp.Regexp, valueForMatch func(match
 	var b strings.Builder
 	b.Grow(len(text) + 16)
 	lastEnd := 0
-	replaced := 0
+	slotCount := 0
 	for _, loc := range locs {
 		mStart, mEnd := loc[0], loc[1]
 		labelStart, labelEnd := loc[2], loc[3]
-		// If immediately followed by an explicit '{...}' placeholder (e.g. "充值金额：{充值金额}"), leave for token replace.
-		if mEnd < len(text) && text[mEnd] == '{' {
+		if !isEligibleAmountMatch(text, loc) {
 			b.WriteString(text[lastEnd:mEnd])
 			lastEnd = mEnd
 			continue
 		}
-		// Never touch non-monetary counts like "5次" / "6天" / "50%".
-		if !isValidAmountSuffix(text[mEnd:]) {
-			b.WriteString(text[lastEnd:mEnd])
-			lastEnd = mEnd
-			continue
-		}
-		val := strings.TrimSpace(valueForMatch(replaced))
+		val := strings.TrimSpace(valueForSlot(slotCount))
+		slotCount++
 		if val == "" {
 			b.WriteString(text[lastEnd:mEnd])
 			lastEnd = mEnd
@@ -1050,16 +1126,15 @@ func replaceAmountField(text string, re *regexp.Regexp, valueForMatch func(match
 		b.WriteString(text[labelStart:labelEnd])
 		b.WriteString(val)
 		lastEnd = mEnd
-		replaced++
 	}
 	b.WriteString(text[lastEnd:])
-	return b.String(), replaced
+	return b.String(), slotCount
 }
 
-// ApplyAmountTier replaces ONLY the 1st numeric "充值金额：<数字>" and up to the first 2 numeric
-// "人民币：<数字>" fields (1st -> RMB1, 2nd -> RMB2) plus explicit placeholders ({recharge}/{充值金额},
-// {rmb1}/{人民币1}, {rmb2}/{人民币2}) using the chosen tier. Blank fields, custom non-numeric lines,
-// and 3rd+ "人民币：" lines are preserved verbatim without ever prepending digits.
+// ApplyAmountTier replaces ONLY the 1st eligible "充值金额：" and up to the first 3 eligible
+// "人民币：" fields (1st -> RMB1, 2nd -> RMB2, 3rd -> RMB3 random pool) plus explicit placeholders
+// ({recharge}/{充值金额}, {rmb1..3}/{人民币1..3}). Non-numeric custom copy on the same line,
+// non-currency counts ("5次"), and 4th+ "人民币：" lines are always preserved verbatim.
 func ApplyAmountTier(raw string, tier AmountTier, rmbOffset int) (string, int) {
 	msg, _, rmbConsumed := ApplyAmountTierWithOffsets(raw, tier, 0, rmbOffset)
 	return msg, rmbConsumed
@@ -1068,36 +1143,43 @@ func ApplyAmountTier(raw string, tier AmountTier, rmbOffset int) (string, int) {
 // ApplyAmountTierWithOffsets supports SplitByLine sends by tracking both rechargeOffset and rmbOffset
 // across lines of the same logical message block.
 func ApplyAmountTierWithOffsets(raw string, tier AmountTier, rechargeOffset, rmbOffset int) (string, int, int) {
+	resolved := ResolveAmountTier(tier, nil)
 	msg := raw
 	var rechargeConsumed int
-	if tier.Recharge != "" {
-		msg, rechargeConsumed = replaceAmountField(msg, rechargeAmountRe, func(idx int) string {
-			if rechargeOffset+idx == 0 {
-				return tier.Recharge
-			}
-			return ""
-		})
-		msg = strings.ReplaceAll(msg, "{recharge}", tier.Recharge)
-		msg = strings.ReplaceAll(msg, "{充值金额}", tier.Recharge)
+	msg, rechargeConsumed = replaceAmountField(msg, rechargeAmountRe, func(idx int) string {
+		if rechargeOffset+idx == 0 {
+			return resolved.Recharge
+		}
+		return ""
+	})
+	if resolved.Recharge != "" {
+		msg = strings.ReplaceAll(msg, "{recharge}", resolved.Recharge)
+		msg = strings.ReplaceAll(msg, "{充值金额}", resolved.Recharge)
 	}
 	var rmbConsumed int
 	msg, rmbConsumed = replaceAmountField(msg, rmbAmountRe, func(idx int) string {
 		switch rmbOffset + idx {
 		case 0:
-			return tier.RMB1
+			return resolved.RMB1
 		case 1:
-			return tier.RMB2
+			return resolved.RMB2
+		case 2:
+			return resolved.RMB3
 		default:
 			return ""
 		}
 	})
-	if tier.RMB1 != "" {
-		msg = strings.ReplaceAll(msg, "{rmb1}", tier.RMB1)
-		msg = strings.ReplaceAll(msg, "{人民币1}", tier.RMB1)
+	if resolved.RMB1 != "" {
+		msg = strings.ReplaceAll(msg, "{rmb1}", resolved.RMB1)
+		msg = strings.ReplaceAll(msg, "{人民币1}", resolved.RMB1)
 	}
-	if tier.RMB2 != "" {
-		msg = strings.ReplaceAll(msg, "{rmb2}", tier.RMB2)
-		msg = strings.ReplaceAll(msg, "{人民币2}", tier.RMB2)
+	if resolved.RMB2 != "" {
+		msg = strings.ReplaceAll(msg, "{rmb2}", resolved.RMB2)
+		msg = strings.ReplaceAll(msg, "{人民币2}", resolved.RMB2)
+	}
+	if resolved.RMB3 != "" {
+		msg = strings.ReplaceAll(msg, "{rmb3}", resolved.RMB3)
+		msg = strings.ReplaceAll(msg, "{人民币3}", resolved.RMB3)
 	}
 	return msg, rechargeConsumed, rmbConsumed
 }
@@ -1280,6 +1362,30 @@ func ConfigPathInDir(dataDir, customPath string) string {
 	return filepath.Join(dataDir, "config.json")
 }
 
+// backfillLegacyTierRMB3 populates default RMB3 random pools when loading a pre-v2.2.5 config.json
+// whose amount_tiers entries did not yet contain the "rmb3" key. Once saved by v2.2.5+, even an
+// explicitly cleared "rmb3": "" key is present in JSON and will be respected untouched.
+func backfillLegacyTierRMB3(rawJSON []byte, cfg *Config) {
+	var probe struct {
+		AmountTiers []map[string]json.RawMessage `json:"amount_tiers"`
+	}
+	if err := json.Unmarshal(rawJSON, &probe); err != nil || len(probe.AmountTiers) == 0 {
+		return
+	}
+	for _, item := range probe.AmountTiers {
+		if _, hasKey := item["rmb3"]; hasKey {
+			return
+		}
+	}
+	for i := range cfg.AmountTiers {
+		if strings.TrimSpace(cfg.AmountTiers[i].RMB3) == "" {
+			if def := defaultRMB3ForRecharge(cfg.AmountTiers[i].Recharge); def != "" {
+				cfg.AmountTiers[i].RMB3 = def
+			}
+		}
+	}
+}
+
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	data, err := os.ReadFile(path)
@@ -1294,6 +1400,7 @@ func LoadConfig(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return DefaultConfig(), err
 	}
+	backfillLegacyTierRMB3(data, &cfg)
 	cfg.Normalize()
 	return cfg, nil
 }
