@@ -152,6 +152,78 @@ func TestAmountTierRecognitionAndReplacement(t *testing.T) {
 	}
 }
 
+func TestV224AmountTierProtectsCustomCopyAndBlankRMB(t *testing.T) {
+	tier3 := DefaultAmountTiers()[2] // 12000 / 2000 / 120
+
+	// 1. Exact user regression: blank 3rd "人民币：" line followed by newline + custom "增值单：工作日5次，周末6次"
+	// Previously "\s*" crossed "\n" and "(\d[\d,\.]*)?" matched empty string, prepending "120" onto "增值单：..."!
+	exactBug := "💠 充值金额：20000\n\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：200\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
+	got, consumed := ApplyAmountTier(exactBug, tier3, 0)
+	want := "💠 充值金额：12000\n\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：120\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
+	if consumed != 2 || got != want {
+		t.Fatalf("blank 3rd RMB + next-line custom copy:\n got=%q\nwant=%q (consumed=%d)", got, want, consumed)
+	}
+
+	// 2. Non-numeric custom text on the SAME line after "人民币：" or "充值金额：" must NEVER get digits prepended!
+	sameLineCustom := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰额外奖励人民币：增值单：工作日5次，周末6次"
+	got2, c2 := ApplyAmountTier(sameLineCustom, tier3, 0)
+	want2 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰额外奖励人民币：增值单：工作日5次，周末6次"
+	if c2 != 1 || got2 != want2 {
+		t.Fatalf("same-line non-numeric custom copy:\n got=%q\nwant=%q (consumed=%d)", got2, want2, c2)
+	}
+
+	// 3. Only 1 numeric RMB line + blank 2nd RMB line followed by next-line custom text: NEVER prepend onto next line!
+	twoLineBlank := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
+	got3, c3 := ApplyAmountTier(twoLineBlank, tier3, 0)
+	want3 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰额外奖励人民币：\n增值单：工作日5次，周末6次"
+	if c3 != 1 || got3 != want3 {
+		t.Fatalf("blank 2nd RMB line must stay untouched:\n got=%q\nwant=%q (consumed=%d)", got3, want3, c3)
+	}
+
+	// 4. 3rd custom numeric "人民币：500" and 2nd custom "充值金额：888" must NOT be overwritten!
+	extraNumeric := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：200\n💰额外补助人民币：500\n📌 备用充值金额：888"
+	got4, c4 := ApplyAmountTier(extraNumeric, tier3, 0)
+	want4 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：120\n💰额外补助人民币：500\n📌 备用充值金额：888"
+	if c4 != 2 || got4 != want4 {
+		t.Fatalf("3rd RMB / 2nd Recharge custom values must stay untouched:\n got=%q\nwant=%q (consumed=%d)", got4, want4, c4)
+	}
+
+	// 5. Non-monetary count right after "人民币：" (e.g. "5次，周末6次") must NEVER be replaced!
+	countText := "💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰增值单奖励人民币：5次，周末6次"
+	got5, c5 := ApplyAmountTier(countText, tier3, 0)
+	want5 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰增值单奖励人民币：5次，周末6次"
+	if c5 != 1 || got5 != want5 {
+		t.Fatalf("non-currency counter unit must stay untouched:\n got=%q\nwant=%q (consumed=%d)", got5, want5, c5)
+	}
+
+	// 6. Blank tier.RMB2 must leave the 2nd "人民币：" line untouched (NOT fall back to RMB1!)
+	partialTier := AmountTier{Recharge: "12000", RMB1: "2000", RMB2: ""}
+	got6, c6 := ApplyAmountTier("💠 充值金额：20000\n💰推荐人奖励人民币：3300\n💰上上级奖励人民币：500", partialTier, 0)
+	want6 := "💠 充值金额：12000\n💰推荐人奖励人民币：2000\n💰上上级奖励人民币：500"
+	if c6 != 1 || got6 != want6 {
+		t.Fatalf("empty tier.RMB2 must not fall back to RMB1:\n got=%q\nwant=%q (consumed=%d)", got6, want6, c6)
+	}
+
+	// 7. HasAmountFields must be false for blank/non-numeric custom lines without explicit placeholders
+	if HasAmountFields("💰额外奖励人民币：\n增值单：工作日5次，周末6次") {
+		t.Fatalf("HasAmountFields must be false for blank/non-numeric custom RMB line")
+	}
+	if HasAmountFields("💰增值单奖励人民币：5次，周末6次") {
+		t.Fatalf("HasAmountFields must be false for non-currency count line")
+	}
+
+	// 8. SplitByLine with ApplyAmountTierWithOffsets protects 2nd 充值金额 and 3rd 人民币 lines
+	l1, r1, m1 := ApplyAmountTierWithOffsets("💠 充值金额：20000", tier3, 0, 0)
+	l2, r2, m2 := ApplyAmountTierWithOffsets("💰推荐人奖励人民币：3300", tier3, r1, m1)
+	l3, r3, m3 := ApplyAmountTierWithOffsets("💰上上级奖励人民币：200", tier3, r1+r2, m1+m2)
+	l4, _, _ := ApplyAmountTierWithOffsets("💰额外奖励人民币：500", tier3, r1+r2+r3, m1+m2+m3)
+	l5, _, _ := ApplyAmountTierWithOffsets("📌 备用充值金额：888", tier3, r1+r2+r3, m1+m2+m3)
+	if l1 != "💠 充值金额：12000" || l2 != "💰推荐人奖励人民币：2000" || l3 != "💰上上级奖励人民币：120" ||
+		l4 != "💰额外奖励人民币：500" || l5 != "📌 备用充值金额：888" {
+		t.Fatalf("SplitByLine protection failed: %q | %q | %q | %q | %q", l1, l2, l3, l4, l5)
+	}
+}
+
 func TestAccountSwitchDelayRangeAndCountdown(t *testing.T) {
 	def := DefaultConfig()
 	if def.AccountSwitchDelayMin != 180 || def.AccountSwitchDelayMax != 600 {

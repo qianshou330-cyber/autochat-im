@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // AccountCred represents one parsed account/password pair from the batch list.
@@ -951,14 +952,60 @@ var (
 	multiSepRe       = regexp.MustCompile(`----|--|\t|\||,|，|：|:|\s+`)
 	referrerLineRe   = regexp.MustCompile(`(?m)(^|[^被])(推荐人(?:昵称)?\s*[:：]\s*)([^\r\n]*)`)
 	newbieLineRe     = regexp.MustCompile(`(?m)((?:新伙伴|新人(?:昵称)?|新成员|新朋友|新同学|新会员|新用户|新同事|新加入|新进群|被推荐人|受邀人|伙伴)\s*[:：]\s*)([^\r\n]*)`)
-	rechargeAmountRe = regexp.MustCompile(`(?m)(充值金额\s*[:：]\s*)(\d[\d,\.]*)?`)
-	rmbAmountRe      = regexp.MustCompile(`(?m)(人民币\s*[:：]\s*)(\d[\d,\.]*)?`)
+	// Strictly require horizontal whitespace only (never cross newlines!) AND at least one digit right after the colon,
+	// so blank lines ("💰额外奖励人民币：\n增值单：...") or non-numeric custom copy never get unsolicited digits prepended.
+	rechargeAmountRe = regexp.MustCompile(`(?m)(充值金额[ \t]*[:：][ \t]*)(\d[\d,\.]*)`)
+	rmbAmountRe      = regexp.MustCompile(`(?m)(人民币[ \t]*[:：][ \t]*)(\d[\d,\.]*)`)
 	nickSplitRe      = regexp.MustCompile(`[,，、;；|\t]+`)
 )
 
-// HasAmountFields reports whether raw message text contains recognizable "充值金额" / "人民币" fields or placeholders.
+// isValidAmountSuffix checks that the characters immediately following a matched amount number
+// represent a genuine monetary value boundary (EOL, space, punctuation, or currency unit) rather
+// than a non-monetary counter/unit such as "5次", "6天", "3期", "50%".
+func isValidAmountSuffix(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	switch r {
+	case '\r', '\n', ' ', '\t', ',', '，', '.', '。', ';', '；', '!', '！', '?', '？',
+		')', '）', '(', '（', '/', '~', '-', '+', '、', '】', ']', '元', '块', '圆', '万', '￥', '¥':
+		return true
+	}
+	low := strings.ToLower(rest)
+	for _, unit := range []string{"usdt", "rmb", "cny", "w", "u"} {
+		if strings.HasPrefix(low, unit) {
+			after := rest[len(unit):]
+			if after == "" {
+				return true
+			}
+			nr, _ := utf8.DecodeRuneInString(after)
+			if nr == '\r' || nr == '\n' || nr == ' ' || nr == '\t' || nr == ',' || nr == '，' ||
+				nr == '。' || nr == ')' || nr == '）' || nr == '!' || nr == '！' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasValidNumericAmountMatch(raw string, re *regexp.Regexp) bool {
+	locs := re.FindAllStringSubmatchIndex(raw, -1)
+	for _, loc := range locs {
+		mEnd := loc[1]
+		if mEnd < len(raw) && raw[mEnd] == '{' {
+			continue
+		}
+		if isValidAmountSuffix(raw[mEnd:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAmountFields reports whether raw message text contains recognizable numeric "充值金额" / "人民币" fields or explicit placeholders.
 func HasAmountFields(raw string) bool {
-	if rechargeAmountRe.MatchString(raw) || rmbAmountRe.MatchString(raw) {
+	if hasValidNumericAmountMatch(raw, rechargeAmountRe) || hasValidNumericAmountMatch(raw, rmbAmountRe) {
 		return true
 	}
 	for _, tok := range []string{"{recharge}", "{充值金额}", "{rmb1}", "{人民币1}", "{rmb2}", "{人民币2}"} {
@@ -987,6 +1034,12 @@ func replaceAmountField(text string, re *regexp.Regexp, valueForMatch func(match
 			lastEnd = mEnd
 			continue
 		}
+		// Never touch non-monetary counts like "5次" / "6天" / "50%".
+		if !isValidAmountSuffix(text[mEnd:]) {
+			b.WriteString(text[lastEnd:mEnd])
+			lastEnd = mEnd
+			continue
+		}
 		val := strings.TrimSpace(valueForMatch(replaced))
 		if val == "" {
 			b.WriteString(text[lastEnd:mEnd])
@@ -1003,26 +1056,40 @@ func replaceAmountField(text string, re *regexp.Regexp, valueForMatch func(match
 	return b.String(), replaced
 }
 
-// ApplyAmountTier replaces "充值金额：..." and sequential "人民币：..." lines (1st -> RMB1, 2nd -> RMB2)
-// plus explicit placeholders ({recharge}/{充值金额}, {rmb1}/{人民币1}, {rmb2}/{人民币2}) using the chosen tier.
-// rmbOffset supports line-by-line split sending across multiple lines of the same logical message.
+// ApplyAmountTier replaces ONLY the 1st numeric "充值金额：<数字>" and up to the first 2 numeric
+// "人民币：<数字>" fields (1st -> RMB1, 2nd -> RMB2) plus explicit placeholders ({recharge}/{充值金额},
+// {rmb1}/{人民币1}, {rmb2}/{人民币2}) using the chosen tier. Blank fields, custom non-numeric lines,
+// and 3rd+ "人民币：" lines are preserved verbatim without ever prepending digits.
 func ApplyAmountTier(raw string, tier AmountTier, rmbOffset int) (string, int) {
+	msg, _, rmbConsumed := ApplyAmountTierWithOffsets(raw, tier, 0, rmbOffset)
+	return msg, rmbConsumed
+}
+
+// ApplyAmountTierWithOffsets supports SplitByLine sends by tracking both rechargeOffset and rmbOffset
+// across lines of the same logical message block.
+func ApplyAmountTierWithOffsets(raw string, tier AmountTier, rechargeOffset, rmbOffset int) (string, int, int) {
 	msg := raw
+	var rechargeConsumed int
 	if tier.Recharge != "" {
-		msg, _ = replaceAmountField(msg, rechargeAmountRe, func(_ int) string { return tier.Recharge })
+		msg, rechargeConsumed = replaceAmountField(msg, rechargeAmountRe, func(idx int) string {
+			if rechargeOffset+idx == 0 {
+				return tier.Recharge
+			}
+			return ""
+		})
 		msg = strings.ReplaceAll(msg, "{recharge}", tier.Recharge)
 		msg = strings.ReplaceAll(msg, "{充值金额}", tier.Recharge)
 	}
 	var rmbConsumed int
 	msg, rmbConsumed = replaceAmountField(msg, rmbAmountRe, func(idx int) string {
-		pos := rmbOffset + idx
-		if pos == 0 {
+		switch rmbOffset + idx {
+		case 0:
 			return tier.RMB1
-		}
-		if tier.RMB2 != "" {
+		case 1:
 			return tier.RMB2
+		default:
+			return ""
 		}
-		return tier.RMB1
 	})
 	if tier.RMB1 != "" {
 		msg = strings.ReplaceAll(msg, "{rmb1}", tier.RMB1)
@@ -1032,7 +1099,7 @@ func ApplyAmountTier(raw string, tier AmountTier, rmbOffset int) (string, int) {
 		msg = strings.ReplaceAll(msg, "{rmb2}", tier.RMB2)
 		msg = strings.ReplaceAll(msg, "{人民币2}", tier.RMB2)
 	}
-	return msg, rmbConsumed
+	return msg, rechargeConsumed, rmbConsumed
 }
 
 // ParseNickPool parses manually pasted nicknames (one per line or comma/semicolon/顿号 separated).

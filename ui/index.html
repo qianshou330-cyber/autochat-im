@@ -2977,7 +2977,7 @@
                   <input type="text" id="tier2_rmb2" value="120" />
                 </div>
               </div>
-              <div class="hint" style="margin-top:2px;">自动识别文本中的「充值金额：...」与两行「人民币：...」，随机选 1 档联动替换。</div>
+              <div class="hint" style="margin-top:2px;">仅替换第 1 处「充值金额：数字」与前 2 处「人民币：数字」（或 {充值金额}/{人民币1}/{人民币2}），其余自定义文案、空值行或第 3 行起原样保留，绝不擅自补充数字；对应列留空则不替换。</div>
             </div>
           </div>
 
@@ -6456,7 +6456,7 @@ function doPost(e) {
     function applyAmountTiers(tiers) {
       const list = (Array.isArray(tiers) && tiers.length > 0) ? tiers : DEFAULT_AMOUNT_TIERS;
       for (let i = 0; i < 3; i++) {
-        const t = list[i] || DEFAULT_AMOUNT_TIERS[i] || { recharge: '', rmb1: '', rmb2: '' };
+        const t = list[i] || { recharge: '', rmb1: '', rmb2: '' };
         document.getElementById('tier' + i + '_recharge').value = t.recharge || '';
         document.getElementById('tier' + i + '_rmb1').value = t.rmb1 || '';
         document.getElementById('tier' + i + '_rmb2').value = t.rmb2 || '';

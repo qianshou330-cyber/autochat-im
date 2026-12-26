@@ -3098,6 +3098,7 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 	}
 	var activeTier AmountTier
 	hasActiveTier := false
+	rechargeOffset := 0
 	rmbOffset := 0
 	tierLogged := false
 	sent := 0
@@ -3132,6 +3133,7 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 		if cfg.AutoRandomAmount && len(tiers) > 0 && (!cfg.SplitByLine || msgSlot == 0 || !hasActiveTier) {
 			activeTier = tiers[rand.Intn(len(tiers))]
 			hasActiveTier = true
+			rechargeOffset = 0
 			rmbOffset = 0
 			tierLogged = false
 		}
@@ -3184,10 +3186,12 @@ func (b *Bot) sendMessagesLoop(runCtx, browserCtx context.Context, cfg Config, a
 		)
 
 		if cfg.AutoRandomAmount && hasActiveTier && HasAmountFields(rawMsg) {
-			var consumed int
-			msg, consumed = ApplyAmountTier(msg, activeTier, rmbOffset)
-			rmbOffset += consumed
-			if !tierLogged {
+			var usedRecharge, usedRMB int
+			beforeAmount := msg
+			msg, usedRecharge, usedRMB = ApplyAmountTierWithOffsets(msg, activeTier, rechargeOffset, rmbOffset)
+			rechargeOffset += usedRecharge
+			rmbOffset += usedRMB
+			if !tierLogged && (usedRecharge > 0 || usedRMB > 0 || msg != beforeAmount) {
 				tierLogged = true
 				b.Log("info", "已随机匹配充值档位：充值金额 %s → 人民币 %s / %s", activeTier.Recharge, activeTier.RMB1, activeTier.RMB2)
 			}
