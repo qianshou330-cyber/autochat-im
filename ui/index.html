@@ -2798,7 +2798,7 @@
         <button class="chrome-nav-btn" title="刷新" onclick="browserNav('reload')" aria-label="刷新">
           <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
         </button>
-        <input id="chromeUrlBar" class="chrome-url-input" type="text" value="https://web.jasyqm.com/home"
+        <input id="chromeUrlBar" class="chrome-url-input" type="text" value="https://web.wlxlts0.com/home"
           onkeydown="if(event.key==='Enter'){browserGo(this.value);}" />
         <span id="liveChip" class="live-chip off"><span class="ldot"></span><span id="liveChipText">连接中</span></span>
         <button class="chrome-restart-btn" onclick="restartBrowser()" title="强制重启左侧内置 Chrome 浏览器">
@@ -4295,7 +4295,7 @@ function doPost(e) {
               </div>
               <div class="field">
                 <label class="field-label">目标登录网址</label>
-                <input type="text" id="url" placeholder="https://web.jasyqm.com/home" />
+                <input type="text" id="url" placeholder="https://web.wlxlts0.com/home" />
               </div>
               <div class="field">
                 <label class="field-label">自定义 Chrome / Edge 路径（留空自动检测）</label>
@@ -6645,7 +6645,7 @@ function doPost(e) {
     function applyConfig(cfg) {
       isApplyingConfig = true;
       try {
-        document.getElementById('url').value = cfg.url || 'https://web.jasyqm.com/home';
+        document.getElementById('url').value = cfg.url || 'https://web.wlxlts0.com/home';
         document.getElementById('accounts_text').value = cfg.accounts_text || '';
         document.getElementById('group_id').value = cfg.group_id || '';
         document.getElementById('target_chat').value = cfg.target_chat || '我的收藏';

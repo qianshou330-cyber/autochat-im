@@ -197,14 +197,34 @@ type Config struct {
 	AIReplyProbAutoMinScore       float64 `json:"ai_reply_prob_auto_min_score"`       // minimum keyword/semantic match confidence score for probabilistic auto-send (0.55~0.95, default 0.72)
 }
 
-const DefaultUpdateURL = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
+const (
+	DefaultTargetURL    = "https://web.wlxlts0.com/home"
+	DefaultTargetOrigin = "https://web.wlxlts0.com"
+	DefaultUpdateURL    = "https://api.github.com/repos/qianshou330-cyber/autochat-im/releases/latest"
+)
 
 const DefaultAIReplySensitiveKeywords = "退本, 退款, 报警, 骗子, 反诈, 投诉, 银行卡, 冻结, 公安, 派出所, 律师"
+
+// isLegacyDeadTargetURL reports whether raw points to a retired IM domain
+// (currently web.jasyqm.com returning CloudFront 502) that should be
+// transparently migrated to DefaultTargetURL on config load/sync.
+func isLegacyDeadTargetURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+		host := strings.ToLower(u.Hostname())
+		return host == "web.jasyqm.com" || host == "jasyqm.com" || strings.HasSuffix(host, ".jasyqm.com")
+	}
+	return strings.Contains(low, "web.jasyqm.com")
+}
 
 func DefaultConfig() Config {
 	defaultText := "👤 推荐人：鱼\n👤 新伙伴：杜"
 	return Config{
-		URL:                      "https://web.jasyqm.com/home",
+		URL:                      DefaultTargetURL,
 		AccountsText:             "",
 		TargetMode:               "group_id",
 		GroupID:                  "",
@@ -338,8 +358,8 @@ func DefaultConfig() Config {
 
 func (c *Config) Normalize() {
 	c.URL = strings.TrimSpace(c.URL)
-	if c.URL == "" {
-		c.URL = "https://web.jasyqm.com/home"
+	if c.URL == "" || isLegacyDeadTargetURL(c.URL) {
+		c.URL = DefaultTargetURL
 	}
 	c.UpdateURL = strings.TrimSpace(c.UpdateURL)
 	if c.UpdateURL == "" {

@@ -5650,3 +5650,46 @@ func TestV222SilentLearnZeroRedDotPhysicalShield(t *testing.T) {
 	}
 }
 
+func TestV223TargetURLDefaultAndLegacyMigration(t *testing.T) {
+	if got := DefaultConfig().URL; got != "https://web.wlxlts0.com/home" {
+		t.Fatalf("DefaultConfig().URL = %q, want https://web.wlxlts0.com/home", got)
+	}
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty_defaults", "", DefaultTargetURL},
+		{"legacy_https_home", "https://web.jasyqm.com/home", DefaultTargetURL},
+		{"legacy_http_root", "http://web.jasyqm.com/", DefaultTargetURL},
+		{"legacy_bare_host", "web.jasyqm.com/home", DefaultTargetURL},
+		{"new_domain_root_kept", "https://web.wlxlts0.com/", "https://web.wlxlts0.com/"},
+		{"new_domain_home_kept", "https://web.wlxlts0.com/home", "https://web.wlxlts0.com/home"},
+		{"future_custom_domain_kept", "https://web.custom-im.example/home", "https://web.custom-im.example/home"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.URL = tc.in
+			cfg.Normalize()
+			if cfg.URL != tc.want {
+				t.Fatalf("Normalize(%q) = %q, want %q", tc.in, cfg.URL, tc.want)
+			}
+		})
+	}
+
+	// Verify legacy on-disk config.json transparently migrates via LoadConfig
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://web.jasyqm.com/home","target_chat":"我的收藏"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if loaded.URL != DefaultTargetURL {
+		t.Fatalf("LoadConfig legacy migration URL = %q, want %q", loaded.URL, DefaultTargetURL)
+	}
+}

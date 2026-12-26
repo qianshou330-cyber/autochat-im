@@ -2659,7 +2659,7 @@ func normalizeImageBytesForVisionDetailed(raw []byte, detectedMime string) (mime
 
 // captureChatImagesAsBase64 captures up to maxImages recent chat screenshots as compact Base64 images.
 func captureChatImagesAsBase64(browserCtx context.Context, imageURLs []string, maxImages int) []AIImageAttachment {
-	return captureChatImagesWithMids(browserCtx, imageURLs, nil, "https://web.jasyqm.com/", maxImages)
+	return captureChatImagesWithMids(browserCtx, imageURLs, nil, DefaultTargetOrigin+"/", maxImages)
 }
 
 // captureChatImagesWithMids runs the 4-tier zero-CORS capture pipeline:
@@ -2903,9 +2903,9 @@ func captureChatImagesWithFallbacks(browserCtx context.Context, imageURLs []stri
 		targets = targets[len(targets)-maxImages:]
 	}
 	if strings.TrimSpace(pageReferer) == "" {
-		pageReferer = "https://web.jasyqm.com/"
+		pageReferer = DefaultTargetOrigin + "/"
 	}
-	originHeader := "https://web.jasyqm.com"
+	originHeader := DefaultTargetOrigin
 	if parsedRef, perr := url.Parse(pageReferer); perr == nil && parsedRef.Scheme != "" && parsedRef.Host != "" {
 		originHeader = parsedRef.Scheme + "://" + parsedRef.Host
 	}

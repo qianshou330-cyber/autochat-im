@@ -353,7 +353,7 @@ func (b *Bot) ClearLogs() {
 }
 
 // BootEmbeddedBrowser starts the visual Chrome engine on startup so the left pane
-// immediately displays https://web.jasyqm.com/home as soon as the user opens the software.
+// immediately displays https://web.wlxlts0.com/home as soon as the user opens the software.
 func (b *Bot) BootEmbeddedBrowser(cfg Config) {
 	cfg.Normalize()
 	b.Viewport.ClearError()
